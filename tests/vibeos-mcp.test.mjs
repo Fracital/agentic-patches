@@ -542,3 +542,63 @@ test("vibeos-mcp computer-free dev tools work and refuse secret files", async ()
     await stub.close();
   }
 });
+
+test("vibeos-mcp supports concurrent per-project routing and initialize instructions", async () => {
+  const stub = await startStubService();
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const init = await handleRpcMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    assert.match(init.result.instructions || "", /vida/);
+    assert.match(init.result.instructions || "", /project/);
+
+    const [vibeRes, hwRes] = await Promise.all([
+      handleRpcMessage({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "vibeos_bash", arguments: { project: "vibeos", command: "pwd" } },
+      }),
+      handleRpcMessage({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "vibeos_bash", arguments: { project: "holywisp", command: "pwd" } },
+      }),
+    ]);
+    assert.equal(vibeRes.result.isError, false);
+    assert.equal(hwRes.result.isError, false);
+    assert.equal(JSON.parse(vibeRes.result.content[0].text).stdout.trim(), "/home/dev/src/vibeos");
+    assert.equal(JSON.parse(hwRes.result.content[0].text).stdout.trim(), "/home/dev/src/holyWisp");
+
+    const relRead = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "vibeos_fs_read",
+        arguments: { project: "agentic-patches", path: "patches/vibeos-mcp/connector.json", start_line: 1, end_line: 3 },
+      },
+    });
+    assert.equal(relRead.result.isError, false);
+    assert.match(JSON.parse(relRead.result.content[0].text).content, /mcpServers/);
+
+    const projGit = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "vibeos_git", arguments: { project: "agentic-patches", action: "branch", args: ["--show-current"] } },
+    });
+    assert.equal(projGit.result.isError, false);
+    assert.equal(JSON.parse(projGit.result.content[0].text).ok, true);
+  } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});

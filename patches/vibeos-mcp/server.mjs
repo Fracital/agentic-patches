@@ -767,13 +767,15 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_bash",
     description:
-      "Run a bash command inside a holyWisp dev environment (env_id) or directly on devbox (/home/dev/src default cwd). Stdout and stderr are capped at 256 KiB.",
+      "Run a bash command inside a project's repo directory (project), a holyWisp dev environment (env_id or isolated: true), or directly on devbox (/home/dev/src default cwd). Safe for concurrent calls across projects. Stdout and stderr are capped at 256 KiB.",
     inputSchema: {
       type: "object",
       properties: {
         command: { type: "string", description: "The bash command line to execute." },
+        project: { type: "string", description: "Optional project name (vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, wispbaby, holt, etc.). Sets cwd to that repo or selects the env_id when isolated is true." },
+        isolated: { type: "boolean", description: "When true, run inside holywisp env exec <env_id || project> for sandbox isolation. Default false." },
         env_id: { type: "string", description: "Optional holyWisp dev environment id matching ^[a-zA-Z0-9._-]+$." },
-        cwd: { type: "string", description: "Optional working directory. Default /home/dev/src." },
+        cwd: { type: "string", description: "Optional explicit working directory. Overrides project cwd." },
         timeout_ms: { type: "integer", description: "Optional timeout in milliseconds. Default 60000, max 300000." },
       },
       required: ["command"],
@@ -782,11 +784,12 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_read",
     description:
-      "Read a text file under /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins with optional 1-indexed line range. Refuses secret/token/key files.",
+      "Read a text file under /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins with optional 1-indexed line range. Accepts a relative path when project is set. Refuses secret/token/key files.",
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Absolute path to read." },
+        path: { type: "string", description: "Absolute path, or path relative to project repo root." },
+        project: { type: "string", description: "Optional project name used to resolve relative path." },
         start_line: { type: "integer", description: "Optional 1-indexed start line." },
         end_line: { type: "integer", description: "Optional 1-indexed end line (inclusive)." },
       },
@@ -796,11 +799,12 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_write",
     description:
-      "Write a text file under /home/dev/src or /tmp (creates parent dirs). Refuses secret/token/key files.",
+      "Write a text file under /home/dev/src or /tmp (creates parent dirs). Accepts a relative path when project is set. Refuses secret/token/key files.",
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Absolute path to write." },
+        path: { type: "string", description: "Absolute path, or path relative to project repo root." },
+        project: { type: "string", description: "Optional project name used to resolve relative path." },
         content: { type: "string", description: "Full file content." },
         overwrite: { type: "boolean", description: "Whether to overwrite an existing file. Default true." },
       },
@@ -810,11 +814,12 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_edit",
     description:
-      "Perform exact string replacement in a text file under /home/dev/src or /tmp. Fails cleanly if target is not found. Refuses secret/token/key files.",
+      "Perform exact string replacement in a text file under /home/dev/src or /tmp. Accepts a relative path when project is set. Fails cleanly if target is not found. Refuses secret/token/key files.",
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Absolute path to edit." },
+        path: { type: "string", description: "Absolute path, or path relative to project repo root." },
+        project: { type: "string", description: "Optional project name used to resolve relative path." },
         target: { type: "string", description: "Exact existing text to replace." },
         replacement: { type: "string", description: "Replacement text." },
       },
@@ -824,12 +829,13 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_search",
     description:
-      "Search files with ripgrep (/usr/bin/rg) under /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins.",
+      "Search files with ripgrep (/usr/bin/rg) under a project repo, /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Ripgrep search pattern." },
-        path: { type: "string", description: "Root path to search. Default /home/dev/src." },
+        project: { type: "string", description: "Optional project name. Defaults search root to that repo." },
+        path: { type: "string", description: "Explicit root path to search. Overrides project." },
         glob: { type: "string", description: "Optional ripgrep --glob filter." },
         max_results: { type: "integer", description: "Optional max matches per file (--max-count). Default 50." },
       },
@@ -839,15 +845,16 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_git",
     description:
-      "Run read-only git inspection (status, diff, log, branch, show) on a repository under /home/dev/src or /tmp.",
+      "Run read-only git inspection (status, diff, log, branch, show) on a repository under /home/dev/src or /tmp. Pass either project or repo_path.",
     inputSchema: {
       type: "object",
       properties: {
-        repo_path: { type: "string", description: "Path to the git repository." },
+        project: { type: "string", description: "Optional project name (vibeos, holywisp, infra, powermouse, krunkrust, etc.)." },
+        repo_path: { type: "string", description: "Explicit path to the git repository. Optional when project is set." },
         action: { type: "string", description: "One of: status, diff, log, branch, show." },
         args: { type: "array", items: { type: "string" }, description: "Optional extra safe read-only args." },
       },
-      required: ["repo_path", "action"],
+      required: ["action"],
     },
   },
   {
@@ -858,7 +865,8 @@ export const SESSION_TOOL_DEFINITIONS = [
       type: "object",
       properties: {
         action: { type: "string", description: "One of: fmt, lint, tidy, check, verify, version. Default check." },
-        repo_path: { type: "string", description: "Optional repository path. Default /home/dev/src/vibeos." },
+        project: { type: "string", description: "Optional project name to select repo_path." },
+        repo_path: { type: "string", description: "Optional explicit repository path. Overrides project." },
         env_id: { type: "string", description: "Optional holyWisp dev environment id." },
         args: { type: "array", items: { type: "string" }, description: "Optional extra CLI arguments for estrogen." },
       },
@@ -1197,23 +1205,25 @@ export async function callSessionTool(name, args = {}) {
       const command = requireString(a.command, "command");
       const timeoutMs = Math.min(300000, Math.max(1000, Number(a.timeout_ms ?? 60000)));
       const rawEnvId = a.env_id !== undefined && a.env_id !== null ? String(a.env_id).trim() : "";
-      if (rawEnvId) {
-        if (!/^[a-zA-Z0-9._-]+$/.test(rawEnvId)) {
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
+      const targetEnv = rawEnvId || (a.isolated === true && rawProject ? rawProject.toLowerCase() : "");
+      if (targetEnv) {
+        if (!/^[a-zA-Z0-9._-]+$/.test(targetEnv)) {
           throw new Error("env_id must match ^[a-zA-Z0-9._-]+$");
         }
         return runExecFile(
           "/home/dev/.local/bin/holywisp",
-          ["env", "exec", rawEnvId, "--", "/bin/bash", "-lc", command],
+          ["env", "exec", targetEnv, "--", "/bin/bash", "-lc", command],
           { timeoutMs }
         );
       }
       const cwd = a.cwd !== undefined && a.cwd !== null && String(a.cwd).trim()
         ? resolveAllowedPath(String(a.cwd).trim(), FS_READ_ROOTS, { allowSecret: true })
-        : "/home/dev/src";
+        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src");
       return runExecFile("/bin/bash", ["-lc", command], { cwd, timeoutMs });
     }
     case "vibeos_fs_read": {
-      const filePath = resolveAllowedPath(requireString(a.path, "path"), FS_READ_ROOTS);
+      const filePath = resolveAllowedPath(resolveProjectRelativePath(requireString(a.path, "path"), a.project), FS_READ_ROOTS);
       const text = fs.readFileSync(filePath, "utf8");
       const lines = text.split(/\r?\n/);
       const start = a.start_line !== undefined ? Math.max(1, Number(a.start_line)) : 1;
@@ -1231,7 +1241,7 @@ export async function callSessionTool(name, args = {}) {
       };
     }
     case "vibeos_fs_write": {
-      const filePath = resolveAllowedPath(requireString(a.path, "path"), FS_WRITE_ROOTS);
+      const filePath = resolveAllowedPath(resolveProjectRelativePath(requireString(a.path, "path"), a.project), FS_WRITE_ROOTS);
       const content = typeof a.content === "string" ? a.content : String(a.content ?? "");
       const overwrite = a.overwrite !== false;
       if (!overwrite && fs.existsSync(filePath)) {
@@ -1242,7 +1252,7 @@ export async function callSessionTool(name, args = {}) {
       return { ok: true, path: filePath, bytes: Buffer.byteLength(content, "utf8") };
     }
     case "vibeos_fs_edit": {
-      const filePath = resolveAllowedPath(requireString(a.path, "path"), FS_WRITE_ROOTS);
+      const filePath = resolveAllowedPath(resolveProjectRelativePath(requireString(a.path, "path"), a.project), FS_WRITE_ROOTS);
       const target = typeof a.target === "string" ? a.target : "";
       if (!target) throw new Error("target is required");
       const replacement = typeof a.replacement === "string" ? a.replacement : String(a.replacement ?? "");
@@ -1258,9 +1268,10 @@ export async function callSessionTool(name, args = {}) {
     }
     case "vibeos_fs_search": {
       const query = requireString(a.query, "query");
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
       const root = a.path !== undefined && a.path !== null && String(a.path).trim()
-        ? resolveAllowedPath(String(a.path).trim(), FS_READ_ROOTS, { allowSecret: true })
-        : "/home/dev/src";
+        ? resolveAllowedPath(resolveProjectRelativePath(String(a.path).trim(), rawProject), FS_READ_ROOTS, { allowSecret: true })
+        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src");
       const maxResults = Math.min(500, Math.max(1, Number(a.max_results ?? 50)));
       const rgArgs = ["-n", "--no-heading", "--max-count", String(maxResults)];
       if (a.glob !== undefined && a.glob !== null && String(a.glob).trim()) {
@@ -1270,7 +1281,11 @@ export async function callSessionTool(name, args = {}) {
       return runExecFile("/usr/bin/rg", rgArgs, { timeoutMs: 30000 });
     }
     case "vibeos_git": {
-      const repoPath = resolveAllowedPath(requireString(a.repo_path, "repo_path"), FS_WRITE_ROOTS, { allowSecret: true });
+      const rawRepo = a.repo_path !== undefined && a.repo_path !== null ? String(a.repo_path).trim() : "";
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
+      const repoPath = rawRepo
+        ? resolveAllowedPath(rawRepo, FS_WRITE_ROOTS, { allowSecret: true })
+        : resolveProjectPath(requireString(rawProject, "project or repo_path"));
       const action = requireString(a.action, "action").toLowerCase();
       if (!["status", "diff", "log", "branch", "show"].includes(action)) {
         throw new Error(`unsupported git action: ${action} (allowed: status, diff, log, branch, show)`);
@@ -1301,9 +1316,10 @@ export async function callSessionTool(name, args = {}) {
           { timeoutMs: 120000 }
         );
       }
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
       const repoPath = a.repo_path !== undefined && a.repo_path !== null && String(a.repo_path).trim()
         ? resolveAllowedPath(String(a.repo_path).trim(), FS_WRITE_ROOTS, { allowSecret: true })
-        : "/home/dev/src/vibeos";
+        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src/vibeos");
       const bin = resolveEstrogenBinary(repoPath);
       if (!bin) {
         throw new Error("estrogen binary not found in repo or known fallback paths");
@@ -1330,6 +1346,62 @@ export async function callSessionTool(name, args = {}) {
 const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
 const FS_READ_ROOTS = ["/home/dev/src", "/tmp", "/home/dev/.gemini/config/plugins"];
 const FS_WRITE_ROOTS = ["/home/dev/src", "/tmp"];
+const PROJECT_REPOS = {
+  vibeos: "/home/dev/src/vibeos",
+  holywisp: "/home/dev/src/holyWisp",
+  infra: "/home/dev/src/infra",
+  powermouse: "/home/dev/src/powermouse",
+  krunkrust: "/home/dev/src/KrunkRust",
+  krunknative: "/home/dev/src/KrunkNative",
+  fracital: "/home/dev/src/fracital",
+  "cloaks-fracital": "/home/dev/src/cloaks-fracital",
+  systemya: "/home/dev/src/SystemYA",
+  website2: "/home/dev/src/website2",
+  "agentic-patches": "/home/dev/src/agentic-patches",
+  estrogen: "/home/dev/src/estrogen",
+  estrohelp: "/home/dev/src/estrohelp",
+  kewl: "/home/dev/src/kewl",
+  abstract: "/home/dev/src/abstract",
+  abstractv2: "/home/dev/src/abstract",
+  wispbaby: "/home/dev/src/wisp.baby",
+  "wisp.baby": "/home/dev/src/wisp.baby",
+  holt: "/home/dev/src/holt",
+  flyinggorilla: "/home/dev/src/FlyingGorilla",
+  "tor.app": "/home/dev/src/tor.app",
+  vk6: "/home/dev/src/vk6",
+};
+
+const MCP_INSTRUCTIONS = [
+  "All holyWisp tools operate on devbox and edge as owner vida.",
+  "Always infer project from the active ChatGPT Project or user prompt and pass project (e.g. vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, wispbaby, holt) on vibeos_bash, vibeos_fs_*, vibeos_git, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
+  "Pass isolated: true or env_id on vibeos_bash when sandbox isolation via holywisp env exec is requested.",
+  "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
+  "Never invoke npm; use vibeos_estrogen, node, cargo, holywisp, or vibebox directly.",
+].join(" ");
+
+function resolveProjectPath(project) {
+  const raw = String(project || "").trim();
+  if (!raw) throw new Error("project name is required");
+  const key = raw.toLowerCase();
+  if (PROJECT_REPOS[key] && fs.existsSync(PROJECT_REPOS[key])) {
+    return PROJECT_REPOS[key];
+  }
+  if (/^[a-zA-Z0-9._-]+$/.test(raw)) {
+    const candidate = path.join("/home/dev/src", raw);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      return candidate;
+    }
+  }
+  throw new Error(`unknown project: ${raw} (known: ${Object.keys(PROJECT_REPOS).join(", ")})`);
+}
+
+function resolveProjectRelativePath(rawPath, project) {
+  const p = String(rawPath || "").trim();
+  if (project !== undefined && project !== null && String(project).trim() && !path.isAbsolute(p)) {
+    return path.join(resolveProjectPath(project), p);
+  }
+  return p;
+}
 const ESTROGEN_FALLBACK_BINARIES = [
   "/home/dev/src/vibeos/node_modules/.bin/estrogen",
   "/home/dev/src/powermouse/node_modules/.bin/estrogen",
@@ -1535,6 +1607,7 @@ export async function handleRpcMessage(msg, ctx = {}) {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO,
+        instructions: MCP_INSTRUCTIONS,
       },
     };
   }
