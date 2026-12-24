@@ -68,7 +68,7 @@
       return window.__agyDomBus;
     }
     const IGNORE_SELECTOR =
-      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
+      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
     const ROUTE_CHANGE_EVENT = "agy:route-change";
     const FRAME_BUDGET_MS = 12;
     const queue = [];
@@ -280,6 +280,8 @@
   const MODS_VIEW_ID = "agy-settings-mods-view";
   const SETTINGS_MM_TAB_ID = "agy-settings-tab-multimonitor";
   const MM_VIEW_ID = "agy-settings-multimonitor-view";
+  const SETTINGS_COS_TAB_ID = "agy-settings-cos-tab";
+  const COS_VIEW_ID = "agy-settings-cos-view";
   const DEFAULT_MODS = {
     accountSwitcher: true,
     neonModelLock: true,
@@ -8987,7 +8989,7 @@
             el.id === SETTINGS_MODS_TAB_ID ||
             el.id === SETTINGS_MM_TAB_ID ||
             el.closest?.(
-              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, [data-agy-role="settings-search"]`
+              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, [data-agy-role="settings-search"]`
             )
           ) {
             continue;
@@ -17467,6 +17469,7 @@ const OPENCODE_LOGO_SVG =
 
   let modsTabActive = false;
   let mmTabActive = false;
+  let cosTabActive = false;
   function renderModsViewContent() {
     const view = document.getElementById(MODS_VIEW_ID);
     if (!view) return;
@@ -17483,6 +17486,19 @@ const OPENCODE_LOGO_SVG =
       return;
     }
     view.textContent = "Multi-Monitor UI module is not loaded yet.";
+  }
+
+  function renderCosViewContent() {
+    const view = document.getElementById(COS_VIEW_ID);
+    if (!view) return;
+    if (window.__agyCosUi && typeof window.__agyCosUi.renderInto === "function") {
+      window.__agyCosUi.renderInto(view);
+      if (typeof window.__agyCosUi.refresh === "function") {
+        void window.__agyCosUi.refresh();
+      }
+      return;
+    }
+    view.textContent = "COS UI module is not loaded yet.";
   }
 
   function stampSettingsHost(el, kind) {
@@ -17508,16 +17524,49 @@ const OPENCODE_LOGO_SVG =
   }
 
   function clearSettingsViewHost() {
-    if (accountsTabActive || modsTabActive || mmTabActive) return;
+    if (accountsTabActive || modsTabActive || mmTabActive || cosTabActive) return;
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
     for (const host of document.querySelectorAll('[data-agy-settings-host="view"]')) {
       host.removeAttribute?.("data-agy-settings-host");
     }
   }
 
+  function showCosView(navInfo) {
+    hideAccountsView();
+    hideModsView();
+    hideMultiMonitorView();
+    removeModelsPersonaPanel();
+    cosTabActive = true;
+    const tabBtn = document.getElementById(SETTINGS_COS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
+    if (!navInfo?.modalRow || !navInfo?.contentPane) return;
+    let view = document.getElementById(COS_VIEW_ID);
+    if (!view) {
+      view = document.createElement("div");
+      view.id = COS_VIEW_ID;
+    }
+    navInfo.contentPane.style.display = "none";
+    navInfo.contentPane.dataset.agyHiddenByCos = "1";
+    navInfo.contentPane.after(view);
+    stampSettingsHost(view, "view");
+    view.hidden = false;
+    renderCosViewContent();
+  }
+
+  function hideCosView() {
+    cosTabActive = false;
+    const tabBtn = document.getElementById(SETTINGS_COS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
+    const view = document.getElementById(COS_VIEW_ID);
+    if (view) view.hidden = true;
+    restoreHiddenSettingsContentPane("data-agy-hidden-by-cos");
+    clearSettingsViewHost();
+  }
+
   function showMultiMonitorView(navInfo) {
     hideAccountsView();
     hideModsView();
+    hideCosView();
     removeModelsPersonaPanel();
     mmTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MM_TAB_ID);
@@ -17545,6 +17594,7 @@ const OPENCODE_LOGO_SVG =
       !accountsTabActive &&
       !modsTabActive &&
       !mmTabActive &&
+      !cosTabActive &&
       cachedSettingsNavInfo?.contentPane &&
       cachedSettingsNavInfo.contentPane.style?.display === "none"
     ) {
@@ -17565,6 +17615,7 @@ const OPENCODE_LOGO_SVG =
   function showModsView(navInfo) {
     hideAccountsView();
     hideMultiMonitorView();
+    hideCosView();
     removeModelsPersonaPanel();
     modsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
@@ -17596,6 +17647,7 @@ const OPENCODE_LOGO_SVG =
   function showAccountsView(navInfo) {
     hideModsView();
     hideMultiMonitorView();
+    hideCosView();
     removeModelsPersonaPanel();
     accountsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_TAB_ID);
@@ -19473,7 +19525,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function isModelsPaneActive(info) {
-    if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive) return false;
+    if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive || cosTabActive) return false;
     if (
       lastClickedSettingsTab === "mods" ||
       lastClickedSettingsTab === "accounts" ||
@@ -19700,6 +19752,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (accountsTabActive) hideAccountsView();
       if (modsTabActive) hideModsView();
       if (mmTabActive) hideMultiMonitorView();
+      if (cosTabActive) hideCosView();
       return;
     }
 
@@ -19832,6 +19885,55 @@ html.agy-custom-theme-active .agy-btn-primary {
         info.listContainer.appendChild(mmItemNode);
       }
     }
+    // Also inject the COS tab right after Multi-Monitor (or Mods when Multi-Monitor is disabled).
+    const existingCosTab = document.getElementById(SETTINGS_COS_TAB_ID);
+    if (!existingCosTab || !info.listContainer?.contains(existingCosTab)) {
+      if (existingCosTab) existingCosTab.remove();
+      const cosItemNode = info.sampleItemNode.cloneNode(true);
+      const cosBtn =
+        cosItemNode.matches("button, [role='tab'], a, [role='button']")
+          ? cosItemNode
+          : cosItemNode.querySelector("button, [role='tab'], a, [role='button']") || cosItemNode;
+      cosBtn.id = SETTINGS_COS_TAB_ID;
+      cosBtn.setAttribute("data-agy-tab-active", cosTabActive ? "true" : "false");
+      cosBtn.removeAttribute("aria-current");
+      cosBtn.setAttribute("aria-selected", "false");
+      cosBtn.classList.remove("is-active");
+      applyClonedNavLabelAndIcon(
+        cosBtn,
+        "COS",
+        '<rect x="3" y="4" width="18" height="14" rx="2"/>' +
+          '<path d="M8 20h8M12 18v2M7 9h10M7 13h6"/>'
+      );
+      cosBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastClickedSettingsTab = "cos";
+        for (const sib of info.siblingBtns) {
+          if (sib === cosBtn) continue;
+          sib.setAttribute("aria-selected", "false");
+          sib.removeAttribute("aria-current");
+          sib.classList.remove("is-active");
+        }
+        const latest = findSettingsNavInfo() || info;
+        showCosView(latest);
+        syncAppearancePanel(latest);
+        syncModelsPersonaPanel(latest);
+      });
+      const anchorEl = document.getElementById(SETTINGS_MM_TAB_ID) || document.getElementById(SETTINGS_MODS_TAB_ID);
+      const anchorItem = anchorEl?.closest("li, div") && anchorEl.parentElement === info.listContainer ? anchorEl : anchorEl?.parentElement;
+      if (anchorItem && anchorItem.parentElement === info.listContainer) {
+        anchorItem.insertAdjacentElement("afterend", cosItemNode);
+      } else if (info.insertAfterBtn && info.insertAfterBtn.parentElement === info.listContainer) {
+        info.insertAfterBtn.insertAdjacentElement("afterend", cosItemNode);
+      } else if (info.listContainer) {
+        info.listContainer.appendChild(cosItemNode);
+      }
+    }
+    const mountedCosTab = document.getElementById(SETTINGS_COS_TAB_ID);
+    if (mountedCosTab) {
+      mountedCosTab.setAttribute("data-agy-tab-active", cosTabActive ? "true" : "false");
+    }
     const mountedMmTab = document.getElementById(SETTINGS_MM_TAB_ID);
     if (mountedMmTab) {
       mountedMmTab.setAttribute("data-agy-tab-active", mmTabActive ? "true" : "false");
@@ -19850,6 +19952,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       hideAccountsView();
       hideModsView();
       hideMultiMonitorView();
+      hideCosView();
       requestAnimationFrame(() => {
         const latest = findSettingsNavInfo() || info;
         syncAppearancePanel(latest);
@@ -19867,7 +19970,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (!target) return;
           if (
             target.closest(
-              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, [data-agy-role="settings-search"]`
+              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, [data-agy-role="settings-search"]`
             )
           ) {
             return;
@@ -19904,7 +20007,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     }
 
-    if (!accountsTabActive && !modsTabActive && !mmTabActive && info.contentPane) {
+    if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive && info.contentPane) {
       stampSettingsHost(info.contentPane, "panel");
     }
     syncAppearancePanel(info);
@@ -22250,6 +22353,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       accountsTabActive ||
       modsTabActive ||
       mmTabActive ||
+      cosTabActive ||
       Boolean(document.getElementById(SETTINGS_TAB_ID)?.isConnected);
     if (!forceFullWalk && settingsTabOpen) {
       if (isAccountsScrolling()) return;
@@ -22335,7 +22439,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     enhanceOpenModelDropdown();
     ensureRightSidebarUsageUi();
     enhanceOpenUsagePopup();
-    if (!accountsTabActive && !modsTabActive && !mmTabActive) {
+    if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive) {
       const nowMs = Date.now();
       if (nowMs - lastAutoRecoverScanAt >= 1500) {
         lastAutoRecoverScanAt = nowMs;
@@ -22484,7 +22588,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     return "";
   }
   const DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR =
-    '.prose, .markdown, article, pre, code, textarea, input, select, [contenteditable="true"], [data-agy-debug-bar="1"], [data-testid*="message" i], [data-testid*="user-message" i], [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [role="dialog"], [role="navigation"], #agy-account-menu, #agy-browser-tabstrip, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-modal, #agy-add-account-modal';
+    '.prose, .markdown, article, pre, code, textarea, input, select, [contenteditable="true"], [data-agy-debug-bar="1"], [data-testid*="message" i], [data-testid*="user-message" i], [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [role="dialog"], [role="navigation"], #agy-account-menu, #agy-browser-tabstrip, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-setup-modal, #agy-add-account-modal';
   const DEBUG_ERROR_NESTED_CONTENT_SELECTOR = ".prose, .markdown, article";
   const DEBUG_ERROR_RETRY_PATTERNS = [
     /\bmodel\s+unavailable\b[^\n]{0,120}\bretrying\b/i,
@@ -23526,7 +23630,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   window.addEventListener("pointerdown", onFlyoutPointerGuard, true);
   window.addEventListener("mousedown", onFlyoutPointerGuard, true);
   const SETTINGS_WHEEL_SCROLLER_SELECTOR =
-    "#agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, [role='dialog'] [data-agy-settings-host='panel']";
+    "#agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, [role='dialog'] [data-agy-settings-host='panel']";
 
   function onSettingsWheelGuard(ev) {
     if (!ev || ev.ctrlKey) return;
@@ -23608,7 +23712,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
     const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
     const OWN_POPUP_ROOT_SEL =
-      '[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-account-menu, #agy-browser-tabstrip, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu';
+      '[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-account-menu, #agy-browser-tabstrip, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu';
     const STREAMING_CONTENT_SEL = ".prose, .markdown, article";
     const isOwnPopupNode = (node) => {
       if (!node || node.nodeType !== 1) return false;
@@ -23904,6 +24008,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       hideAccountsView();
       hideModsView();
       hideMultiMonitorView();
+      hideCosView();
       const appBtn = nav.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "appearance");
       lastClickedSettingsTab = "appearance";
       if (appBtn) {
@@ -24893,6 +24998,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     hideAccountsView();
     hideModsView();
     hideMultiMonitorView();
+    hideCosView();
     window.__agyTabStrip?.destroy?.({ preserveLayout: true });
     window.__agyMultiMonitorUi?.destroy?.();
     tabAutocompleteHandle?.destroy?.();
@@ -24914,9 +25020,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       SETTINGS_TAB_ID,
       SETTINGS_MODS_TAB_ID,
       SETTINGS_MM_TAB_ID,
+      SETTINGS_COS_TAB_ID,
       ACCOUNTS_VIEW_ID,
       MODS_VIEW_ID,
       MM_VIEW_ID,
+      COS_VIEW_ID,
       APPEARANCE_PANEL_ID,
       MODELS_PERSONA_PANEL_ID,
       SNOW_MOD_STYLE_ID,

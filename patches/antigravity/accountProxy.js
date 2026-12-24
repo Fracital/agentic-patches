@@ -13,12 +13,14 @@ const zlib = require("zlib");
 const personaModPath = require.resolve("./personaMod.js");
 const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
 const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
+const cosBridgePath = path.join(path.dirname(personaModPath), "cosBridge.js");
 const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
 const freebuffProvider = require("./freebuffProvider.js");
 const realBrowserAuth = require("./realBrowserAuth.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
+let loadedCosBridge = null;
 let loadedToolCompat = null;
 let loadedMtimeKey = "";
 let lastStatCheckMs = 0;
@@ -36,7 +38,12 @@ function readPersonaModMtimeKey() {
     const cgStat = fs.statSync(chatgptCosPath);
     cgKey = `${cgStat.mtimeMs}:${cgStat.size}`;
   } catch {}
-  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}:${cgKey}`;
+  let cbKey = "none";
+  try {
+    const cbStat = fs.statSync(cosBridgePath);
+    cbKey = `${cbStat.mtimeMs}:${cbStat.size}`;
+  } catch {}
+  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}:${cgKey}:${cbKey}`;
 }
 
 function reloadPersonaModIfChanged(force = false) {
@@ -52,14 +59,21 @@ function reloadPersonaModIfChanged(force = false) {
     }
     delete require.cache[toolCompatPath];
     delete require.cache[chatgptCosPath];
+    delete require.cache[cosBridgePath];
     delete require.cache[personaModPath];
     const fresh = require(personaModPath);
     let freshCg = null;
+    let freshCb = null;
     let freshTc = null;
     try {
       freshCg = require(chatgptCosPath);
     } catch (cgErr) {
       try { console.error("[accountProxy] failed to load chatgptCos.js:", cgErr?.message || cgErr); } catch {}
+    }
+    try {
+      freshCb = require(cosBridgePath);
+    } catch (cbErr) {
+      try { console.error("[accountProxy] failed to load cosBridge.js:", cbErr?.message || cbErr); } catch {}
     }
     try {
       freshTc = require(toolCompatPath);
@@ -68,6 +82,7 @@ function reloadPersonaModIfChanged(force = false) {
     }
     loadedPersonaMod = fresh;
     loadedChatgptCos = freshCg;
+    loadedCosBridge = freshCb;
     loadedToolCompat = freshTc;
     loadedMtimeKey = key;
     personaModGeneration += 1;
@@ -119,6 +134,28 @@ const chatgptCos = new Proxy(
     getOwnPropertyDescriptor(_t, prop) {
       reloadPersonaModIfChanged();
       return loadedChatgptCos ? Object.getOwnPropertyDescriptor(loadedChatgptCos, prop) : undefined;
+    },
+  }
+);
+
+const cosBridge = new Proxy(
+  {},
+  {
+    get(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedCosBridge ? loadedCosBridge[prop] : undefined;
+    },
+    has(_t, prop) {
+      reloadPersonaModIfChanged();
+      return Boolean(loadedCosBridge && prop in loadedCosBridge);
+    },
+    ownKeys() {
+      reloadPersonaModIfChanged();
+      return loadedCosBridge ? Reflect.ownKeys(loadedCosBridge) : [];
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedCosBridge ? Object.getOwnPropertyDescriptor(loadedCosBridge, prop) : undefined;
     },
   }
 );
@@ -11769,6 +11806,19 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/holywisp" || earlyPath.startsWith("/_agy/holywisp/")) {
       await this.handleHolywispApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath.startsWith("/_agy/cos/")) {
+      if (typeof cosBridge.handleCosApiRequest === "function") {
+        await cosBridge.handleCosApiRequest(req, res, earlyPath, reqBody);
+        return;
+      }
+      res.writeHead(503, {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(JSON.stringify({ ok: false, error: "cosBridge unavailable" }));
       return;
     }
 

@@ -45,6 +45,7 @@ const PATCH_DIR = resolvePatchDir();
 const LIVE_CSS_PATH = path.join(PATCH_DIR, "live.css");
 const LIVE_JS_PATH = path.join(PATCH_DIR, "live.js");
 const BACKGROUNDS_JS_PATH = path.join(PATCH_DIR, "backgrounds.js");
+const COS_UI_JS_PATH = path.join(PATCH_DIR, "cosUi.js");
 const MAIN_LIVE_PATH = path.join(PATCH_DIR, "mainLive.js");
 const ACCOUNT_PROXY_PATH = path.join(PATCH_DIR, "accountProxy.js");
 const REAL_BROWSER_AUTH_PATH = path.join(PATCH_DIR, "realBrowserAuth.js");
@@ -3058,13 +3059,14 @@ async function loadLivePatchBundle(forceRefresh = false) {
   if (!forceRefresh && livePatchCache) {
     return livePatchCache;
   }
-  const [css, bgJs, js] = await Promise.all([
+  const [css, bgJs, cosUiJs, js] = await Promise.all([
     readTextSafeAsync(LIVE_CSS_PATH),
     readTextSafeAsync(BACKGROUNDS_JS_PATH),
+    readTextSafeAsync(COS_UI_JS_PATH),
     readTextSafeAsync(LIVE_JS_PATH),
   ]);
   livePatchRevision += 1;
-  livePatchCache = { css, bgJs, js, rev: livePatchRevision };
+  livePatchCache = { css, bgJs, cosUiJs, js, rev: livePatchRevision };
   return livePatchCache;
 }
 
@@ -3135,7 +3137,7 @@ async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch 
     return;
   }
 
-  const { css, bgJs, js, rev } = bundle;
+  const { css, bgJs, cosUiJs, js, rev } = bundle;
   const currentUrl = typeof hubContents.getURL === "function" ? hubContents.getURL() : "";
   if (!isPatchableHubUrl(currentUrl)) {
     return;
@@ -3180,6 +3182,15 @@ async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch 
       await withTimeout(hubContents.executeJavaScript(bgJs, true), LIVE_IPC_TIMEOUT_MS, "backgrounds.js");
     } catch (err) {
       console.warn("[CustomPatches] Failed to inject backgrounds.js:", err?.message || err);
+    }
+  }
+
+  // Avoid double-executing cosUi.js when index.mjs already prepended it into live.js.
+  if (cosUiJs && !js.includes("window.__agyCosUi =")) {
+    try {
+      await withTimeout(hubContents.executeJavaScript(cosUiJs, true), LIVE_IPC_TIMEOUT_MS, "cosUi.js");
+    } catch (err) {
+      console.warn("[CustomPatches] Failed to inject cosUi.js:", err?.message || err);
     }
   }
 
@@ -3282,6 +3293,7 @@ function ensureWatcher() {
         filename !== "tabStrip.js" &&
         filename !== "tabAutocomplete.js" &&
         filename !== "multiMonitorUi.js" &&
+        filename !== "cosUi.js" &&
         filename !== "voiceAgentUi.js"
       ) {
         return;

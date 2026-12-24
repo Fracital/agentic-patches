@@ -93,6 +93,12 @@ const DEFAULT_FEDERATED_UPSTREAMS = [
     command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
     args: ["/home/dev/src/agentic-patches/patches/electron-chat-mcp/server.mjs"],
   },
+  {
+    name: "cos",
+    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    args: ["/home/dev/src/agentic-patches/patches/cos-mcp/server.mjs"],
+    env: { DISPLAY: ":10.0" },
+  },
 ];
 
 function resolveConfiguredUpstreams(options = {}) {

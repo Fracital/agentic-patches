@@ -33,6 +33,7 @@ const RUNTIME_ASSETS = [
   "tabAutocomplete.js",
   "multiMonitor.js",
   "multiMonitorUi.js",
+  "cosUi.js",
   "voiceAgentMain.js",
   "voiceAgentUi.js",
   "mainLive.js",
@@ -163,7 +164,7 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
       if (discoveredPort !== null) {
         parts.push(Buffer.from(`window.__agyDiscoveredProxyPort = ${discoveredPort};\n`));
       }
-      for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js", "voiceAgentUi.js"]) {
+      for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js", "cosUi.js", "voiceAgentUi.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {
           parts.push(fs.readFileSync(depSrc), Buffer.from("\n;\n"));

@@ -58,6 +58,7 @@ const SYNCABLE_PATCH_FILES = Object.freeze([
   "tabAutocomplete.js",
   "multiMonitor.js",
   "multiMonitorUi.js",
+  "cosUi.js",
   "voiceAgentMain.js",
   "voiceAgentUi.js",
   "mainLive.js",
