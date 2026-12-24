@@ -879,7 +879,36 @@ async function handleCosApiRequest(req, res, pathname, reqBody = null, opts = {}
       return true;
     }
 
-    if (route === "/_agy/cos/send" && req.method === "POST") {
+    if ((route === "/_agy/cos/watchdog" || route === "/_agy/cos/watchdog/") && req.method === "GET") {
+      sendJson(res, 200, { ok: true, ...getCosWatchdogState() });
+      return true;
+    }
+
+    if ((route === "/_agy/cos/watchdog" || route === "/_agy/cos/watchdog/") && req.method === "POST") {
+      const body = await parseJsonBody(req, reqBody);
+      if (typeof body.enabled === "boolean") {
+        watchdogState.enabled = body.enabled;
+        if (body.enabled) startCosWatchdog(opts);
+      }
+      if (Number.isFinite(Number(body.cooldownMs)) && Number(body.cooldownMs) >= 1000) {
+        watchdogState.cooldownMs = Number(body.cooldownMs);
+      }
+      if (Number.isFinite(Number(body.maxNudges)) && Number(body.maxNudges) >= 1) {
+        watchdogState.maxNudges = Math.floor(Number(body.maxNudges));
+      }
+      let sweep = null;
+      if (body.scanNow === true) {
+        sweep = await runCosWatchdogSweep({ ...opts, force: true });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        ...getCosWatchdogState(),
+        ...(sweep ? { sweep } : {}),
+      });
+      return true;
+    }
+
+    if (route === "/_agy/cos/send" || route === "/_agy/cos/sessions/send") {
       const body = await parseJsonBody(req, reqBody);
       const payload = {
         id: String(body.id || crypto.randomUUID()).toLowerCase(),
@@ -976,6 +1005,193 @@ async function handleCosApiRequest(req, res, pathname, reqBody = null, opts = {}
   }
 }
 
+const LAZY_BAILOUT_PATTERNS = [
+  { name: "sorry_vida", re: /\bsorry\s*,?\s*(vida|master)\b/i },
+  {
+    name: "refused_to_continue",
+    re: /\bi\s*(?:can'?t|cannot|won'?t)\s*(?:execute|run|keep|continue|complete|finish|launch|proceed)\b/i,
+  },
+  {
+    name: "early_stop_phrase",
+    re: /\b(?:remaining blocker|extended execution|temporarily unavailable|no new optimization cycle|remains unfinished|i haven'?t completed|unable to continue|the\s+task\s+(?:is\s+still\s+incomplete|remains\s+unfinished)|ending\s+turns\s+prematurely|responding\s+instead\s+of\s+executing|repetitive\s+and\s+unhelpful|contradictory\s+explanations|incorrectly\s+treated|commit\s+and\s+push\s+are\s+pending)\b/i,
+  },
+];
+
+const DEFAULT_WATCHDOG_RESUME_TEXT =
+  "Do not stop or apologize. Resume your assigned task immediately using exec_command (running compound bash commands) or vibeos_batch if available. Finish building, benchmarking, testing, and committing real verified changes now.";
+
+const watchdogState = {
+  enabled: true,
+  intervalMs: 8000,
+  cooldownMs: 25000,
+  maxNudges: 12,
+  maxAgeMs: 15 * 60 * 1000,
+  timer: null,
+  inFlight: false,
+  lastSweepAt: null,
+  lastSweepError: null,
+  sessionsById: new Map(),
+  recentNudges: [],
+};
+
+function detectLazyCosBailout(session, events = []) {
+  if (!session || typeof session !== "object") return null;
+  if (session.activeTurnId) return null;
+  const list = Array.isArray(events) ? events : [];
+  for (let i = list.length - 1; i >= Math.max(0, list.length - 6); i -= 1) {
+    const ev = list[i];
+    if (!ev || typeof ev !== "object") continue;
+    const role = String(ev.role || ev.sender || "").toLowerCase();
+    const kind = String(ev.kind || ev.type || "").toLowerCase();
+    const isAssistant =
+      role === "assistant" ||
+      kind.includes("assistant") ||
+      kind.includes("final") ||
+      kind.includes("turn_end");
+    if (!isAssistant && role && role !== "system") continue;
+    const text = String(ev.text || ev.content || ev.summary || ev.message || "").trim();
+    if (!text) continue;
+    for (const pat of LAZY_BAILOUT_PATTERNS) {
+      if (pat.re.test(text)) {
+        return { reason: pat.name, snippet: text.slice(0, 180) };
+      }
+    }
+  }
+  const isWorker = Array.isArray(session.agents) && session.agents.length > 0;
+  if (isWorker) {
+    if (Number(session.toolCalls || 0) === 0 && Number(session.events || 0) > 0) {
+      return { reason: "worker_zero_tool_calls", snippet: "" };
+    }
+    if (String(session.lastTurnOutcome || "").toLowerCase() === "stalled") {
+      return { reason: "worker_stalled", snippet: "" };
+    }
+  }
+  return null;
+}
+
+function getCosWatchdogState() {
+  return {
+    enabled: watchdogState.enabled,
+    running: Boolean(watchdogState.timer),
+    intervalMs: watchdogState.intervalMs,
+    cooldownMs: watchdogState.cooldownMs,
+    maxNudges: watchdogState.maxNudges,
+    lastSweepAt: watchdogState.lastSweepAt,
+    lastSweepError: watchdogState.lastSweepError,
+    totalNudges: watchdogState.recentNudges.length,
+    recentNudges: watchdogState.recentNudges.slice(-30),
+  };
+}
+
+async function runCosWatchdogSweep(opts = {}) {
+  if (!watchdogState.enabled && opts.force !== true) {
+    return { ok: true, skipped: true, reason: "disabled", nudged: [] };
+  }
+  if (watchdogState.inFlight) {
+    return { ok: true, skipped: true, reason: "in_flight", nudged: [] };
+  }
+  watchdogState.inFlight = true;
+  const now = Number(opts.now ?? Date.now());
+  const nudged = [];
+  try {
+    const listData = await cosControlRequest("GET", "/v1/sessions?limit=25", null, opts);
+    const sessions = Array.isArray(listData?.sessions) ? listData.sessions : [];
+    for (const session of sessions) {
+      const sid = String(session?.id || "").trim();
+      if (!sid) continue;
+      if (session.activeTurnId) continue;
+      const updatedAt = Number(session.updatedAt || session.startedAt || 0);
+      if (updatedAt > 0 && now - updatedAt > watchdogState.maxAgeMs) continue;
+
+      let events = [];
+      try {
+        const evData = await cosControlRequest(
+          "GET",
+          `/v1/sessions/${encodeURIComponent(sid)}/events?limit=8`,
+          null,
+          opts
+        );
+        events = Array.isArray(evData?.events) ? evData.events : [];
+      } catch {
+        events = [];
+      }
+      const match = detectLazyCosBailout(session, events);
+      if (!match) continue;
+
+      const marker = `${session.updatedAt || 0}:${session.events || 0}:${session.lastTurnEndAt || 0}:${match.reason}`;
+      const prev = watchdogState.sessionsById.get(sid) || {
+        lastNudgedTurnMarker: "",
+        lastNudgedAt: 0,
+        count: 0,
+      };
+      if (prev.lastNudgedTurnMarker === marker) continue;
+      if (prev.count >= watchdogState.maxNudges) continue;
+      if (prev.lastNudgedAt > 0 && now - prev.lastNudgedAt < watchdogState.cooldownMs) continue;
+
+      await cosControlRequest(
+        "POST",
+        "/v1/inputs",
+        {
+          id: crypto.randomUUID(),
+          sessionId: sid,
+          text: String(opts.resumeText || DEFAULT_WATCHDOG_RESUME_TEXT),
+        },
+        opts
+      );
+      const nextEntry = {
+        lastNudgedTurnMarker: marker,
+        lastNudgedAt: now,
+        count: prev.count + 1,
+      };
+      watchdogState.sessionsById.set(sid, nextEntry);
+      const record = {
+        ts: new Date(now).toISOString(),
+        sessionId: sid,
+        agents: Array.isArray(session.agents) ? session.agents : [],
+        reason: match.reason,
+        nudgeCount: nextEntry.count,
+      };
+      watchdogState.recentNudges.push(record);
+      if (watchdogState.recentNudges.length > 30) {
+        watchdogState.recentNudges.splice(0, watchdogState.recentNudges.length - 30);
+      }
+      nudged.push(record);
+    }
+    watchdogState.lastSweepAt = new Date(now).toISOString();
+    watchdogState.lastSweepError = null;
+    return { ok: true, skipped: false, nudged, state: getCosWatchdogState() };
+  } catch (err) {
+    watchdogState.lastSweepAt = new Date(now).toISOString();
+    watchdogState.lastSweepError = String(err?.message || err);
+    return { ok: false, skipped: false, error: watchdogState.lastSweepError, nudged };
+  } finally {
+    watchdogState.inFlight = false;
+  }
+}
+
+function startCosWatchdog(opts = {}) {
+  if (Number.isFinite(Number(opts.intervalMs)) && Number(opts.intervalMs) >= 1000) {
+    watchdogState.intervalMs = Number(opts.intervalMs);
+  }
+  if (watchdogState.timer) return getCosWatchdogState();
+  watchdogState.timer = setInterval(() => {
+    if (!watchdogState.enabled) return;
+    void runCosWatchdogSweep(opts).catch(() => {});
+  }, watchdogState.intervalMs);
+  if (typeof watchdogState.timer.unref === "function") {
+    watchdogState.timer.unref();
+  }
+  return getCosWatchdogState();
+}
+
+function stopCosWatchdog() {
+  if (watchdogState.timer) {
+    clearInterval(watchdogState.timer);
+    watchdogState.timer = null;
+  }
+  return getCosWatchdogState();
+}
+
 module.exports = {
   HOLYWISP_PLUGIN_ID,
   HOLYWISP_PLUGIN_NAME,
@@ -994,4 +1210,13 @@ module.exports = {
   launchCos,
   stopCos,
   handleCosApiRequest,
+  detectLazyCosBailout,
+  getCosWatchdogState,
+  runCosWatchdogSweep,
+  startCosWatchdog,
+  stopCosWatchdog,
 };
+
+if (process.env.AGY_COS_DISABLE_WATCHDOG !== "1" && !process.env.NODE_TEST_CONTEXT) {
+  startCosWatchdog();
+}

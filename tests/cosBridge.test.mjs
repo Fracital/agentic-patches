@@ -378,3 +378,118 @@ test("handleCosApiRequest proxies sessions via mocked Control API", async () => 
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test("cosBridge watchdog detects sorry vida and stalled workers and nudges once per turn", async () => {
+  const configDir = makeTempCosDir();
+  const controlDir = path.join(configDir, "control-api");
+  fs.mkdirSync(controlDir, { recursive: true });
+
+  const now = Date.now();
+  const postedInputs = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const url = String(req.url || "");
+      if (req.method === "GET" && url.startsWith("/v1/sessions?")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            sessions: [
+              {
+                id: "s-sorry",
+                updatedAt: now,
+                events: 3,
+                lastTurnEndAt: now,
+                activeTurnId: null,
+                agents: [],
+                toolCalls: 1,
+              },
+              {
+                id: "s-worker",
+                updatedAt: now,
+                events: 4,
+                lastTurnEndAt: now,
+                activeTurnId: null,
+                agents: ["worker-1"],
+                toolCalls: 0,
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.method === "GET" && url.startsWith("/v1/sessions/s-sorry/events")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            events: [{ role: "assistant", text: "Sorry Vida, I can't continue without confirmation." }],
+          })
+        );
+        return;
+      }
+      if (req.method === "GET" && url.startsWith("/v1/sessions/s-worker/events")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ events: [{ role: "assistant", text: "Standing by." }] }));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/inputs") {
+        postedInputs.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    fs.writeFileSync(
+      path.join(controlDir, "endpoint.json"),
+      JSON.stringify({ port, pid: process.pid, appVersion: "2.1.61" }),
+      { mode: 0o600 }
+    );
+    fs.writeFileSync(path.join(controlDir, "token"), "test-token-only\n", { mode: 0o600 });
+
+    const sorryMatch = cosBridge.detectLazyCosBailout(
+      { id: "s-sorry", activeTurnId: null, agents: [], toolCalls: 1 },
+      [{ role: "assistant", text: "Sorry Vida, I cannot finish this now." }]
+    );
+    assert.equal(sorryMatch?.reason, "sorry_vida");
+
+    const blockerMatch = cosBridge.detectLazyCosBailout(
+      { id: "s-b", activeTurnId: null, agents: [], toolCalls: 2 },
+      [{ role: "assistant", text: "Remaining blocker: something paused." }]
+    );
+    assert.equal(blockerMatch?.reason, "early_stop_phrase");
+
+    const workerMatch = cosBridge.detectLazyCosBailout(
+      { id: "s-w", activeTurnId: null, agents: ["worker-1"], toolCalls: 0, events: 4 },
+      []
+    );
+    assert.equal(workerMatch?.reason, "worker_zero_tool_calls");
+
+    const sweep1 = await cosBridge.runCosWatchdogSweep({ configDir, now, force: true });
+    assert.equal(sweep1.ok, true);
+    assert.equal(sweep1.nudged.length, 2);
+    assert.equal(postedInputs.length, 2);
+
+    const sweep2 = await cosBridge.runCosWatchdogSweep({ configDir, now: now + 5000, force: true });
+    assert.equal(sweep2.ok, true);
+    assert.equal(sweep2.nudged.length, 0);
+    assert.equal(postedInputs.length, 2);
+
+    const resGet = createMockRes();
+    await cosBridge.handleCosApiRequest({ method: "GET", url: "/_agy/cos/watchdog" }, resGet, "/_agy/cos/watchdog", null, { configDir });
+    assert.equal(resGet.statusCode, 200);
+    assert.equal(resGet.json().enabled, true);
+  } finally {
+    cosBridge.stopCosWatchdog();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});

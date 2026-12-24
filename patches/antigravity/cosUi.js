@@ -542,8 +542,13 @@
       );
       actions.appendChild(
         mkBtn(doc, "Sync holyWisp into COS", "", () => {
-          void runControlAction("/_agy/cos/sync-holywisp", {}, "Synced holyWisp into COS.");
+          void runControlAction("/_agy/cos/plugins/sync-holywisp", {}, "Synced holyWisp into COS.");
         }, { "data-cos-action": "sync-holywisp" })
+      );
+      actions.appendChild(
+        mkBtn(doc, "Watchdog: Scan Now", "", () => {
+          void runControlAction("/_agy/cos/watchdog", { scanNow: true }, "Watchdog scan complete.");
+        }, { "data-cos-action": "watchdog-scan" })
       );
       topRow.appendChild(info);
       topRow.appendChild(actions);
@@ -551,9 +556,9 @@
 
       const sessHeader = createEl(doc, "div", "agy-cos-row");
       sessHeader.appendChild(createEl(doc, "span", "agy-cos-label", "Sessions & Workers"));
-      sessHeader.appendChild(
+      actions.appendChild(
         mkBtn(doc, "Spawn Worker", "", () => {
-          void runControlAction("/_agy/cos/sessions/spawn", {}, "Worker spawn requested.");
+          void runControlAction("/_agy/cos/workers/spawn", {}, "Worker spawn requested.");
         }, { "data-cos-action": "spawn-worker" })
       );
       card.appendChild(sessHeader);
@@ -581,8 +586,8 @@
             const prompt = promptInput.value.trim();
             if (!prompt) return;
             void runControlAction(
-              "/_agy/cos/sessions/send",
-              { sessionId: sessId, prompt },
+              "/_agy/cos/send",
+              { sessionId: sessId, text: prompt },
               `Prompt sent to ${sessId}.`
             );
             promptInput.value = "";
