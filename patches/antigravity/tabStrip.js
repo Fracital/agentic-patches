@@ -2254,7 +2254,13 @@
         const headings = el.querySelectorAll("h2, h3, h4, [role='heading']");
         for (const h of headings) {
           const ht = String(h?.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-          if (ht === "unread" || ht === "recent" || ht === "archived" || ht === "projects") {
+          if (
+            ht === "unread" ||
+            ht === "recent" ||
+            ht === "archived" ||
+            ht === "projects" ||
+            ht === "conversations"
+          ) {
             return true;
           }
         }
@@ -2284,7 +2290,13 @@
       for (const row of pinnedRows) {
         let cur = row;
         for (let depth = 0; depth < 4 && cur && cur !== document.body; depth += 1) {
-          if (cur.getAttribute?.("role") === "navigation") break;
+          if (
+            cur.getAttribute?.("role") === "navigation" ||
+            String(cur.tagName || "").toUpperCase() === "ASIDE" ||
+            cur.getAttribute?.("data-agy-native-sidebar-wrap") === "1"
+          ) {
+            break;
+          }
           const prev = cur.previousElementSibling;
           if (prev && isPinnedHeadingElement(prev)) {
             nextHidden.add(prev);
@@ -2302,12 +2314,24 @@
               .trim()
               .toLowerCase();
             const isExplicitPinnedSection = curSecId.includes("pinned");
-            if (
+            const elementChildren = Array.from(cur.children || []).filter((child) => {
+              const tag = String(child?.tagName || "").toUpperCase();
+              return tag !== "SCRIPT" && tag !== "STYLE";
+            });
+            const allChildrenPinned =
+              elementChildren.length > 0 &&
+              elementChildren.every((child) => nextHidden.has(child) || isPinnedHeadingElement(child));
+            if (isExplicitPinnedSection && !hasFooter) {
+              nextHidden.add(cur);
+            } else if (
               allPinned &&
               !hasFooter &&
-              (isExplicitPinnedSection || !hasNonPinnedSectionHeading(cur))
+              !hasNonPinnedSectionHeading(cur) &&
+              allChildrenPinned
             ) {
               nextHidden.add(cur);
+            } else {
+              break;
             }
           }
           cur = cur.parentElement;

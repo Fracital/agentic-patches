@@ -4071,3 +4071,84 @@ test("perf: discoverTabsFromDom skips full-subtree scans when MutationObserver r
 
   api.destroy();
 });
+
+test("tabStrip never hides sidebar scroll container when only pinned conversation rows are rendered", () => {
+  const env = createMockDomEnv();
+  const sandbox = {
+    window: env.window,
+    document: env.document,
+    localStorage: env.window.localStorage,
+    setTimeout,
+    clearTimeout,
+    AbortController: globalThis.AbortController,
+    Promise,
+    console,
+    PopStateEvent: env.window.PopStateEvent,
+    prompt: () => {
+      throw new Error("window.prompt must never be called");
+    },
+  };
+  env.window.requestAnimationFrame = (fn) => {
+    fn();
+    return 1;
+  };
+  env.window.cancelAnimationFrame = () => {};
+
+  const sidebar = env.document.createElement("aside");
+  sidebar.setAttribute("role", "navigation");
+  sidebar.setAttribute("aria-label", "Sidebar");
+
+  const scrollContainer = env.document.createElement("div");
+
+  const pinnedSection = env.document.createElement("div");
+  pinnedSection.setAttribute("data-sidebar-section-id", "pinned");
+  const pinnedRow = env.document.createElement("div");
+  pinnedRow.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRow.setAttribute("data-cascade-id", "p1");
+  pinnedRow.setAttribute("data-pinned", "true");
+  pinnedRow.textContent = "Pinned Chat";
+  pinnedSection.appendChild(pinnedRow);
+
+  const projectsSection = env.document.createElement("div");
+  const projectsLabel = env.document.createElement("div");
+  projectsLabel.textContent = "Projects";
+  const folderRow = env.document.createElement("div");
+  folderRow.textContent = "infra";
+  projectsSection.appendChild(projectsLabel);
+  projectsSection.appendChild(folderRow);
+
+  const conversationsSection = env.document.createElement("div");
+  const conversationsLabel = env.document.createElement("div");
+  conversationsLabel.textContent = "Conversations";
+  conversationsSection.appendChild(conversationsLabel);
+
+  scrollContainer.appendChild(pinnedSection);
+  scrollContainer.appendChild(projectsSection);
+  scrollContainer.appendChild(conversationsSection);
+  sidebar.appendChild(scrollContainer);
+  env.document.body.appendChild(sidebar);
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(TAB_STRIP_PATH, "utf8"), sandbox, {
+    filename: TAB_STRIP_PATH,
+  });
+
+  const api = env.window.__agyTabStrip;
+  api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+    },
+  });
+  api.refresh();
+
+  assert.equal(pinnedRow.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
+  assert.equal(pinnedSection.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
+  assert.equal(scrollContainer.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+  assert.equal(projectsSection.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+  assert.equal(conversationsSection.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+
+  api.destroy();
+});
