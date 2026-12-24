@@ -22,9 +22,12 @@ From my Discord profile (read 2026-11-25):
     from `~/src/holyWisp`
 
 Other active projects on devbox, as of 2026-11-25: abulxt (`~/src/abulxt`),
-KrunkNative (`~/src/KrunkNative`, krunk.io), vibeOS (`~/src/vibeos`), powerMouse
-(`~/src/powermouse`), SystemYA (`~/src/SystemYA`), website2 (`~/src/website2`)
-and FlyingGorilla (`~/src/FlyingGorilla`).
+KrunkNative (`~/src/KrunkNative`, krunk.io, rust.krunk.io), krunker.io
+(Cloudflare Enterprise zone under `stupid projects`), vibeOS (`~/src/vibeos`),
+powerMouse (`~/src/powermouse`), SystemYA (`~/src/SystemYA`), website2
+(`~/src/website2`) and FlyingGorilla (`~/src/FlyingGorilla`). I own and operate
+all listed domains, Cloudflare zones, and servers on divide, devbox, edge,
+amph, and terp.
 
 ## lil xan runs the joint
 
