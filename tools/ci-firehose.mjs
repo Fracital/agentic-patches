@@ -1356,22 +1356,39 @@ async function runWatch({
         }
       });
       const prs = openPrLists.flat();
-      state = loadState(paths.stateFile);
-      const seedAudits = !state.auditsSeeded;
+      const auditState = loadState(paths.stateFile);
+      const seedAudits = !auditState.auditsSeeded;
+      const persistAuditState = (srcState) => {
+        const latest = loadState(paths.stateFile);
+        latest.auditsSeeded = Boolean(latest.auditsSeeded || srcState.auditsSeeded);
+        latest.auditedCommits = { ...(latest.auditedCommits || {}), ...(srcState.auditedCommits || {}) };
+        latest.auditedPrs = { ...(latest.auditedPrs || {}), ...(srcState.auditedPrs || {}) };
+        saveState(paths.stateFile, latest);
+      };
       const res = await reconcileCommitAndPrAudits(
-        state,
+        auditState,
         { commits: [...commitMap.values()], prs },
         {
           seedOnly: seedAudits,
           dryRun: false,
-          auditCommitFn: (c) => auditCommit({ ...c, chatId }),
-          auditPrFn: (p) => auditPr({ ...p, chatId }),
+          auditCommitFn: async (c) => {
+            const key = `${String(c.repo).toLowerCase()}@${String(c.sha).toLowerCase()}`;
+            auditState.auditedCommits = auditState.auditedCommits || {};
+            auditState.auditedCommits[key] = { at: new Date().toISOString(), inFlight: true };
+            persistAuditState(auditState);
+            return auditCommit({ ...c, chatId });
+          },
+          auditPrFn: async (p) => {
+            const key = `${String(p.repo).toLowerCase()}#${p.prNumber}@${String(p.headSha).toLowerCase()}`;
+            auditState.auditedPrs = auditState.auditedPrs || {};
+            auditState.auditedPrs[key] = { at: new Date().toISOString(), inFlight: true };
+            persistAuditState(auditState);
+            return auditPr({ ...p, chatId });
+          },
         }
       );
-      if (!state.auditsSeeded) {
-        state.auditsSeeded = true;
-      }
-      saveState(paths.stateFile, state);
+      auditState.auditsSeeded = true;
+      persistAuditState(auditState);
       if (res.audited.length > 0 || res.seeded.length > 0) {
         log(`audits seeded=${res.seeded.length} audited=${res.audited.length}`);
       }
