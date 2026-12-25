@@ -1,0 +1,332 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  formatCosModelLabel,
+  parseCosAuditVerdict,
+  redactDiffSecrets,
+  buildNonBlockingStatusDescription,
+  formatSignoffCommentBody,
+  postNonBlockingCommitStatus,
+  postCommitSignoffComment,
+  postPrAuditCommentAndCheckWorkflows,
+  dispatchAndCollectCosAudit,
+  notifyAuditChats,
+  reconcileCommitAndPrAudits,
+  auditCommit,
+  auditPr,
+  resolveOwnerAgentForRepo,
+} from "../tools/cos-github-auditor.mjs";
+
+test("formatCosModelLabel maps model IDs and efforts accurately", () => {
+  assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "none"), "ChatGPT 6.2 Sol (instant)");
+  assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "low"), "ChatGPT 6.2 Sol (low)");
+  assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "high"), "ChatGPT 6.2 Sol (high)");
+  assert.equal(formatCosModelLabel("gpt-6-2", "none"), "ChatGPT 6.2 (instant)");
+  assert.equal(formatCosModelLabel("default", "default"), "ChatGPT (default)");
+  assert.equal(formatCosModelLabel("custom-model", "medium"), "custom-model (medium)");
+});
+
+test("parseCosAuditVerdict parses JSON, key-value text, and freeform fallback", () => {
+  const jsonRes = parseCosAuditVerdict(
+    '```json\n{"verdict":"APPROVED","safe_to_ship":true,"summary":"Clean patch","insights":["Zero leaks","Tests pass"]}\n```'
+  );
+  assert.equal(jsonRes.verdict, "APPROVED");
+  assert.equal(jsonRes.safeToShip, true);
+  assert.equal(jsonRes.summary, "Clean patch");
+  assert.deepEqual(jsonRes.insights, ["Zero leaks", "Tests pass"]);
+
+  const kvRes = parseCosAuditVerdict(
+    [
+      "VERDICT: NEEDS_ATTENTION",
+      "SAFE_TO_SHIP: no",
+      "SUMMARY: Missing error check on timeout",
+      "INSIGHTS:",
+      "- Timeout path drops response",
+      "- Add regression test",
+      "WORKFLOW_ACTIONS:",
+      "- Rerun ci.yml",
+    ].join("\n")
+  );
+  assert.equal(kvRes.verdict, "NEEDS_ATTENTION");
+  assert.equal(kvRes.safeToShip, false);
+  assert.equal(kvRes.summary, "Missing error check on timeout");
+  assert.deepEqual(kvRes.insights, ["Timeout path drops response", "Add regression test"]);
+  assert.deepEqual(kvRes.workflowActions, ["Rerun ci.yml"]);
+
+  const freeRes = parseCosAuditVerdict("Looks solid overall with one tiny nit.");
+  assert.equal(freeRes.verdict, "APPROVED_WITH_NOTES");
+  assert.equal(freeRes.safeToShip, true);
+  assert.equal(freeRes.summary, "Looks solid overall with one tiny nit.");
+});
+
+test("redactDiffSecrets redacts secret lines and enforces plain ASCII", () => {
+  const out = redactDiffSecrets(
+    "+const api_key = 'sk-1234567890abcdef123456';\n+const ok = 'hello \u2014 world';",
+    4000
+  );
+  assert.ok(out.includes("+ [REDACTED_POTENTIAL_SECRET]"));
+  assert.ok(!out.includes("sk-1234567890abcdef123456"));
+  assert.equal(/[^\x09\x0A\x20-\x7E]/.test(out), false);
+});
+
+test("postNonBlockingCommitStatus always posts success for completed audits and caps description at 140 chars", async () => {
+  const calls = [];
+  const execImpl = async (bin, args) => {
+    calls.push({ bin, args });
+    return { stdout: JSON.stringify({ url: "https://api.github.com/statuses/abc" }) };
+  };
+
+  const res = await postNonBlockingCommitStatus({
+    repo: "Fracital/agentic-patches",
+    sha: "abc1234",
+    verdict: "NEEDS_ATTENTION",
+    modelLabel: "ChatGPT 6.2 Sol (low)",
+    summary: "x".repeat(220),
+    targetUrl: "https://ci.eli.gift/runs/1",
+    execImpl,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.state, "success");
+  assert.equal(res.context, "chatgpt-audit/signoff");
+  assert.ok(res.description.length <= 140);
+  assert.ok(res.description.startsWith("ChatGPT 6.2 Sol (low) advisory (non-blocking)"));
+  assert.equal(/[^\x09\x0A\x20-\x7E]/.test(res.description), false);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].args.includes("state=success"));
+  assert.ok(calls[0].args.includes("context=chatgpt-audit/signoff"));
+});
+
+test("formatSignoffCommentBody stamps exact model label and stays plain ASCII", () => {
+  const body = formatSignoffCommentBody({
+    kind: "commit",
+    modelLabel: "ChatGPT 6.2 Sol (instant)",
+    model: "gpt-6-2-thinking-wm",
+    effort: "none",
+    verdict: "APPROVED",
+    safeToShip: true,
+    summary: "Safe refactor",
+    insights: ["No regressions found"],
+    ciUrl: "https://ci.eli.gift/runs/42",
+    inputId: "inp-123",
+    sessionId: "sess-456",
+  });
+  assert.ok(body.includes("Signed off by **ChatGPT 6.2 Sol (instant)**"));
+  assert.ok(body.includes("non-blocking advisory audit"));
+  assert.ok(body.includes("No regressions found"));
+  assert.equal(/[^\x09\x0A\x20-\x7E]/.test(body), false);
+});
+
+test("dispatchAndCollectCosAudit handles 409 refresh, resolves sessionId, and streams assistant verdict", async () => {
+  const calls = [];
+  let postCount = 0;
+  let lastPostId = "";
+  const res = await dispatchAndCollectCosAudit("audit prompt", {
+    readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+    request: async (method, route, body) => {
+      calls.push({ method, route, body });
+      if (method === "POST" && route === "/v1/inputs") {
+        postCount += 1;
+        lastPostId = body.id;
+        if (postCount === 1) {
+          const err = new Error("the app has not read this account's models yet");
+          err.statusCode = 409;
+          throw err;
+        }
+        return { ok: true, id: body.id };
+      }
+      if (method === "GET" && route === "/v1/models") {
+        return { state: "ready" };
+      }
+      if (method === "GET" && route.startsWith("/v1/inputs")) {
+        return { inputs: [{ id: lastPostId, sessionId: "sess-99", state: "running" }] };
+      }
+      return {};
+    },
+    streamEvents: async (sid) => {
+      assert.equal(sid, "sess-99");
+      return {
+        stopReason: "turn_end",
+        events: [
+          {
+            role: "assistant",
+            text: "VERDICT: APPROVED\nSAFE_TO_SHIP: yes\nSUMMARY: All checks clean\nINSIGHTS:\n- Scoped change",
+          },
+        ],
+      };
+    },
+    model: "gpt-6-2-thinking-wm",
+    reasoningEffort: "low",
+    pollIntervalMs: 1,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.sessionId, "sess-99");
+  assert.equal(res.modelLabel, "ChatGPT 6.2 Sol (low)");
+  assert.equal(res.parsed.verdict, "APPROVED");
+  assert.equal(res.parsed.safeToShip, true);
+  assert.ok(calls.some((c) => c.method === "GET" && c.route === "/v1/models"));
+});
+
+test("notifyAuditChats sends to both lil xan and repo owner agent, deduplicating when identical", async () => {
+  const sent = [];
+  const sendChat = async (msg, id) => {
+    sent.push({ msg, id });
+  };
+  await notifyAuditChats({
+    repo: "Fracital/powerMouse",
+    message: "hello",
+    chatId: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+    sendChat,
+  });
+  assert.deepEqual(
+    sent.map((s) => s.id),
+    ["cc2d7e88-3b3b-467b-84ff-d5587c44944c", "01a8cacf-b620-46f7-81e6-911a9275fb20"]
+  );
+
+  sent.length = 0;
+  await notifyAuditChats({
+    repo: "Fracital/agentic-patches",
+    message: "hello self",
+    chatId: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+    sendChat,
+  });
+  assert.deepEqual(
+    sent.map((s) => s.id),
+    ["cc2d7e88-3b3b-467b-84ff-d5587c44944c"]
+  );
+  assert.equal(resolveOwnerAgentForRepo("Fracital/CantSeeGravity"), "c83b9aa3-e36d-495d-989c-24b829f94229");
+});
+
+test("reconcileCommitAndPrAudits seeds once, dedupes commits, and re-audits PR on new head SHA", async () => {
+  const state = {};
+  const audited = [];
+  const auditCommitFn = async (c) => {
+    audited.push(`c:${c.repo}@${c.sha}`);
+    return { ok: true, verdict: "APPROVED", modelLabel: "ChatGPT 6.2 Sol (instant)" };
+  };
+  const auditPrFn = async (p) => {
+    audited.push(`p:${p.repo}#${p.prNumber}`);
+    return { ok: true, verdict: "APPROVED", modelLabel: "ChatGPT 6.2 Sol (instant)" };
+  };
+
+  // Seed pass emits nothing
+  const s1 = await reconcileCommitAndPrAudits(
+    state,
+    {
+      commits: [{ repo: "Fracital/holyWisp", sha: "aaa111" }],
+      prs: [{ repo: "Fracital/holyWisp", prNumber: 7, headSha: "bbb222" }],
+    },
+    { seedOnly: true, auditCommitFn, auditPrFn }
+  );
+  assert.equal(s1.seeded.length, 2);
+  assert.equal(audited.length, 0);
+
+  // Repeat with same SHAs audits nothing
+  const s2 = await reconcileCommitAndPrAudits(
+    state,
+    {
+      commits: [{ repo: "Fracital/holyWisp", sha: "aaa111" }],
+      prs: [{ repo: "Fracital/holyWisp", prNumber: 7, headSha: "bbb222" }],
+    },
+    { seedOnly: false, auditCommitFn, auditPrFn }
+  );
+  assert.equal(s2.audited.length, 0);
+
+  // New commit + updated PR head SHA trigger audits
+  const s3 = await reconcileCommitAndPrAudits(
+    state,
+    {
+      commits: [{ repo: "Fracital/holyWisp", sha: "ccc333" }],
+      prs: [{ repo: "Fracital/holyWisp", prNumber: 7, headSha: "ddd444" }],
+    },
+    { seedOnly: false, auditCommitFn, auditPrFn }
+  );
+  assert.equal(s3.audited.length, 2);
+  assert.deepEqual(audited, ["c:Fracital/holyWisp@ccc333", "p:Fracital/holyWisp#7"]);
+});
+
+test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking status, comments, and dual notifications", async () => {
+  const ghCalls = [];
+  const notified = [];
+  const execImpl = async (bin, args) => {
+    ghCalls.push({ bin, args });
+    if (args.includes("comments")) {
+      return { stdout: JSON.stringify({ html_url: "https://github.com/Fracital/powerMouse/comment/1" }) };
+    }
+    if (args[0] === "run" && args[1] === "list") {
+      return { stdout: JSON.stringify([{ databaseId: 555, conclusion: "failure", status: "completed" }]) };
+    }
+    return { stdout: "{}" };
+  };
+
+  const cRes = await auditCommit({
+    repo: "Fracital/powerMouse",
+    sha: "deadbeef1234",
+    branch: "master",
+    ciUrl: "https://ci.eli.gift/runs/r1",
+    getContext: async () => ({
+      author: "David Reed",
+      message: "optimize vdom",
+      stat: "src/vdom/a.ts | 2 +-",
+      diff: "+export const fast = true;",
+    }),
+    dispatchAudit: async () => ({
+      ok: true,
+      model: "gpt-6-2-thinking-wm",
+      effort: "low",
+      modelLabel: "ChatGPT 6.2 Sol (low)",
+      inputId: "inp-1",
+      sessionId: "sess-1",
+      parsed: { verdict: "APPROVED", safeToShip: true, summary: "Clean perf win", insights: ["No leaks"] },
+    }),
+    sendChat: async (msg, id) => notified.push({ id, msg }),
+    execImpl,
+  });
+  assert.equal(cRes.ok, true);
+  assert.equal(cRes.status.state, "success");
+  assert.equal(notified.length, 2);
+  assert.ok(notified[0].msg.includes("ChatGPT 6.2 Sol (low)"));
+
+  notified.length = 0;
+  ghCalls.length = 0;
+  const pRes = await auditPr({
+    repo: "Fracital/powerMouse",
+    prNumber: 42,
+    rerunFailedWorkflows: true,
+    getContext: async () => ({
+      prNumber: 42,
+      title: "Faster CSS",
+      body: "Speeds up selector matching",
+      author: "e9x",
+      baseRef: "master",
+      headRef: "feat/fast-css",
+      headSha: "feedface9876",
+      checksSummary: "ci: failure",
+      url: "https://github.com/Fracital/powerMouse/pull/42",
+      diff: "+fastCss()",
+    }),
+    dispatchAudit: async () => ({
+      ok: true,
+      model: "gpt-6-2-thinking-wm",
+      effort: "none",
+      modelLabel: "ChatGPT 6.2 Sol (instant)",
+      inputId: "inp-2",
+      sessionId: "sess-2",
+      parsed: {
+        verdict: "APPROVED_WITH_NOTES",
+        safeToShip: true,
+        summary: "Looks safe; rerun flake",
+        insights: ["No secrets"],
+        workflowActions: ["Rerun ci"],
+      },
+    }),
+    sendChat: async (msg, id) => notified.push({ id, msg }),
+    execImpl,
+  });
+  assert.equal(pRes.ok, true);
+  assert.deepEqual(pRes.prComment.rerunIds, [555]);
+  assert.equal(pRes.prComment.status.state, "success");
+  assert.equal(notified.length, 2);
+  assert.ok(ghCalls.some((c) => c.args[0] === "run" && c.args[1] === "rerun"));
+});

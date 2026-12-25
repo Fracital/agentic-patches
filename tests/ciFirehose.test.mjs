@@ -250,7 +250,8 @@ test("reconcileObservations seeds historical failures without spamming, then ded
     eventsFile,
   });
   assert.equal(redRes.emitted.length, 1);
-  assert.equal(sent.length, 1);
+  // Dual delivery on new red CI: lil xan + originating repo owner agent (vibeOS).
+  assert.equal(sent.length, 2);
   assert.ok(sent[0].includes("[CI RED] holywisp Fracital/vibeOS master (run new-2)"));
   assert.ok(sent[0].includes("FAIL in new-2"));
 
@@ -262,7 +263,7 @@ test("reconcileObservations seeds historical failures without spamming, then ded
     eventsFile,
   });
   assert.equal(redDup.emitted.length, 0);
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
 
   // 5) Track recovers to green: emits [CI GREEN] once
   const greenRun = parseHolywispRuns([
@@ -285,9 +286,9 @@ test("reconcileObservations seeds historical failures without spamming, then ded
     eventsFile,
   });
   assert.equal(greenRes.emitted.length, 1);
-  assert.equal(sent.length, 2);
-  assert.ok(sent[1].includes("[CI GREEN] holywisp Fracital/vibeOS master recovered (run ok-3)"));
-  assert.ok(sent[1].includes("prev red: new-2"));
+  assert.equal(sent.length, 3);
+  assert.ok(sent[2].includes("[CI GREEN] holywisp Fracital/vibeOS master recovered (run ok-3)"));
+  assert.ok(sent[2].includes("prev red: new-2"));
   assert.equal(getCurrentRedTracks(state).length, 0);
 
   // 6) Polling green again does NOT re-emit
@@ -298,7 +299,7 @@ test("reconcileObservations seeds historical failures without spamming, then ded
     eventsFile,
   });
   assert.equal(greenDup.emitted.length, 0);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
 
   // Verify events.jsonl recorded both red and green
   const tail = readTailEvents(eventsFile, 10);
@@ -406,6 +407,7 @@ test("resolveOwnerAgentForRepo and buildCosCiTriagePrompt map repos and include 
   assert.equal(resolveOwnerAgentForRepo("Fracital/powerMouse"), "01a8cacf-b620-46f7-81e6-911a9275fb20");
   assert.equal(resolveOwnerAgentForRepo("Fracital/vibeOS"), "d02e8dfa-ffb7-4737-905a-0b3ab7206e65");
   assert.equal(resolveOwnerAgentForRepo("Fracital/KrunkNative"), "036e8c31-eabc-4b8a-91b6-4315a5a1fe84");
+  assert.equal(resolveOwnerAgentForRepo("Fracital/CantSeeGravity"), "c83b9aa3-e36d-495d-989c-24b829f94229");
   assert.equal(resolveOwnerAgentForRepo("Fracital/unknown-repo"), "cc2d7e88-3b3b-467b-84ff-d5587c44944c");
 
   const prompt = buildCosCiTriagePrompt(
@@ -506,8 +508,9 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
     { sendChat, dispatchCosTriage, fetchLogs: async () => ["boom"] }
   );
   assert.equal(triaged.length, 1);
-  assert.equal(sent.length, 1);
-  assert.ok(sent[0].includes("cos triage: gpt-6-2-thinking-wm (none) dispatched (input inp-1)"));
+  // Dual delivery on red CI: lil xan + holyWisp agent.
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].includes("cos triage: ChatGPT 6.2 Sol (instant) dispatched (input inp-1)"));
 
   // Green recovery must NOT dispatch COS triage.
   await reconcileObservations(
@@ -530,7 +533,7 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
     { sendChat, dispatchCosTriage, fetchLogs: async () => [] }
   );
   assert.equal(triaged.length, 1);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
 
   // Unavailable COS must still deliver the alert cleanly.
   await reconcileObservations(
@@ -556,8 +559,8 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
     { sendChat, dispatchCosTriage, fetchLogs: async () => ["err"] }
   );
   assert.equal(triaged.length, 2);
-  assert.equal(sent.length, 3);
-  assert.ok(sent[2].includes("cos triage: skipped (cos_unavailable)"));
+  assert.equal(sent.length, 5);
+  assert.ok(sent[3].includes("cos triage: skipped (cos_unavailable)"));
 });
 
 test("defaultDispatchCosTriage refreshes models on 409 and retries with model override", async () => {

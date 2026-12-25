@@ -7,6 +7,12 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { readCosControlApiCreds, cosRequest } from "../patches/cos-mcp/server.mjs";
+import {
+  formatCosModelLabel,
+  auditCommit,
+  auditPr,
+  reconcileCommitAndPrAudits,
+} from "./cos-github-auditor.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -20,6 +26,7 @@ export const REPO_OWNER_AGENT_MAP = Object.freeze({
   krunknative: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
   krunkrust: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
   holt: "1afbb6bb-1fce-4eab-830e-669035ae4f0f",
+  cantseegravity: "c83b9aa3-e36d-495d-989c-24b829f94229",
   infra: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
   "agentic-patches": "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
 });
@@ -82,6 +89,9 @@ export function createEmptyState() {
     seededAt: null,
     emittedRunKeys: {},
     tracks: {},
+    auditsSeeded: false,
+    auditedCommits: {},
+    auditedPrs: {},
     updatedAt: null,
   };
 }
@@ -96,6 +106,9 @@ export function loadState(stateFile) {
       seededAt: raw.seededAt || null,
       emittedRunKeys: raw.emittedRunKeys && typeof raw.emittedRunKeys === "object" ? raw.emittedRunKeys : {},
       tracks: raw.tracks && typeof raw.tracks === "object" ? raw.tracks : {},
+      auditsSeeded: Boolean(raw.auditsSeeded),
+      auditedCommits: raw.auditedCommits && typeof raw.auditedCommits === "object" ? raw.auditedCommits : {},
+      auditedPrs: raw.auditedPrs && typeof raw.auditedPrs === "object" ? raw.auditedPrs : {},
       updatedAt: raw.updatedAt || null,
     };
   } catch {
@@ -707,7 +720,11 @@ export async function reconcileObservations(
             }));
             event.cosTriage = cosResult;
             if (cosResult?.ok) {
-              msg += `\ncos triage: ${cosResult.model || DEFAULT_COS_CI_MODEL} (${cosResult.reasoningEffort || DEFAULT_COS_CI_EFFORT}) dispatched (input ${cosResult.inputId})`;
+              const label = formatCosModelLabel(
+                cosResult.model || DEFAULT_COS_CI_MODEL,
+                cosResult.reasoningEffort || DEFAULT_COS_CI_EFFORT
+              );
+              msg += `\ncos triage: ${label} dispatched (input ${cosResult.inputId})`;
             } else if (cosResult?.skipped) {
               msg += `\ncos triage: skipped (${cosResult.reason || "unavailable"})`;
             } else if (cosResult?.error) {
@@ -715,6 +732,10 @@ export async function reconcileObservations(
             }
           }
           await sendChat(msg, { chatId });
+          const ownerChatId = resolveOwnerAgentForRepo(event.repo);
+          if (ownerChatId && ownerChatId !== chatId) {
+            await sendChat(msg, { chatId: ownerChatId }).catch(() => {});
+          }
           if (eventsFile) appendEvent(eventsFile, event);
           state.emittedRunKeys[obs.dedupeKey] = { type: "red", at: event.ts };
         }
@@ -1185,6 +1206,11 @@ async function runWatch({
   let hwBusy = false;
   let ghBusy = false;
   let inboxBusy = false;
+  let auditBusy = false;
+  const auditIntervalMs = Math.max(15_000, Number(process.env.CI_FIREHOSE_AUDIT_INTERVAL_MS) || 60_000);
+  const auditsEnabled = !["0", "false", "off"].includes(
+    String(process.env.CI_FIREHOSE_AUDIT ?? "1").trim().toLowerCase()
+  );
 
   const log = (msg) => {
     process.stdout.write(`[${new Date().toISOString()}] ci-firehose: ${sanitizeAscii(msg)}\n`);
@@ -1289,11 +1315,80 @@ async function runWatch({
     }
   };
 
+  const pollAudits = async () => {
+    if (!auditsEnabled || !running || auditBusy) return;
+    auditBusy = true;
+    try {
+      const currentRepos = await discoverGithubRepos();
+      const [hwObs, ghObs] = await Promise.all([
+        defaultFetchHolywispRuns().catch(() => []),
+        fetchAllGhRuns(currentRepos).catch(() => []),
+      ]);
+      const commitMap = new Map();
+      for (const obs of [...hwObs, ...ghObs]) {
+        if (!obs || !obs.repo || !obs.sha) continue;
+        const k = `${String(obs.repo).toLowerCase()}@${String(obs.sha).toLowerCase()}`;
+        if (!commitMap.has(k)) {
+          commitMap.set(k, {
+            repo: obs.repo,
+            sha: obs.sha,
+            branch: obs.branch || "",
+            ciStatus: obs.outcome || obs.state || "",
+            ciUrl: obs.url || "",
+          });
+        }
+      }
+      const openPrLists = await mapWithConcurrency(currentRepos, 4, async (repo) => {
+        try {
+          const { stdout } = await execFileAsync(
+            "gh",
+            ["pr", "list", "-R", repo, "--state", "open", "-L", "10", "--json", "number,headRefOid"],
+            { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }
+          );
+          const rows = JSON.parse(stdout || "[]");
+          return Array.isArray(rows)
+            ? rows
+                .filter((r) => r && r.number && r.headRefOid)
+                .map((r) => ({ repo, prNumber: r.number, headSha: r.headRefOid }))
+            : [];
+        } catch {
+          return [];
+        }
+      });
+      const prs = openPrLists.flat();
+      state = loadState(paths.stateFile);
+      const seedAudits = !state.auditsSeeded;
+      const res = await reconcileCommitAndPrAudits(
+        state,
+        { commits: [...commitMap.values()], prs },
+        {
+          seedOnly: seedAudits,
+          dryRun: false,
+          auditCommitFn: (c) => auditCommit({ ...c, chatId }),
+          auditPrFn: (p) => auditPr({ ...p, chatId }),
+        }
+      );
+      if (!state.auditsSeeded) {
+        state.auditsSeeded = true;
+      }
+      saveState(paths.stateFile, state);
+      if (res.audited.length > 0 || res.seeded.length > 0) {
+        log(`audits seeded=${res.seeded.length} audited=${res.audited.length}`);
+      }
+    } catch (err) {
+      log(`audit poll error: ${err.message}`);
+    } finally {
+      auditBusy = false;
+    }
+  };
+
   await drainInbox();
+  void pollAudits();
 
   const hwTimer = setInterval(pollHolywisp, holywispIntervalMs);
   const ghTimer = setInterval(pollGh, ghIntervalMs);
   const inboxTimer = setInterval(drainInbox, inboxIntervalMs);
+  const auditTimer = setInterval(pollAudits, auditIntervalMs);
 
   let watcher = null;
   try {
@@ -1312,6 +1407,7 @@ async function runWatch({
       clearInterval(hwTimer);
       clearInterval(ghTimer);
       clearInterval(inboxTimer);
+      clearInterval(auditTimer);
       try {
         watcher?.close();
       } catch {}
@@ -1445,6 +1541,42 @@ export async function runCli(argv = process.argv.slice(2)) {
       noChat: Boolean(flags["no-chat"]),
     });
     return exitCode;
+  }
+
+  if (cmd === "audit-commit") {
+    if (!flags.repo || !flags.sha) {
+      throw new Error("audit-commit requires --repo <owner/repo> --sha <sha>");
+    }
+    const res = await auditCommit({
+      repo: String(flags.repo),
+      sha: String(flags.sha),
+      branch: flags.branch ? String(flags.branch) : "",
+      ciStatus: flags["ci-status"] ? String(flags["ci-status"]) : "",
+      ciUrl: flags["ci-url"] ? String(flags["ci-url"]) : "",
+      wait: !flags["no-wait"],
+      dryRun: Boolean(flags["dry-run"]),
+      notify: !flags["no-notify"],
+      chatId,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  if (cmd === "audit-pr") {
+    if (!flags.repo || !flags.pr) {
+      throw new Error("audit-pr requires --repo <owner/repo> --pr <num>");
+    }
+    const res = await auditPr({
+      repo: String(flags.repo),
+      prNumber: Number(flags.pr),
+      rerunFailedWorkflows: Boolean(flags["rerun-failed"]),
+      wait: !flags["no-wait"],
+      dryRun: Boolean(flags["dry-run"]),
+      notify: !flags["no-notify"],
+      chatId,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
   }
 
   if (cmd === "tail") {
