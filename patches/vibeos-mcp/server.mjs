@@ -2528,16 +2528,22 @@ export function createHttpServer(options = {}) {
       return;
     }
 
-    // Public plugin icon assets (iOS 6 iCloud logo).
+    // Public holyWisp logo assets.
     if (
       (method === "GET" || method === "HEAD") &&
       (pathname === "/icon.png" ||
+        pathname === "/icon-rounded.png" ||
         pathname === "/logo.png" ||
         pathname === "/favicon.png" ||
         pathname === "/favicon.ico")
     ) {
       const isIco = pathname === "/favicon.ico";
-      const filePath = path.join(path.dirname(fileURLToPath(import.meta.url)), isIco ? "favicon.ico" : "icon.png");
+      const fileName = isIco
+        ? "favicon.ico"
+        : pathname === "/icon-rounded.png"
+          ? "icon-rounded.png"
+          : "icon.png";
+      const filePath = path.join(path.dirname(fileURLToPath(import.meta.url)), fileName);
       if (fs.existsSync(filePath)) {
         const buf = fs.readFileSync(filePath);
         res.writeHead(200, {
