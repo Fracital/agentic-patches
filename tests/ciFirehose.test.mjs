@@ -677,3 +677,41 @@ test("defaultDispatchCosTriage falls back without model/reasoningEffort when 409
   assert.ok(typeof calls[3].body.text === "string" && calls[3].body.text.includes("Fracital/powerMouse"));
   assert.notEqual(calls[3].body.id, calls[2].body.id);
 });
+
+test("defaultDispatchCosTriage retries once without projectId on HTTP 500", async () => {
+  const calls = [];
+  let attempt = 0;
+  const res = await defaultDispatchCosTriage(
+    {
+      source: "holywisp",
+      repo: "Fracital/holyWisp",
+      branch: "master",
+      sha: "abcdef123456",
+      runId: "run-500",
+      step: "build",
+      exitCode: 1,
+      error: "boom",
+      url: "https://ci.eli.gift/runs/run-500",
+    },
+    {
+      readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+      collectGit: async () => ({ repoPath: "/home/dev/src/holyWisp", commitStat: "", recentCommits: "" }),
+      request: async (method, route, body) => {
+        calls.push({ method, route, body });
+        attempt += 1;
+        if (attempt === 1) {
+          const err = new Error("COS POST /v1/inputs failed (500): internal_error");
+          err.statusCode = 500;
+          throw err;
+        }
+        return { ok: true, id: body.id, sessionId: "sess-no-proj" };
+      },
+    }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.droppedProjectId, true);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].body.projectId);
+  assert.equal("projectId" in calls[1].body, false);
+  assert.equal(calls[1].body.model, DEFAULT_COS_CI_MODEL);
+});

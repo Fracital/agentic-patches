@@ -536,6 +536,10 @@ export async function defaultDispatchCosTriage(
     const text = buildCosCiTriagePrompt(event, { ...gitCtx, ownerAgentId });
     const reqOpts = { creds, timeoutMs: 10_000 };
     const inputId = crypto.randomUUID();
+    const isProjectErr = (err) => {
+      const s = err?.statusCode;
+      return Boolean(projectId) && (s === 500 || s === 400 || s === 404);
+    };
     const basePayload = { id: inputId, text, model, reasoningEffort };
     if (projectId) basePayload.projectId = projectId;
     try {
@@ -550,6 +554,22 @@ export async function defaultDispatchCosTriage(
         ownerAgentId,
       };
     } catch (err) {
+      if (isProjectErr(err)) {
+        // Retry once without projectId when COS returns 500/400/404 on project routing.
+        const noProjInputId = crypto.randomUUID();
+        const noProjPayload = { id: noProjInputId, text, model, reasoningEffort };
+        const resp = await request("POST", "/v1/inputs", noProjPayload, reqOpts);
+        return {
+          ok: true,
+          inputId: noProjInputId,
+          sessionId: resp?.sessionId || resp?.input?.sessionId || "",
+          projectId: "",
+          model,
+          reasoningEffort,
+          ownerAgentId,
+          droppedProjectId: true,
+        };
+      }
       if (!isModelsNotLoadedError(err)) throw err;
       await request("GET", "/v1/models", null, reqOpts).catch(() => null);
       const retryInputId = crypto.randomUUID();
