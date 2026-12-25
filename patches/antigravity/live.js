@@ -754,6 +754,13 @@
     if (fileMatch) {
       return `${base}/_agy/stickers/${fileMatch[1]}`;
     }
+    const numGifMatch = raw.match(/(?:^|[\\/])(\d{1,2})\.gif(?:[?#].*)?$/i);
+    if (numGifMatch) {
+      const idNum = Number(numGifMatch[1]);
+      if (idNum >= 0 && idNum < STICKER_ID_TO_GIF.length) {
+        return `${base}/_agy/stickers/${idNum}`;
+      }
+    }
     const cleanFile = raw.split(/[?#]/)[0].split(/[\\/]/).pop() || raw;
     return `${base}/_agy/stickers/${encodeURIComponent(cleanFile)}`;
   }
@@ -1264,6 +1271,75 @@
     return hidden;
   }
 
+  function upgradeStickerChipElements(root) {
+    if (!root || typeof root.querySelectorAll !== "function") return 0;
+    const doc =
+      root.nodeType === 9
+        ? root
+        : root.ownerDocument || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.createElement !== "function") return 0;
+    const skipSel =
+      "#agy-browser-tabstrip, #agy-account-menu, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, pre, code, textarea, input, [data-agy-own='1']";
+    const candidates = root.querySelectorAll('a, button, span[role="button"], div[role="button"]');
+    let upgraded = 0;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const el = candidates[i];
+      if (!el || !el.parentNode) continue;
+      if (el.getAttribute?.("data-agy-sticker") === "1") continue;
+      if (typeof el.closest === "function" && el.closest(skipSel)) continue;
+      if (typeof el.querySelector === "function" && el.querySelector("img")) continue;
+      const rawText = String(el.textContent || "").trim().replace(/\s+/g, " ");
+      if (rawText.length > 32) continue;
+
+      const hrefAttr = String(
+        el.getAttribute?.("href") || el.getAttribute?.("data-href") || el.getAttribute?.("title") || el.getAttribute?.("aria-label") || ""
+      ).trim();
+
+      let idNum = -1;
+      let target = "";
+      const pathMatch = hrefAttr.match(/NekoWaifu-gif[\\/](\d{1,2})\.gif/i);
+      const uriMatch = hrefAttr.match(/^sticker:\/\/(\d{1,2})(?:[/?#].*)?$/i);
+      const fileMatch = hrefAttr.match(/(file_44861\d+\.gif)/i);
+      if (pathMatch) {
+        idNum = Number(pathMatch[1]);
+        target = String(idNum);
+      } else if (uriMatch) {
+        idNum = Number(uriMatch[1]);
+        target = String(idNum);
+      } else if (fileMatch) {
+        target = fileMatch[1];
+        const idx = STICKER_ID_TO_GIF.indexOf(fileMatch[1]);
+        if (idx >= 0) idNum = idx;
+      } else {
+        const textMatch = rawText.match(/^(?:GIF\s*)?Sticker\s*(\d{1,2})$/i);
+        if (textMatch) {
+          const n = Number(textMatch[1]);
+          const inMessage =
+            typeof el.closest === "function" &&
+            Boolean(el.closest('.prose, .markdown, article, [data-testid*="message" i]'));
+          const hasStickerHint =
+            /nekoWaifu|\.gif|sticker/i.test(hrefAttr) ||
+            (typeof el.querySelector === "function" && Boolean(el.querySelector("svg")));
+          if (n >= 0 && n < STICKER_ID_TO_GIF.length && (inMessage || hasStickerHint)) {
+            idNum = n;
+            target = String(n);
+          }
+        }
+      }
+      if (!target || (idNum >= STICKER_ID_TO_GIF.length)) continue;
+      const img = doc.createElement("img");
+      img.setAttribute("data-agy-sticker", "1");
+      img.setAttribute("src", resolveStickerProxyUrl(target));
+      img.setAttribute("alt", idNum >= 0 ? `Sticker ${idNum}` : "Sticker");
+      img.setAttribute("draggable", "false");
+      img.draggable = false;
+      el.parentNode.replaceChild(img, el);
+      styleSticker(img);
+      upgraded += 1;
+    }
+    return upgraded;
+  }
+
   function scanStickersInNode(node) {
     if (!node) return;
     if (node.nodeType === 3) {
@@ -1276,6 +1352,7 @@
       return;
     }
     hideJohnBookArtifactPills(node);
+    upgradeStickerChipElements(node);
     scanStickerTokensInRoot(node);
     if (typeof node.querySelectorAll !== "function") return;
     const imgs = node.querySelectorAll("img");
@@ -1288,6 +1365,7 @@
   function scanStickers(root = document) {
     if (!root || !root.querySelectorAll) return;
     hideJohnBookArtifactPills(root);
+    upgradeStickerChipElements(root);
     scanStickerTokensInRoot(root);
     for (const img of root.querySelectorAll("img")) {
       if (!(img instanceof HTMLImageElement)) continue;
