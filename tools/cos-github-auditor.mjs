@@ -778,7 +778,7 @@ export async function dispatchAndCollectCosAudit(
         return {
           ok: false,
           inputId,
-          error: sanitizeAscii(row.error || `COS input ${row.state}`),
+          error: sanitizeAscii(row.error || `Audit run ${row.state}`),
           model: usedModel,
           effort: usedEffort,
           modelLabel,
@@ -886,7 +886,7 @@ export async function dispatchAndCollectCosAudit(
           verdict: "APPROVED_WITH_NOTES",
           safeToShip: true,
           riskLevel: "LOW",
-          summary: `COS input failed (${failMsg.slice(0, 80)}).`,
+          summary: `Audit runner failed (${failMsg.slice(0, 80)}).`,
           walkthrough: [],
           findings: [],
           checklist: [],
@@ -1324,8 +1324,8 @@ export function formatSignoffCommentBody({
     `- **Mode:** Non-blocking advisory sign-off (never blocks commits)`,
     ...(repo ? [`- **Repository:** \`${sanitizeAscii(repo)}\``] : []),
     ...(sha ? [`- **Commit:** \`${sanitizeAscii(sha)}\``] : []),
-    ...(inputId ? [`- **COS Input:** \`${sanitizeAscii(inputId)}\``] : []),
-    ...(sessionId ? [`- **COS Session:** \`${sanitizeAscii(sessionId)}\``] : []),
+    ...(inputId ? [`- **Audit Run:** \`${sanitizeAscii(inputId)}\``] : []),
+    ...(sessionId ? [`- **Audit Thread:** \`${sanitizeAscii(sessionId)}\``] : []),
     "",
     "</details>"
   );
@@ -1534,7 +1534,7 @@ export async function postPrAuditCommentAndCheckWorkflows({
 
 export async function defaultSendChat(message, targetChatId = DEFAULT_CHAT_ID) {
   const cleanMsg = sanitizeAscii(message);
-  await execFileAsync("agy-agents", ["send", "--raw", "--title", "COS Auditor", targetChatId, cleanMsg], {
+  await execFileAsync("agy-agents", ["send", "--raw", "--title", "holyWisp AI Audit", targetChatId, cleanMsg], {
     timeout: 20_000,
     maxBuffer: 2 * 1024 * 1024,
   });
@@ -1601,10 +1601,17 @@ export async function notifyAuditChats({
   chatId = process.env.CI_FIREHOSE_CHAT_ID || DEFAULT_CHAT_ID,
   ownerAgentId = resolveOwnerAgentForRepo(repo),
   sendChat = defaultSendChat,
+  includeCoordinator = false,
 } = {}) {
   const recipients = [];
-  if (chatId) recipients.push(chatId);
-  if (ownerAgentId && ownerAgentId !== chatId) recipients.push(ownerAgentId);
+  if (ownerAgentId) {
+    recipients.push(ownerAgentId);
+    if (includeCoordinator && chatId && chatId !== ownerAgentId) {
+      recipients.push(chatId);
+    }
+  } else if (chatId) {
+    recipients.push(chatId);
+  }
   const results = [];
   for (const recipient of recipients) {
     try {
@@ -1844,7 +1851,7 @@ export async function auditCommit({
   const shortSha = String(sha).slice(0, 7);
   const topFindings = Array.isArray(parsed.findings) ? parsed.findings.slice(0, 3) : [];
   const chatMsg = [
-    `[COS AUDIT] ${sanitizeAscii(repo)} ${shortSha}${branch ? ` (${sanitizeAscii(branch)})` : ""} - ${parsed.verdict} (${sanitizeAscii(parsed.riskLevel || "LOW")} risk, non-blocking)`,
+    `[AI AUDIT] ${sanitizeAscii(repo)} ${shortSha}${branch ? ` (${sanitizeAscii(branch)})` : ""} - ${parsed.verdict} (${sanitizeAscii(parsed.riskLevel || "LOW")} risk, non-blocking)`,
     `signed off by: ${modelLabel}`,
     `safe to ship: ${parsed.safeToShip ? "yes" : "no (advisory)"}`,
     `summary: ${sanitizeAscii(parsed.summary)}`,
@@ -1950,7 +1957,7 @@ export async function auditPr({
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
   const chatMsg = [
-    `[COS PR AUDIT] ${sanitizeAscii(repo)}#${prNumber} ${sanitizeAscii(ctx.title)} - ${parsed.verdict} (non-blocking)`,
+    `[AI PR AUDIT] ${sanitizeAscii(repo)}#${prNumber} ${sanitizeAscii(ctx.title)} - ${parsed.verdict} (non-blocking)`,
     `signed off by: ${modelLabel}`,
     `safe to ship: ${parsed.safeToShip ? "yes" : "no (advisory)"}`,
     `summary: ${sanitizeAscii(parsed.summary)}`,

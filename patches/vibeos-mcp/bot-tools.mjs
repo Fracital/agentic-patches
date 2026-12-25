@@ -4,9 +4,11 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { loadGhAppConfig, ghAppApiRequest } from "../../tools/gh-app-auth.mjs";
+import { createGithubDeployment } from "../../tools/gh-deployments.mjs";
 import {
   redactDiffSecrets,
   sanitizeAscii,
+  REPO_OWNER_AGENT_MAP,
   resolveOwnerAgentForRepo,
   postNonBlockingCommitStatus,
   postAuditCheckRun,
@@ -82,6 +84,25 @@ export function appendBotAuditLog(entry, logPath = DEFAULT_AUDIT_LOG_PATH) {
     const row = JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n";
     fs.appendFileSync(logPath, row, { mode: 0o600 });
   } catch {}
+}
+
+export function assertOwnerVida(auth) {
+  if (!auth || auth.verifiedOwner !== true || String(auth.owner || "").trim().toLowerCase() !== "vida") {
+    throw new Error("Forbidden: direct Antigravity session access is restricted to owner vida only");
+  }
+}
+
+function resolveAgentTarget(rawTarget) {
+  const target = String(rawTarget || "").trim();
+  if (!target) return "";
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (uuidRe.test(target)) return target;
+  const parts = target.toLowerCase().split("/");
+  const shortName = parts[parts.length - 1] || "";
+  if (shortName && REPO_OWNER_AGENT_MAP[shortName]) {
+    return REPO_OWNER_AGENT_MAP[shortName];
+  }
+  return target;
 }
 
 export const BOT_AND_AGENT_TOOL_DEFS = [
@@ -270,6 +291,32 @@ export const BOT_AND_AGENT_TOOL_DEFS = [
         },
       },
       required: ["repo", "tasks"],
+    },
+  },
+  {
+    name: "gh_bot_record_deployment",
+    description:
+      "Record a Wrangler-style GitHub Deployment and status with live public URL and metadata on an allowlisted repo commit (for holyWisp deploys, npm publishes, Cloudflare Pages, and pm.eli.gift package deployments).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "Allowlisted owner/repo (Fracital, e9x, y9x, aireplacedu)." },
+        ref: { type: "string", description: "Git commit SHA, branch, or tag deployed." },
+        environment: { type: "string", description: "Environment name (e.g. production, pm.eli.gift, npm, cloudflare-pages, github-release)." },
+        environment_url: { type: "string", description: "Public or private live deployment URL." },
+        log_url: { type: "string", description: "Optional build/deploy log URL." },
+        state: {
+          type: "string",
+          enum: ["error", "failure", "inactive", "in_progress", "queued", "pending", "success"],
+          description: "Deployment status state. Default 'success'.",
+        },
+        description: { type: "string", description: "Short deployment summary (capped at 140 ASCII chars)." },
+        kind: { type: "string", description: "Deployment kind metadata (e.g. deploy, npm, pm-deploy, pages, gh-release)." },
+        package_name: { type: "string", description: "Optional published package name metadata." },
+        version: { type: "string", description: "Optional published package/release version metadata." },
+        metadata: { type: "object", description: "Optional additional metadata fields (secrets redacted)." },
+      },
+      required: ["repo", "ref"],
     },
   },
 ];
@@ -783,6 +830,7 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
     }
 
     case "agy_agents_list": {
+      assertOwnerVida(deps.auth);
       const cliArgs = ["list", "--json"];
       if (args.running_only) cliArgs.push("--running");
       if (args.project) cliArgs.push("--project", String(args.project).trim());
@@ -791,7 +839,8 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
     }
 
     case "agy_agents_get": {
-      const target = String(args.target || "").trim();
+      assertOwnerVida(deps.auth);
+      const target = resolveAgentTarget(args.target);
       if (!target) throw new Error("target is required");
       const { stdout } = await execImpl(AGY_AGENTS_BIN, ["get", target], {
         timeout: 15_000,
@@ -801,7 +850,8 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
     }
 
     case "agy_agents_send": {
-      const target = String(args.target || "").trim();
+      assertOwnerVida(deps.auth);
+      const target = resolveAgentTarget(args.target);
       if (!target) throw new Error("target is required");
       const message = redactText(args.message, 16000);
       if (!message.trim()) throw new Error("message must not be empty");
@@ -816,13 +866,14 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
     }
 
     case "agy_agents_broadcast": {
+      assertOwnerVida(deps.auth);
       const items = Array.isArray(args.items) ? args.items : [];
       if (items.length === 0) throw new Error("items must be a non-empty array");
       if (items.length > 10) throw new Error("Maximum 10 targets per broadcast call");
       const title = redactText(args.title || "ChatGPT", 64);
       const results = [];
       for (const item of items) {
-        const target = String(item?.target || "").trim();
+        const target = resolveAgentTarget(item?.target);
         const message = redactText(item?.message || "", 16000);
         if (!target || !message.trim()) {
           results.push({ target, ok: false, error: "missing target or message" });
@@ -844,6 +895,7 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
     }
 
     case "gh_bot_dispatch_followups": {
+      assertOwnerVida(deps.auth);
       const repo = assertAllowedRepo(args.repo);
       const sha = args.sha ? String(args.sha).trim() : "";
       if (sha && !SHA_RE.test(sha)) throw new Error(`Invalid commit SHA: ${sha}`);
@@ -891,6 +943,45 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
         }
       }
       return { ok: results.every((r) => r.ok), repo, sha, count: results.length, results };
+    }
+
+    case "gh_bot_record_deployment": {
+      const repo = assertAllowedRepo(args.repo);
+      const ref = String(args.ref || "").trim();
+      if (!ref) throw new Error("ref is required");
+      const payload = {
+        ...(args.metadata && typeof args.metadata === "object" ? args.metadata : {}),
+      };
+      if (args.kind) payload.kind = String(args.kind);
+      if (args.package_name) payload.package = String(args.package_name);
+      if (args.version) payload.version = String(args.version);
+      const res = await createGithubDeployment({
+        repo,
+        ref,
+        environment: args.environment || "production",
+        environmentUrl: args.environment_url || "",
+        logUrl: args.log_url || "",
+        state: args.state || "success",
+        description: args.description || "",
+        payload,
+        ghAppConfig: appCfg,
+        ghAppRequest,
+        execImpl,
+      });
+      appendBotAuditLog(
+        {
+          tool: name,
+          repo: res.repo,
+          ref: res.ref,
+          environment: res.environment,
+          state: res.state,
+          deploymentId: res.deploymentId,
+          ok: true,
+          authMode: res.authMode,
+        },
+        logPath
+      );
+      return res;
     }
 
     default:

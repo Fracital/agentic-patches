@@ -495,8 +495,8 @@ export function buildCosCiTriagePrompt(
     "Instructions:",
     "1. Analyze what caused this CI failure, any prior commits or issues leading up to it, and the exact file/line/change responsible.",
     "2. If it is a clean, scoped fix you can verify locally, fix it directly: verify locally before pushing, never use npm, keep /home/dev/src/holyWisp pure C11, make SSH-signed commits as David Reed (plain ASCII, no AI attribution), and push as e9x.",
-    `3. If the working tree has unrelated active edits or requires deeper domain ownership, hand off your root-cause analysis and exact fix instructions to the owning agent via: agy-agents send ${sanitizeAscii(ownerAgentId || DEFAULT_CHAT_ID)} "<analysis and fix instructions>"`,
-    `4. Report your findings and outcome to lil xan (${DEFAULT_CHAT_ID}).`
+    `3. If the working tree has unrelated active edits or requires deeper domain ownership, hand off your root-cause analysis and exact fix instructions directly to the owning agent via agy_agents_send (or agy-agents send) ${sanitizeAscii(ownerAgentId || DEFAULT_CHAT_ID)} "<analysis and fix instructions>"`,
+    `4. Report your findings and outcome directly to the owning agent (${sanitizeAscii(ownerAgentId || DEFAULT_CHAT_ID)}). Only notify lil xan (${DEFAULT_CHAT_ID}) when ownerAgentId is ${DEFAULT_CHAT_ID} or for host/infra-wide outages.`
   );
   return sanitizeAscii(lines.join("\n"));
 }
@@ -774,11 +774,11 @@ export async function reconcileObservations(
                 cosResult.model || DEFAULT_COS_CI_MODEL,
                 cosResult.reasoningEffort || DEFAULT_COS_CI_EFFORT
               );
-              msg += `\ncos triage: ${label} dispatched (input ${cosResult.inputId})`;
+              msg += `\nai triage: ${label} dispatched (input ${cosResult.inputId})`;
             } else if (cosResult?.skipped) {
-              msg += `\ncos triage: skipped (${cosResult.reason || "unavailable"})`;
+              msg += `\nai triage: skipped (${cosResult.reason || "unavailable"})`;
             } else if (cosResult?.error) {
-              msg += `\ncos triage: error (${sanitizeAscii(cosResult.error)})`;
+              msg += `\nai triage: error (${sanitizeAscii(cosResult.error)})`;
             }
           }
           await sendChat(msg, { chatId });

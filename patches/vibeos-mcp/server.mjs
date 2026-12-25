@@ -32,6 +32,11 @@ import {
   isBotOrAgentTool,
   handleBotOrAgentTool,
 } from "./bot-tools.mjs";
+import {
+  createGithubDeployment,
+  resolveRepoFromGitDir,
+  extractDeployUrlFromOutput,
+} from "../../tools/gh-deployments.mjs";
 
 // Ensure local toolchain binaries resolve even when spawned by systemd or Chat On Steroids.
 const EXTRA_PATH_DIRS = [
@@ -1657,13 +1662,17 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
         ? resolveAllowedPath(rawRepo, FS_WRITE_ROOTS, { allowSecret: true })
         : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src/holyWisp");
       const extraArgs = Array.isArray(a.args) ? a.args.map(String) : [];
+      let publishRes;
+      let deployEnv = "production";
+      let fallbackUrl = "";
       if (target === "npm") {
+        deployEnv = "npm";
         const cliArgs = ["npm", "publish"];
         if (a.dry_run === true) cliArgs.push("--dry-run");
         cliArgs.push(...extraArgs);
-        return runExecFile("/home/dev/.local/bin/holywisp", cliArgs, { cwd: repoPath, timeoutMs: 120000 });
-      }
-      if (target === "gh-release") {
+        publishRes = await runExecFile("/home/dev/.local/bin/holywisp", cliArgs, { cwd: repoPath, timeoutMs: 120000 });
+      } else if (target === "gh-release") {
+        deployEnv = "github-release";
         const tag = requireString(a.tag, "tag");
         const ghArgs = ["release", "create", tag];
         if (a.title) ghArgs.push("--title", String(a.title));
@@ -1673,19 +1682,45 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
           for (const f of a.files) ghArgs.push(String(f));
         }
         ghArgs.push(...extraArgs);
-        return runExecFile("gh", ghArgs, { cwd: repoPath, timeoutMs: 120000 });
+        publishRes = await runExecFile("gh", ghArgs, { cwd: repoPath, timeoutMs: 120000 });
+      } else if (target === "pages") {
+        deployEnv = "cloudflare-pages";
+        publishRes = await runExecFile("/home/dev/.local/bin/holywisp", ["cf", "pages", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+      } else if (target === "pm-deploy") {
+        deployEnv = "pm.eli.gift";
+        fallbackUrl = "https://pm.eli.gift";
+        publishRes = await runExecFile("/home/dev/.local/bin/holywisp", ["pm-deploy", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+      } else {
+        throw new Error(`unsupported publish target: ${target} (allowed: npm, gh-release, pages, pm-deploy)`);
       }
-      if (target === "pages") {
-        return runExecFile("/home/dev/.local/bin/holywisp", ["cf", "pages", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+      if (a.dry_run !== true && a.record_deployment !== false) {
+        try {
+          const info = await resolveRepoFromGitDir(repoPath);
+          if (info && info.repo && info.ref) {
+            const envUrl = extractDeployUrlFromOutput(`${publishRes.stdout || ""}\n${publishRes.stderr || ""}`, fallbackUrl);
+            const payload = { kind: target };
+            if (info.pkgName) payload.package = info.pkgName;
+            if (info.pkgVersion) payload.version = info.pkgVersion;
+            const ghDep = await createGithubDeployment({
+              repo: info.repo,
+              ref: info.ref,
+              environment: deployEnv,
+              environmentUrl: envUrl,
+              state: publishRes.ok ? "success" : "failure",
+              description: `${target}${info.pkgName ? ` ${info.pkgName}` : ""}${info.pkgVersion ? `@${info.pkgVersion}` : ""}`,
+              payload,
+            });
+            publishRes.github_deployment = ghDep;
+          }
+        } catch (depErr) {
+          publishRes.github_deployment = { ok: false, error: String(depErr?.message || depErr) };
+        }
       }
-      if (target === "pm-deploy") {
-        return runExecFile("/home/dev/.local/bin/holywisp", ["pm-deploy", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
-      }
-      throw new Error(`unsupported publish target: ${target} (allowed: npm, gh-release, pages, pm-deploy)`);
+      return publishRes;
     }
     default:
       if (isBotOrAgentTool(name)) {
-        return handleBotOrAgentTool(name, a);
+        return handleBotOrAgentTool(name, a, { auth: ctx?.auth });
       }
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -1734,7 +1769,8 @@ const MCP_INSTRUCTIONS = [
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
   "Use vibeos_batch to execute up to 1000 sequential or parallel tool calls in a single MCP round-trip (pass top-level project so every sub-call inherits it without collisions).",
   "Use gh_bot_read_ci to read any holywisp-ci or GitHub Actions failure (logs + failing commit diff) in one call, gh_bot_post_comment / gh_bot_post_check to post replies and non-blocking sign-offs directly as holywisp-bot[bot] (no COS needed), gh_bot_workflow to rerun/dispatch workflows, and gh_bot_audit_batch for multi-repo audits.",
-  "Use agy_agents_list, agy_agents_get, agy_agents_send, agy_agents_broadcast, and gh_bot_dispatch_followups to inspect, coordinate, and fan out follow-up verification/fix agents on devbox directly.",
+  "Use agy_agents_list, agy_agents_get, agy_agents_send, agy_agents_broadcast, and gh_bot_dispatch_followups (strictly locked to owner vida only) to report directly back to repo owner sessions (by repo name or UUID) without going through lil xan.",
+  "Use gh_bot_record_deployment to post Wrangler-style GitHub Deployments with public URLs and metadata for holyWisp deploys, npm publishes, Cloudflare Pages, and pm.eli.gift package deployments (vibeos_publish records them automatically).",
   "To open chatgpt.com in vibeBrowser and start a new session using vida's persistent signed-in profile, call stomp_open(id='chatgpt', url='https://chatgpt.com/', userDataDir='/home/dev/.local/state/stomp-mcp/profiles/chatgpt', headful=true) and drive it with stomp_click, stomp_type, stomp_key, and stomp_screenshot.",
   "Keep each synchronous vibeos_bash or vibeos_batch call under 25s (ChatGPT drops HTTP MCP connections around 45-60s): for multi-hundred-commit audits, builds, or long scans, chunk into small ranges (25-50 commits per call) or use vibeos_job_submit + vibeos_job_status/vibeos_job_log.",
   "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
@@ -1931,7 +1967,7 @@ export async function currentCatalogueNames(fetchImpl = serviceFetch) {
  */
 export async function executeVibeosTool(name, args = {}, ctx = {}) {
   const toolName = String(name || "");
-  if (toolName.startsWith("vibeos_")) {
+  if (toolName.startsWith("vibeos_") || isBotOrAgentTool(toolName)) {
     return formatResult(await callSessionTool(toolName, args, ctx));
   }
   // A catalogue tool is one the service really has. A name it does not have
@@ -2058,7 +2094,14 @@ export async function handleRpcMessage(msg, ctx = {}) {
 export function startStdioServer(options = {}) {
   const federated = Boolean(options.federated);
   const federation = federated ? createUpstreamFederation(resolveConfiguredUpstreams(options)) : null;
-  const ctx = federation ? { federation } : {};
+  const ctx = {
+    ...(federation ? { federation } : {}),
+    auth: {
+      owner: OWNER_ID,
+      verifiedOwner: String(OWNER_ID || "").trim().toLowerCase() === "vida",
+      authMethod: "stdio",
+    },
+  };
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
   const pending = new Set();
   rl.on("line", (line) => {
@@ -2843,10 +2886,15 @@ export function createHttpServer(options = {}) {
           return sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         }
         const startedAt = Date.now();
+        const reqAuth = {
+          owner: OWNER_ID,
+          verifiedOwner: String(OWNER_ID || "").trim().toLowerCase() === "vida",
+          authMethod: "bearer",
+        };
         if (Array.isArray(parsed)) {
           const responses = [];
           for (const item of parsed) {
-            const one = await handleRpcMessage(item, { federation });
+            const one = await handleRpcMessage(item, { federation, auth: reqAuth });
             if (one) responses.push(one);
           }
           process.stderr.write(
@@ -2859,7 +2907,7 @@ export function createHttpServer(options = {}) {
           }
           return sendJson(res, 200, responses);
         }
-        const resp = await handleRpcMessage(parsed, { federation });
+        const resp = await handleRpcMessage(parsed, { federation, auth: reqAuth });
         if (parsed?.method === "tools/call") {
           const isErr = Boolean(resp?.result?.isError || resp?.error);
           process.stderr.write(

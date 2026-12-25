@@ -435,7 +435,7 @@ test("resolveOwnerAgentForRepo and buildCosCiTriagePrompt map repos and include 
   assert.ok(prompt.includes("lint (exit 1)"));
   assert.ok(prompt.includes("no-useless-assignment"));
   assert.ok(prompt.includes("1234567 prev commit"));
-  assert.ok(prompt.includes("agy-agents send 01a8cacf-b620-46f7-81e6-911a9275fb20"));
+  assert.ok(prompt.includes("01a8cacf-b620-46f7-81e6-911a9275fb20"));
   assert.ok(prompt.includes("never use npm"));
 });
 
@@ -510,7 +510,7 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
   assert.equal(triaged.length, 1);
   // Dual delivery on red CI: lil xan + holyWisp agent.
   assert.equal(sent.length, 2);
-  assert.ok(sent[0].includes("cos triage: ChatGPT (default) dispatched (input inp-1)"));
+  assert.ok(sent[0].includes("ai triage: ChatGPT (default) dispatched (input inp-1)"));
 
   // Green recovery must NOT dispatch COS triage.
   await reconcileObservations(
@@ -560,7 +560,7 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
   );
   assert.equal(triaged.length, 2);
   assert.equal(sent.length, 5);
-  assert.ok(sent[3].includes("cos triage: skipped (cos_unavailable)"));
+  assert.ok(sent[3].includes("ai triage: skipped (cos_unavailable)"));
 });
 
 test("defaultDispatchCosTriage refreshes models on 409 and retries with model override", async () => {

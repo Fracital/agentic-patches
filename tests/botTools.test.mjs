@@ -37,8 +37,8 @@ test("redactText strips tokens, private keys, and non-ASCII punctuation", () => 
   assert.equal(/[^\x09\x0A\x20-\x7E]/.test(out), false);
 });
 
-test("BOT_AND_AGENT_TOOL_DEFS exposes all 11 standalone tools", () => {
-  assert.equal(BOT_AND_AGENT_TOOL_DEFS.length, 11);
+test("BOT_AND_AGENT_TOOL_DEFS exposes all 12 standalone tools", () => {
+  assert.equal(BOT_AND_AGENT_TOOL_DEFS.length, 12);
   for (const t of BOT_AND_AGENT_TOOL_DEFS) {
     assert.equal(isBotOrAgentTool(t.name), true);
   }
@@ -152,21 +152,48 @@ test("agy_agents_list, agy_agents_send, and agy_agents_broadcast invoke agy-agen
     if (args[0] === "list") return { stdout: JSON.stringify([{ conversationId: "c1", runState: "IDLE" }]) };
     return { stdout: "Delivered" };
   };
-  const listRes = await handleBotOrAgentTool("agy_agents_list", { running_only: true }, { execImpl });
+  const auth = { owner: "vida", verifiedOwner: true };
+
+  // Non-vida and unverified callers must be rejected
+  await assert.rejects(
+    () => handleBotOrAgentTool("agy_agents_list", {}, { execImpl }),
+    /Forbidden/
+  );
+  await assert.rejects(
+    () =>
+      handleBotOrAgentTool(
+        "agy_agents_send",
+        { target: "c1", message: "sneak" },
+        { execImpl, auth: { owner: "someone-else", verifiedOwner: true } }
+      ),
+    /Forbidden/
+  );
+  await assert.rejects(
+    () =>
+      handleBotOrAgentTool(
+        "agy_agents_send",
+        { target: "c1", message: "unverified" },
+        { execImpl, auth: { owner: "vida", verifiedOwner: false } }
+      ),
+    /Forbidden/
+  );
+
+  const listRes = await handleBotOrAgentTool("agy_agents_list", { running_only: true }, { execImpl, auth });
   assert.equal(listRes.ok, true);
   assert.deepEqual(execCalls[0].args, ["list", "--json", "--running"]);
 
   const sendRes = await handleBotOrAgentTool(
     "agy_agents_send",
-    { target: "c1", message: "hello agent" },
-    { execImpl, auditLogPath: path.join(os.tmpdir(), "hw-bot-noop.jsonl") }
+    { target: "powermouse", message: "hello agent" },
+    { execImpl, auth, auditLogPath: path.join(os.tmpdir(), "hw-bot-noop.jsonl") }
   );
   assert.equal(sendRes.ok, true);
+  assert.equal(sendRes.target, "01a8cacf-b620-46f7-81e6-911a9275fb20");
 
   const bcRes = await handleBotOrAgentTool(
     "agy_agents_broadcast",
     { items: [{ target: "c1", message: "m1" }, { target: "c2", message: "m2" }] },
-    { execImpl, auditLogPath: path.join(os.tmpdir(), "hw-bot-noop.jsonl") }
+    { execImpl, auth, auditLogPath: path.join(os.tmpdir(), "hw-bot-noop.jsonl") }
   );
   assert.equal(bcRes.ok, true);
   assert.equal(bcRes.count, 2);
@@ -176,10 +203,39 @@ test("agy_agents_list, agy_agents_send, and agy_agents_broadcast invoke agy-agen
       handleBotOrAgentTool(
         "agy_agents_broadcast",
         { items: Array.from({ length: 11 }, (_, i) => ({ target: `c${i}`, message: "x" })) },
-        { execImpl }
+        { execImpl, auth }
       ),
     /Maximum 10/
   );
+});
+
+test("gh_bot_record_deployment records Wrangler-style deployment with URL and metadata", async () => {
+  const calls = [];
+  const ghAppRequest = async (req) => {
+    calls.push(req);
+    return req.endpoint.endsWith("/deployments") ? { id: 55 } : { id: 66 };
+  };
+  const res = await handleBotOrAgentTool(
+    "gh_bot_record_deployment",
+    {
+      repo: "Fracital/holyWisp",
+      ref: "5fd22a6",
+      environment: "pm.eli.gift",
+      kind: "pm-deploy",
+      package_name: "holywisp",
+      version: "1.0.0",
+    },
+    {
+      ghAppConfig: { configured: true },
+      ghAppRequest,
+      auditLogPath: path.join(os.tmpdir(), "hw-bot-dep-noop.jsonl"),
+    }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.deploymentId, 55);
+  assert.equal(res.statusId, 66);
+  assert.equal(res.environmentUrl, "https://pm.eli.gift/packages/holywisp");
+  assert.equal(calls.length, 2);
 });
 
 test("gh_bot_read_ci reads holywisp-ci and GitHub Actions failures with redacted logs and commit diff", async () => {
@@ -250,7 +306,7 @@ test("gh_bot_dispatch_followups enforces allowlist, redacts secrets, and dispatc
         },
       ],
     },
-    { execImpl, auditLogPath: path.join(os.tmpdir(), "hw-bot-followup-noop.jsonl") }
+    { execImpl, auth: { owner: "vida", verifiedOwner: true }, auditLogPath: path.join(os.tmpdir(), "hw-bot-followup-noop.jsonl") }
   );
   assert.equal(res.ok, true);
   assert.equal(res.count, 1);
@@ -263,7 +319,7 @@ test("gh_bot_dispatch_followups enforces allowlist, redacts secrets, and dispatc
       handleBotOrAgentTool(
         "gh_bot_dispatch_followups",
         { repo: "evil/repo", tasks: [{ prompt: "nope" }] },
-        { execImpl }
+        { execImpl, auth: { owner: "vida", verifiedOwner: true } }
       ),
     /not allowlisted/
   );

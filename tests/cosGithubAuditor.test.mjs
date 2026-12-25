@@ -268,7 +268,7 @@ test("dispatchAndCollectCosAudit retries on default model when COS picker fails 
   assert.equal(posts[1].model, undefined);
 });
 
-test("notifyAuditChats sends to both lil xan and repo owner agent, deduplicating when identical", async () => {
+test("notifyAuditChats routes directly to repo owner by default and includes coordinator only when requested", async () => {
   const sent = [];
   const sendChat = async (msg, id) => {
     sent.push({ msg, id });
@@ -281,7 +281,20 @@ test("notifyAuditChats sends to both lil xan and repo owner agent, deduplicating
   });
   assert.deepEqual(
     sent.map((s) => s.id),
-    ["cc2d7e88-3b3b-467b-84ff-d5587c44944c", "01a8cacf-b620-46f7-81e6-911a9275fb20"]
+    ["01a8cacf-b620-46f7-81e6-911a9275fb20"]
+  );
+
+  sent.length = 0;
+  await notifyAuditChats({
+    repo: "Fracital/powerMouse",
+    message: "hello both",
+    chatId: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+    includeCoordinator: true,
+    sendChat,
+  });
+  assert.deepEqual(
+    sent.map((s) => s.id),
+    ["01a8cacf-b620-46f7-81e6-911a9275fb20", "cc2d7e88-3b3b-467b-84ff-d5587c44944c"]
   );
 
   sent.length = 0;
@@ -289,6 +302,7 @@ test("notifyAuditChats sends to both lil xan and repo owner agent, deduplicating
     repo: "Fracital/agentic-patches",
     message: "hello self",
     chatId: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+    includeCoordinator: true,
     sendChat,
   });
   assert.deepEqual(
@@ -386,7 +400,9 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   });
   assert.equal(cRes.ok, true);
   assert.equal(cRes.status.state, "success");
-  assert.equal(notified.length, 2);
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].id, "01a8cacf-b620-46f7-81e6-911a9275fb20");
+  assert.ok(notified[0].msg.startsWith("[AI AUDIT]"));
   assert.ok(notified[0].msg.includes("ChatGPT 6.2 Sol (low)"));
 
   notified.length = 0;
@@ -429,7 +445,9 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   assert.equal(pRes.ok, true);
   assert.deepEqual(pRes.prComment.rerunIds, [555]);
   assert.equal(pRes.prComment.status.state, "success");
-  assert.equal(notified.length, 2);
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].id, "01a8cacf-b620-46f7-81e6-911a9275fb20");
+  assert.ok(notified[0].msg.startsWith("[AI PR AUDIT]"));
   assert.ok(ghCalls.some((c) => c.args[0] === "run" && c.args[1] === "rerun"));
 });
 
