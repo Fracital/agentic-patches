@@ -794,7 +794,7 @@ export const SESSION_TOOL_DEFINITIONS = [
         isolated: { type: "boolean", description: "When true, run inside holywisp env exec <env_id || project> for sandbox isolation. Default false." },
         env_id: { type: "string", description: "Optional holyWisp dev environment id matching ^[a-zA-Z0-9._-]+$." },
         cwd: { type: "string", description: "Optional explicit working directory. Overrides project cwd." },
-        timeout_ms: { type: "integer", description: "Optional timeout in milliseconds. Default 60000, max 300000." },
+        timeout_ms: { type: "integer", description: "Optional timeout in milliseconds. Default 25000, max 40000 (keeps synchronous HTTP MCP calls under ChatGPT's ~45s timeout; use vibeos_job_submit for longer commands)." },
       },
       required: ["command"],
     },
@@ -1328,7 +1328,7 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
     }
     case "vibeos_bash": {
       const command = requireString(a.command, "command");
-      const timeoutMs = Math.min(300000, Math.max(1000, Number(a.timeout_ms ?? 60000)));
+      const timeoutMs = Math.min(40000, Math.max(1000, Number(a.timeout_ms ?? 25000)));
       const rawEnvId = a.env_id !== undefined && a.env_id !== null ? String(a.env_id).trim() : "";
       const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
       const targetEnv = rawEnvId || (a.isolated === true && rawProject ? rawProject.toLowerCase() : "");
@@ -1736,6 +1736,7 @@ const MCP_INSTRUCTIONS = [
   "Use gh_bot_read_ci to read any holywisp-ci or GitHub Actions failure (logs + failing commit diff) in one call, gh_bot_post_comment / gh_bot_post_check to post replies and non-blocking sign-offs directly as holywisp-bot[bot] (no COS needed), gh_bot_workflow to rerun/dispatch workflows, and gh_bot_audit_batch for multi-repo audits.",
   "Use agy_agents_list, agy_agents_get, agy_agents_send, agy_agents_broadcast, and gh_bot_dispatch_followups to inspect, coordinate, and fan out follow-up verification/fix agents on devbox directly.",
   "To open chatgpt.com in vibeBrowser and start a new session using vida's persistent signed-in profile, call stomp_open(id='chatgpt', url='https://chatgpt.com/', userDataDir='/home/dev/.local/state/stomp-mcp/profiles/chatgpt', headful=true) and drive it with stomp_click, stomp_type, stomp_key, and stomp_screenshot.",
+  "Keep each synchronous vibeos_bash or vibeos_batch call under 25s (ChatGPT drops HTTP MCP connections around 45-60s): for multi-hundred-commit audits, builds, or long scans, chunk into small ranges (25-50 commits per call) or use vibeos_job_submit + vibeos_job_status/vibeos_job_log.",
   "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
 ].join(" ");
 
@@ -1860,15 +1861,21 @@ function runExecFile(file, args, opts = {}) {
         const out = truncateOutput(stdout);
         const errOut = truncateOutput(stderr);
         const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-        resolve({
+        const timedOut = Boolean(err?.killed);
+        const result = {
           ok: !err,
           exit_code: exitCode,
-          timed_out: Boolean(err?.killed),
+          timed_out: timedOut,
           elapsed_ms: Date.now() - started,
           stdout: out.text,
           stderr: errOut.text,
           truncated: out.truncated || errOut.truncated,
-        });
+        };
+        if (timedOut) {
+          result.hint =
+            "Command timed out before the synchronous MCP HTTP window closed. Break large work into smaller chunks (e.g., 25-50 commits per call or via vibeos_batch) or run asynchronously with vibeos_job_submit + vibeos_job_status/vibeos_job_log.";
+        }
+        resolve(result);
       }
     );
   });
