@@ -1697,6 +1697,7 @@ const FS_WRITE_ROOTS = ["/home/dev/src", "/tmp"];
 const PROJECT_REPOS = {
   vibeos: "/home/dev/src/vibeos",
   holywisp: "/home/dev/src/holyWisp",
+  cantseegravity: "/home/dev/src/cantseegravity",
   infra: "/home/dev/src/infra",
   powermouse: "/home/dev/src/powermouse",
   krunkrust: "/home/dev/src/KrunkRust",
