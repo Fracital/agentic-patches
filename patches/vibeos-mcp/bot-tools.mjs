@@ -168,6 +168,22 @@ export const BOT_AND_AGENT_TOOL_DEFS = [
     },
   },
   {
+    name: "gh_bot_read_ci",
+    description:
+      "Read a holywisp-ci or GitHub Actions CI run (metadata, failed step, redacted log tail, and failing commit diff) in a single call so ChatGPT can diagnose failures and reply directly as holywisp-bot[bot].",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "Allowlisted owner/repo (required for GitHub Actions runs or when run_id is omitted)." },
+        run_id: { type: "string", description: "Optional holywisp-ci run ID (e.g. 6b2ecdab-c54e) or numeric GitHub Actions run ID." },
+        sha: { type: "string", description: "Optional commit SHA override for fetching the commit diff." },
+        log_lines: { type: "integer", description: "Number of trailing log lines to return (1-200). Default 80." },
+        include_diff: { type: "boolean", description: "Include capped redacted commit diff. Default true." },
+        max_diff_chars: { type: "integer", description: "Max diff characters when include_diff=true. Default 6000." },
+      },
+    },
+  },
+  {
     name: "agy_agents_list",
     description: "List active Antigravity agent conversations across projects on devbox via agy-agents.",
     inputSchema: {
@@ -572,6 +588,169 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
       }
 
       return { ok: true, authMode: useApp ? "github-app" : "gh-cli", repoCount: results.length, repos: results };
+    }
+
+    case "gh_bot_read_ci": {
+      const rawRunId = args.run_id !== undefined && args.run_id !== null ? String(args.run_id).trim() : "";
+      const repo = args.repo ? assertAllowedRepo(args.repo) : "";
+      const logLines = Math.min(200, Math.max(1, Number(args.log_lines ?? 80)));
+      const includeDiff = args.include_diff !== false;
+      const maxDiffChars = Math.min(20000, Math.max(500, Number(args.max_diff_chars ?? 6000)));
+      const isGhNumeric = /^\d+$/.test(rawRunId);
+
+      const tail = (txt) => {
+        const lines = redactText(txt || "", 65000).split(/\r?\n/);
+        return lines.slice(-logLines).join("\n");
+      };
+
+      let resolvedRepo = repo;
+      let resolvedSha = args.sha ? String(args.sha).trim() : "";
+      let resolvedRunId = rawRunId;
+      let source = "";
+      let status = "";
+      let failedStep = "";
+      let url = "";
+      let logTail = "";
+
+      if (rawRunId && !isGhNumeric) {
+        source = "holywisp-ci";
+        const hw = await fetchHolywispCiRuns({ fetchImpl });
+        const match = hw.runs.find((r) => String(r?.id || "") === rawRunId);
+        if (match) {
+          if (!resolvedRepo && match.repo) {
+            try {
+              resolvedRepo = assertAllowedRepo(match.repo);
+            } catch {}
+          }
+          if (!resolvedSha && match.sha) resolvedSha = String(match.sha);
+          status = String(match.conclusion || match.state || match.status || "");
+          failedStep = String(match.failedStep || match.step || "");
+          url = match.url || `${HW_CI_PUBLIC_URL}/runs/${rawRunId}`;
+        } else {
+          url = `${HW_CI_PUBLIC_URL}/runs/${rawRunId}`;
+        }
+        try {
+          const { stdout, stderr } = await execImpl("/home/dev/.local/bin/holywisp", ["ci", "logs", rawRunId], {
+            timeout: 15_000,
+            maxBuffer: 4 * 1024 * 1024,
+          });
+          logTail = tail(stdout || stderr || "");
+        } catch (err) {
+          logTail = tail(err?.stdout || err?.stderr || String(err?.message || err));
+        }
+      } else if (isGhNumeric) {
+        if (!repo) throw new Error("repo is required for numeric GitHub Actions run_id");
+        source = "github-actions";
+        try {
+          const runData = await ghGetJson(repo, `repos/${repo}/actions/runs/${rawRunId}`, {
+            appCfg,
+            ghAppRequest,
+            execImpl,
+          });
+          if (!resolvedSha && runData?.head_sha) resolvedSha = String(runData.head_sha);
+          status = String(runData?.conclusion || runData?.status || "");
+          url = String(runData?.html_url || "");
+        } catch {}
+        try {
+          const jobsData = await ghGetJson(repo, `repos/${repo}/actions/runs/${rawRunId}/jobs`, {
+            appCfg,
+            ghAppRequest,
+            execImpl,
+          });
+          const jobs = Array.isArray(jobsData?.jobs) ? jobsData.jobs : [];
+          const badJob = jobs.find((j) => j.conclusion === "failure");
+          if (badJob) {
+            const badStep = (badJob.steps || []).find((s) => s.conclusion === "failure");
+            failedStep = badStep ? `${badJob.name} / ${badStep.name}` : badJob.name;
+          }
+        } catch {}
+        try {
+          const { stdout, stderr } = await execImpl(
+            "gh",
+            ["run", "view", rawRunId, "--log-failed", "-R", repo],
+            { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
+          );
+          logTail = tail(stdout || stderr || "");
+        } catch (err) {
+          logTail = tail(err?.stdout || err?.stderr || String(err?.message || err));
+        }
+      } else {
+        if (!repo) throw new Error("Provide run_id or repo");
+        const lc = repo.toLowerCase();
+        const hw = await fetchHolywispCiRuns({ fetchImpl });
+        const hwRepoRuns = hw.runs.filter((r) => String(r?.repo || "").toLowerCase() === lc);
+        const hwPick = hwRepoRuns.find((r) => (r.conclusion || r.state) === "failure") || hwRepoRuns[0];
+        if (hwPick) {
+          source = "holywisp-ci";
+          resolvedRunId = String(hwPick.id || "");
+          if (!resolvedSha && hwPick.sha) resolvedSha = String(hwPick.sha);
+          status = String(hwPick.conclusion || hwPick.state || hwPick.status || "");
+          failedStep = String(hwPick.failedStep || hwPick.step || "");
+          url = hwPick.url || (resolvedRunId ? `${HW_CI_PUBLIC_URL}/runs/${resolvedRunId}` : "");
+          if (resolvedRunId) {
+            try {
+              const { stdout, stderr } = await execImpl(
+                "/home/dev/.local/bin/holywisp",
+                ["ci", "logs", resolvedRunId],
+                { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }
+              );
+              logTail = tail(stdout || stderr || "");
+            } catch {}
+          }
+        } else {
+          source = "github-actions";
+          const data = await ghGetJson(repo, `repos/${repo}/actions/runs?per_page=10`, {
+            appCfg,
+            ghAppRequest,
+            execImpl,
+          });
+          const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+          const ghPick = runs.find((r) => r.conclusion === "failure") || runs[0];
+          if (ghPick) {
+            resolvedRunId = String(ghPick.id || "");
+            if (!resolvedSha && ghPick.head_sha) resolvedSha = String(ghPick.head_sha);
+            status = String(ghPick.conclusion || ghPick.status || "");
+            url = String(ghPick.html_url || "");
+          }
+        }
+      }
+
+      let commit = null;
+      let diff = "";
+      if (includeDiff && resolvedRepo && resolvedSha && SHA_RE.test(resolvedSha)) {
+        try {
+          const detail = await ghGetJson(resolvedRepo, `repos/${resolvedRepo}/commits/${resolvedSha}`, {
+            appCfg,
+            ghAppRequest,
+            execImpl,
+          });
+          commit = {
+            sha: resolvedSha,
+            author: detail?.commit?.author?.name || detail?.author?.login || "",
+            message: String(detail?.commit?.message || "").split("\n")[0],
+          };
+          const files = Array.isArray(detail?.files) ? detail.files : [];
+          diff = redactText(
+            files.map((f) => `--- ${f.filename}\n${f.patch || ""}`).join("\n"),
+            maxDiffChars
+          );
+        } catch {}
+      }
+
+      return {
+        ok: true,
+        authMode: useApp ? "github-app" : "gh-cli",
+        source,
+        repo: resolvedRepo,
+        runId: resolvedRunId,
+        sha: resolvedSha,
+        status,
+        failedStep,
+        url,
+        logTail,
+        commit,
+        diff,
+      };
     }
 
     case "agy_agents_list": {

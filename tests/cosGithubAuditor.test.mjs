@@ -92,6 +92,7 @@ test("postNonBlockingCommitStatus always posts success for completed audits and 
     summary: "x".repeat(220),
     targetUrl: "https://ci.eli.gift/runs/1",
     execImpl,
+    ghAppConfig: { configured: false },
   });
 
   assert.equal(res.ok, true);
@@ -319,6 +320,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
     }),
     sendChat: async (msg, id) => notified.push({ id, msg }),
     execImpl,
+    ghAppConfig: { configured: false },
   });
   assert.equal(cRes.ok, true);
   assert.equal(cRes.status.state, "success");
@@ -360,6 +362,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
     }),
     sendChat: async (msg, id) => notified.push({ id, msg }),
     execImpl,
+    ghAppConfig: { configured: false },
   });
   assert.equal(pRes.ok, true);
   assert.deepEqual(pRes.prComment.rerunIds, [555]);

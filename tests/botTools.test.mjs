@@ -37,8 +37,8 @@ test("redactText strips tokens, private keys, and non-ASCII punctuation", () => 
   assert.equal(/[^\x09\x0A\x20-\x7E]/.test(out), false);
 });
 
-test("BOT_AND_AGENT_TOOL_DEFS exposes all 9 standalone tools", () => {
-  assert.equal(BOT_AND_AGENT_TOOL_DEFS.length, 9);
+test("BOT_AND_AGENT_TOOL_DEFS exposes all 10 standalone tools", () => {
+  assert.equal(BOT_AND_AGENT_TOOL_DEFS.length, 10);
   for (const t of BOT_AND_AGENT_TOOL_DEFS) {
     assert.equal(isBotOrAgentTool(t.name), true);
   }
@@ -180,4 +180,53 @@ test("agy_agents_list, agy_agents_send, and agy_agents_broadcast invoke agy-agen
       ),
     /Maximum 10/
   );
+});
+
+test("gh_bot_read_ci reads holywisp-ci and GitHub Actions failures with redacted logs and commit diff", async () => {
+  const cfg = { configured: true, appId: "6395783", appSlug: "holywisp-bot", pem: "KEY" };
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => [
+      { id: "6b2ecdab-c54e", repo: "Fracital/holyWisp", sha: "cd66d0205bcc", state: "failure", failedStep: "test" },
+    ],
+  });
+  const execImpl = async (bin, args) => {
+    if (bin.endsWith("holywisp")) {
+      return { stdout: "line1\ntoken=ghp_1234567890abcdef1234567890\nFAIL test_x" };
+    }
+    return { stdout: "gh fail log line" };
+  };
+  const ghAppRequest = async (req) => {
+    if (req.endpoint.includes("/commits/")) {
+      return {
+        commit: { author: { name: "vida" }, message: "fix icon" },
+        files: [{ filename: "a.c", patch: "+int x = 1;" }],
+      };
+    }
+    if (req.endpoint.endsWith("/jobs")) {
+      return { jobs: [{ name: "build", conclusion: "failure", steps: [{ name: "compile", conclusion: "failure" }] }] };
+    }
+    return { head_sha: "deadbeef1234", conclusion: "failure", html_url: "https://github.com/Fracital/holyWisp/actions/runs/55" };
+  };
+
+  const hwRes = await handleBotOrAgentTool(
+    "gh_bot_read_ci",
+    { run_id: "6b2ecdab-c54e", log_lines: 10 },
+    { ghAppConfig: cfg, ghAppRequest, fetchImpl, execImpl }
+  );
+  assert.equal(hwRes.ok, true);
+  assert.equal(hwRes.source, "holywisp-ci");
+  assert.equal(hwRes.failedStep, "test");
+  assert.ok(!hwRes.logTail.includes("ghp_1234567890"));
+  assert.ok(hwRes.diff.includes("+int x = 1;"));
+
+  const ghRes = await handleBotOrAgentTool(
+    "gh_bot_read_ci",
+    { repo: "Fracital/holyWisp", run_id: "55", log_lines: 10 },
+    { ghAppConfig: cfg, ghAppRequest, fetchImpl, execImpl }
+  );
+  assert.equal(ghRes.ok, true);
+  assert.equal(ghRes.source, "github-actions");
+  assert.equal(ghRes.failedStep, "build / compile");
+  assert.ok(ghRes.logTail.includes("gh fail log line"));
 });

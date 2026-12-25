@@ -1288,6 +1288,8 @@ export async function auditPr({
   postPr = postPrAuditCommentAndCheckWorkflows,
   sendChat = defaultSendChat,
   execImpl = execFileAsync,
+  ghAppConfig = undefined,
+  ghAppRequest = ghAppApiRequest,
 } = {}) {
   const ownerAgentId = resolveOwnerAgentForRepo(repo);
   const ctx = await getContext(repo, prNumber, { execImpl });
@@ -1327,6 +1329,8 @@ export async function auditPr({
     sessionId: auditRes.sessionId || "",
     rerunFailedWorkflows,
     execImpl,
+    ghAppConfig,
+    ghAppRequest,
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
   const chatMsg = [
