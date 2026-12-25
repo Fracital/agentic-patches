@@ -921,19 +921,24 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
           ? rawTarget
           : (rawTarget && resolveOwnerAgentForRepo(rawTarget)) || defaultOwner;
 
+        const repoParts = String(repo || "").trim().split("/");
+        const shortRepo = repoParts[repoParts.length - 1] || String(repo || "").trim();
         const brief = [
-          `[AUTO FOLLOW-UP FROM AI AUDIT] ${repo}${sha ? ` ${sha.slice(0, 7)}` : ""}`,
-          `kind: ${kind} | task: ${title}`,
+          `### \`${repo}\`${sha ? ` \`${sha.slice(0, 7)}\`` : ""} - ${title}`,
+          "",
+          `- **Kind:** \`${kind}\``,
+          `- **Task:** ${title}`,
           "",
           prompt,
           "",
-          "Rules: never use npm, never build fake apps, verify locally before pushing, report findings concisely.",
+          "> Rules: never use npm, never build fake apps, verify locally before pushing, report findings concisely.",
         ].join("\n");
+        const chatTitle = sanitizeAscii(`Audit Follow-Up: ${shortRepo} - ${title}`).slice(0, 96);
 
         try {
           const { stdout } = await execImpl(
             AGY_AGENTS_BIN,
-            ["send", "--raw", "--title", "AI Audit Follow-Up", targetId, brief],
+            ["send", "--raw", "--title", chatTitle, targetId, brief],
             { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }
           );
           results.push({ ok: true, targetAgent: targetId, kind, title, output: sanitizeAscii(stdout).trim() });

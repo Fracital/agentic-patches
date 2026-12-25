@@ -1532,9 +1532,105 @@ export async function postPrAuditCommentAndCheckWorkflows({
   };
 }
 
-export async function defaultSendChat(message, targetChatId = DEFAULT_CHAT_ID) {
+export function formatAuditChatTitle({
+  kind = "commit",
+  repo,
+  sha = "",
+  prNumber = 0,
+  verdict = "",
+} = {}) {
+  const parts = String(repo || "").trim().split("/");
+  const shortRepo = parts[parts.length - 1] || String(repo || "").trim();
+  const shortSha = sha ? String(sha).slice(0, 7) : "";
+  const ref = kind === "pr" ? `${shortRepo}#${prNumber}` : `${shortRepo}${shortSha ? ` @ ${shortSha}` : ""}`;
+  return sanitizeAscii(`holyWisp Audit: ${ref}${verdict ? ` - ${verdict}` : ""}`).slice(0, 96);
+}
+
+export function formatAuditChatMessage({
+  kind = "commit",
+  repo,
+  sha = "",
+  branch = "",
+  prNumber = 0,
+  prTitle = "",
+  verdict = "APPROVED",
+  riskLevel = "LOW",
+  safeToShip = true,
+  modelLabel = "ChatGPT (default)",
+  summary = "",
+  findings = [],
+  insights = [],
+  followUpDispatches = [],
+  checkRunUrl = "",
+  commentUrl = "",
+  ciUrl = "",
+} = {}) {
+  const cleanRepo = sanitizeAscii(repo);
+  const shortSha = sha ? String(sha).slice(0, 7) : "";
+  const safeShipText = safeToShip ? "yes" : "no (advisory)";
+  const cleanModel = escapeMdCell(modelLabel);
+  const sections = [];
+
+  if (kind === "pr") {
+    const cleanPrTitle = sanitizeAscii(prTitle).trim();
+    sections.push(`### \`${cleanRepo}#${prNumber}\`${cleanPrTitle ? ` - ${cleanPrTitle}` : ""}`);
+    sections.push(
+      [
+        "| Verdict | Safe to Ship | Reviewer |",
+        "| :--- | :--- | :--- |",
+        `| \`${escapeMdCell(verdict)}\` | ${safeShipText} | ${cleanModel} |`,
+      ].join("\n")
+    );
+  } else {
+    sections.push(
+      `### \`${cleanRepo}\` \`${shortSha}\`${branch ? ` (\`${sanitizeAscii(branch)}\`)` : ""}`
+    );
+    sections.push(
+      [
+        "| Verdict | Risk | Safe to Ship | Reviewer |",
+        "| :--- | :--- | :--- | :--- |",
+        `| \`${escapeMdCell(verdict)}\` | \`${escapeMdCell(riskLevel || "LOW")}\` | ${safeShipText} | ${cleanModel} |`,
+      ].join("\n")
+    );
+  }
+
+  if (summary) {
+    sections.push(`**Summary**\n\n${sanitizeAscii(summary).trim()}`);
+  }
+
+  const topFindings = Array.isArray(findings) ? findings.slice(0, 5) : [];
+  if (topFindings.length > 0) {
+    const bullets = topFindings.map((f) => {
+      const sev = sanitizeAscii(String(f.severity || "LOW")).toUpperCase();
+      const loc = f.location ? ` (\`${sanitizeAscii(f.location)}\`)` : "";
+      return `- **\`[${sev}]\`** ${sanitizeAscii(f.title || "Finding")}${loc}`;
+    });
+    sections.push(`**Findings**\n\n${bullets.join("\n")}`);
+  } else if (Array.isArray(insights) && insights.length > 0) {
+    const bullets = insights.slice(0, 4).map((item) => `- ${sanitizeAscii(item)}`);
+    sections.push(`**Key Insights**\n\n${bullets.join("\n")}`);
+  }
+
+  if (Array.isArray(followUpDispatches) && followUpDispatches.length > 0) {
+    const okCount = followUpDispatches.filter((d) => d && d.ok).length;
+    sections.push(`**Follow-Ups:** Dispatched ${okCount}/${followUpDispatches.length} follow-up tasks`);
+  }
+
+  const links = [];
+  if (checkRunUrl) links.push(`[Check Run](${checkRunUrl})`);
+  if (commentUrl) links.push(`[${kind === "pr" ? "PR Comment" : "Commit Comment"}](${commentUrl})`);
+  if (ciUrl) links.push(`[CI Run](${ciUrl})`);
+  if (links.length > 0) {
+    sections.push(`**Links:** ${links.join(" | ")}`);
+  }
+
+  return sanitizeAscii(sections.join("\n\n"));
+}
+
+export async function defaultSendChat(message, targetChatId = DEFAULT_CHAT_ID, title = "holyWisp Audit") {
   const cleanMsg = sanitizeAscii(message);
-  await execFileAsync("agy-agents", ["send", "--raw", "--title", "holyWisp AI Audit", targetChatId, cleanMsg], {
+  const cleanTitle = sanitizeAscii(title || "holyWisp Audit").slice(0, 96);
+  await execFileAsync("agy-agents", ["send", "--raw", "--title", cleanTitle, targetChatId, cleanMsg], {
     timeout: 20_000,
     maxBuffer: 2 * 1024 * 1024,
   });
@@ -1556,6 +1652,8 @@ export async function dispatchFollowUpTasks({
   const seen = new Set();
   const results = [];
   const shortSha = sha ? String(sha).slice(0, 7) : "";
+  const repoParts = String(repo || "").trim().split("/");
+  const shortRepo = repoParts[repoParts.length - 1] || String(repo || "").trim();
 
   for (const t of followUpTasks) {
     if (results.length >= maxTasks) break;
@@ -1571,16 +1669,19 @@ export async function dispatchFollowUpTasks({
     seen.add(dedupeKey);
 
     const brief = [
-      `[AUTO FOLLOW-UP FROM AI AUDIT] ${sanitizeAscii(repo)}${shortSha ? ` ${shortSha}` : ""}${branch ? ` (${sanitizeAscii(branch)})` : ""}`,
-      `kind: ${kind} | task: ${title}`,
+      `### \`${sanitizeAscii(repo)}\`${shortSha ? ` \`${shortSha}\`` : ""}${branch ? ` (\`${sanitizeAscii(branch)}\`)` : ""} - ${title}`,
+      "",
+      `- **Kind:** \`${kind}\``,
+      `- **Task:** ${title}`,
       "",
       sanitizeAscii(t.prompt),
       "",
-      "Rules: never use npm, never build fake apps, verify locally before pushing, report findings concisely.",
+      "> Rules: never use npm, never build fake apps, verify locally before pushing, report findings concisely.",
     ].join("\n");
+    const chatTitle = sanitizeAscii(`Audit Follow-Up: ${shortRepo} - ${title}`).slice(0, 96);
 
     try {
-      await sendChat(brief, targetId);
+      await sendChat(brief, targetId, chatTitle);
       results.push({ ok: true, targetAgent: targetId, kind, title });
     } catch (err) {
       results.push({
@@ -1598,6 +1699,7 @@ export async function dispatchFollowUpTasks({
 export async function notifyAuditChats({
   repo,
   message,
+  title = "holyWisp Audit",
   chatId = process.env.CI_FIREHOSE_CHAT_ID || DEFAULT_CHAT_ID,
   ownerAgentId = resolveOwnerAgentForRepo(repo),
   sendChat = defaultSendChat,
@@ -1615,7 +1717,7 @@ export async function notifyAuditChats({
   const results = [];
   for (const recipient of recipients) {
     try {
-      await sendChat(message, recipient);
+      await sendChat(message, recipient, title);
       results.push({ chatId: recipient, ok: true });
     } catch (err) {
       results.push({ chatId: recipient, ok: false, error: sanitizeAscii(String(err?.message || err)) });
@@ -1848,27 +1950,27 @@ export async function auditCommit({
     ghAppRequest,
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
-  const shortSha = String(sha).slice(0, 7);
-  const topFindings = Array.isArray(parsed.findings) ? parsed.findings.slice(0, 3) : [];
-  const chatMsg = [
-    `[AI AUDIT] ${sanitizeAscii(repo)} ${shortSha}${branch ? ` (${sanitizeAscii(branch)})` : ""} - ${parsed.verdict} (${sanitizeAscii(parsed.riskLevel || "LOW")} risk, non-blocking)`,
-    `signed off by: ${modelLabel}`,
-    `safe to ship: ${parsed.safeToShip ? "yes" : "no (advisory)"}`,
-    `summary: ${sanitizeAscii(parsed.summary)}`,
-    ...topFindings.map((f) => `  - [${f.severity}] ${sanitizeAscii(f.title)}${f.location ? ` (${sanitizeAscii(f.location)})` : ""}`),
-    ...(topFindings.length === 0 ? (parsed.insights || []).slice(0, 4).map((i) => `  - ${sanitizeAscii(i)}`) : []),
-    followUpDispatches.length > 0
-      ? `follow-ups dispatched: ${followUpDispatches.filter((d) => d.ok).length}/${followUpDispatches.length}`
-      : "",
-    checkRunRes?.htmlUrl ? `check: ${checkRunRes.htmlUrl}` : "",
-    commentRes?.htmlUrl ? `comment: ${commentRes.htmlUrl}` : "",
-    ciUrl ? `ci: ${ciUrl}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const chatTitle = formatAuditChatTitle({ kind: "commit", repo, sha, verdict: parsed.verdict });
+  const chatMsg = formatAuditChatMessage({
+    kind: "commit",
+    repo,
+    sha,
+    branch,
+    verdict: parsed.verdict,
+    riskLevel: parsed.riskLevel || "LOW",
+    safeToShip: parsed.safeToShip,
+    modelLabel,
+    summary: parsed.summary,
+    findings: parsed.findings,
+    insights: parsed.insights,
+    followUpDispatches,
+    checkRunUrl: checkRunRes?.htmlUrl || "",
+    commentUrl: commentRes?.htmlUrl || "",
+    ciUrl,
+  });
 
   const notifications = notify
-    ? await notifyAuditChats({ repo, message: chatMsg, chatId, ownerAgentId, sendChat })
+    ? await notifyAuditChats({ repo, message: chatMsg, title: chatTitle, chatId, ownerAgentId, sendChat })
     : [];
 
   return {
@@ -1956,19 +2058,22 @@ export async function auditPr({
     ghAppRequest,
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
-  const chatMsg = [
-    `[AI PR AUDIT] ${sanitizeAscii(repo)}#${prNumber} ${sanitizeAscii(ctx.title)} - ${parsed.verdict} (non-blocking)`,
-    `signed off by: ${modelLabel}`,
-    `safe to ship: ${parsed.safeToShip ? "yes" : "no (advisory)"}`,
-    `summary: ${sanitizeAscii(parsed.summary)}`,
-    ...(parsed.insights.slice(0, 4).map((i) => `  - ${sanitizeAscii(i)}`)),
-    prRes?.htmlUrl ? `comment: ${prRes.htmlUrl}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const chatTitle = formatAuditChatTitle({ kind: "pr", repo, prNumber, verdict: parsed.verdict });
+  const chatMsg = formatAuditChatMessage({
+    kind: "pr",
+    repo,
+    prNumber,
+    prTitle: ctx.title,
+    verdict: parsed.verdict,
+    safeToShip: parsed.safeToShip,
+    modelLabel,
+    summary: parsed.summary,
+    insights: parsed.insights,
+    commentUrl: prRes?.htmlUrl || "",
+  });
 
   const notifications = notify
-    ? await notifyAuditChats({ repo, message: chatMsg, chatId, ownerAgentId, sendChat })
+    ? await notifyAuditChats({ repo, message: chatMsg, title: chatTitle, chatId, ownerAgentId, sendChat })
     : [];
 
   return {

@@ -394,7 +394,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
       sessionId: "sess-1",
       parsed: { verdict: "APPROVED", safeToShip: true, summary: "Clean perf win", insights: ["No leaks"] },
     }),
-    sendChat: async (msg, id) => notified.push({ id, msg }),
+    sendChat: async (msg, id, title) => notified.push({ id, msg, title }),
     execImpl,
     ghAppConfig: { configured: false },
   });
@@ -402,8 +402,11 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   assert.equal(cRes.status.state, "success");
   assert.equal(notified.length, 1);
   assert.equal(notified[0].id, "01a8cacf-b620-46f7-81e6-911a9275fb20");
-  assert.ok(notified[0].msg.startsWith("[AI AUDIT]"));
+  assert.ok(!notified[0].msg.includes("[AI AUDIT]"));
+  assert.ok(notified[0].msg.startsWith("### `Fracital/powerMouse`"));
+  assert.ok(notified[0].msg.includes("| Verdict | Risk | Safe to Ship | Reviewer |"));
   assert.ok(notified[0].msg.includes("ChatGPT 6.2 Sol (low)"));
+  assert.equal(notified[0].title, "holyWisp Audit: powerMouse @ deadbee - APPROVED");
 
   notified.length = 0;
   ghCalls.length = 0;
@@ -438,7 +441,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
         workflowActions: ["Rerun ci"],
       },
     }),
-    sendChat: async (msg, id) => notified.push({ id, msg }),
+    sendChat: async (msg, id, title) => notified.push({ id, msg, title }),
     execImpl,
     ghAppConfig: { configured: false },
   });
@@ -447,7 +450,10 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   assert.equal(pRes.prComment.status.state, "success");
   assert.equal(notified.length, 1);
   assert.equal(notified[0].id, "01a8cacf-b620-46f7-81e6-911a9275fb20");
-  assert.ok(notified[0].msg.startsWith("[AI PR AUDIT]"));
+  assert.ok(!notified[0].msg.includes("[AI PR AUDIT]"));
+  assert.ok(notified[0].msg.startsWith("### `Fracital/powerMouse#42`"));
+  assert.ok(notified[0].msg.includes("| Verdict | Safe to Ship | Reviewer |"));
+  assert.equal(notified[0].title, "holyWisp Audit: powerMouse#42 - APPROVED_WITH_NOTES");
   assert.ok(ghCalls.some((c) => c.args[0] === "run" && c.args[1] === "rerun"));
 });
 
@@ -635,8 +641,10 @@ test("follow_up_tasks parse cleanly, render collapsible prompts, and auto-dispat
     postStatus: async () => ({ ok: true, state: "success" }),
     postComment: async () => ({ ok: true, htmlUrl: "https://example.com/c/1" }),
     postCheckRun: async () => ({ ok: true, htmlUrl: "https://example.com/r/1" }),
-    sendChat: async (msg, id) => sent.push({ msg, id }),
+    sendChat: async (msg, id, title) => sent.push({ msg, id, title }),
   });
   assert.equal(res.followUpDispatches.length, 3);
-  assert.ok(sent.filter((s) => s.msg.includes("[AUTO FOLLOW-UP FROM AI AUDIT]")).length === 3);
+  assert.equal(sent.filter((s) => s.title && s.title.startsWith("Audit Follow-Up:")).length, 3);
+  assert.ok(sent.every((s) => !s.msg.includes("[AUTO FOLLOW-UP FROM AI AUDIT]")));
+  assert.ok(sent.filter((s) => s.msg.includes("- **Kind:**")).length === 3);
 });
