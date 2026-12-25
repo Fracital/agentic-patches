@@ -168,6 +168,35 @@ test("dispatchAndCollectCosAudit handles 409 refresh, resolves sessionId, and st
   assert.ok(calls.some((c) => c.method === "GET" && c.route === "/v1/models"));
 });
 
+test("dispatchAndCollectCosAudit retries on default model when COS picker fails to confirm model", async () => {
+  const posts = [];
+  const res = await dispatchAndCollectCosAudit("audit prompt", {
+    readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+    request: async (method, route, body) => {
+      if (method === "POST" && route === "/v1/inputs") {
+        posts.push(body);
+        return { ok: true, id: body.id, sessionId: `sess-${posts.length}` };
+      }
+      return {};
+    },
+    streamEvents: async () => ({
+      stopReason: "input_failed",
+      inputFailure: {
+        state: "failed",
+        error: "Requested model or reasoning could not be confirmed (the picker showed nothing readable after choosing gpt-6-2-thinking-wm/none)",
+      },
+      events: [],
+    }),
+    model: "gpt-6-2-thinking-wm",
+    reasoningEffort: "none",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.fallback, true);
+  assert.equal(res.modelLabel, "ChatGPT (default)");
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].model, undefined);
+});
+
 test("notifyAuditChats sends to both lil xan and repo owner agent, deduplicating when identical", async () => {
   const sent = [];
   const sendChat = async (msg, id) => {

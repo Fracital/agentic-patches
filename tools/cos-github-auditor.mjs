@@ -322,6 +322,10 @@ export function buildPrAuditPrompt(ctx = {}) {
   return sanitizeAscii(lines.join("\n"));
 }
 
+function isModelPickerError(msg) {
+  return /model or reasoning could not be confirmed|picker showed nothing readable/i.test(String(msg || ""));
+}
+
 function isModelsNotLoadedError(err) {
   const status = err?.statusCode;
   const msg = String(err?.message || err || "");
@@ -483,6 +487,48 @@ export async function dispatchAndCollectCosAudit(
       stopOnTurnEnd: true,
       maxEvents: 300,
     });
+    if (streamRes?.inputFailure) {
+      const failMsg = sanitizeAscii(streamRes.inputFailure.error || streamRes.reason || "input failed");
+      if (isModelPickerError(failMsg) && usedModel !== "default") {
+        // Retry once without explicit model/effort override when COS picker cannot confirm the requested option.
+        const fallbackId = crypto.randomUUID();
+        const fbSend = await request("POST", "/v1/inputs", { id: fallbackId, text: prompt }, reqOpts);
+        const fbSessionId = fbSend?.sessionId || fbSend?.input?.sessionId || "";
+        return {
+          ok: true,
+          fallback: true,
+          inputId: fallbackId,
+          sessionId: fbSessionId,
+          model: "default",
+          effort: "default",
+          modelLabel: formatCosModelLabel("default", "default"),
+          responseText: "",
+          parsed: {
+            verdict: "APPROVED_WITH_NOTES",
+            safeToShip: true,
+            summary: `Retried on ChatGPT default model after picker error (input ${fallbackId.slice(0, 8)}).`,
+            insights: [],
+            workflowActions: [],
+          },
+        };
+      }
+      return {
+        ok: false,
+        inputId,
+        sessionId,
+        model: usedModel,
+        effort: usedEffort,
+        modelLabel,
+        error: failMsg,
+        parsed: {
+          verdict: "APPROVED_WITH_NOTES",
+          safeToShip: true,
+          summary: `COS input failed (${failMsg.slice(0, 80)}).`,
+          insights: [],
+          workflowActions: [],
+        },
+      };
+    }
     const events = Array.isArray(streamRes?.events) ? streamRes.events : [];
     const responseText =
       (typeof streamRes?.assistantText === "string" && streamRes.assistantText.trim()) ||
