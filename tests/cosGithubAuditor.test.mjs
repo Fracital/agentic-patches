@@ -106,24 +106,86 @@ test("postNonBlockingCommitStatus always posts success for completed audits and 
   assert.ok(calls[0].args.includes("context=chatgpt-audit/signoff"));
 });
 
-test("formatSignoffCommentBody stamps exact model label and stays plain ASCII", () => {
+test("formatSignoffCommentBody renders rich GFM table, alert callout, findings, walkthrough, checklist, and stays plain ASCII", () => {
   const body = formatSignoffCommentBody({
     kind: "commit",
+    repo: "Fracital/holyWisp",
+    sha: "5fd22a648373cda68191f0a40ac84b92ada6ca61",
     modelLabel: "ChatGPT 6.2 Sol (instant)",
     model: "gpt-6-2-thinking-wm",
     effort: "none",
     verdict: "APPROVED",
+    riskLevel: "LOW",
     safeToShip: true,
-    summary: "Safe refactor",
+    summary: "Widened GitHub App token buffers to 1024 bytes in hw_ci_ghapp.c and hw_ci.c.",
+    walkthrough: [{ file: "src/mcp/hw_ci_ghapp.c", area: "security", impact: "HIGH", summary: "Raised token buffers from 256 to 1024 bytes" }],
+    findings: [{ severity: "LOW", location: "src/mcp/hw_ci.c:3365", title: "Log error body", detail: "Check run failure only logs HTTP code", fix: "Log first 120 bytes of response" }],
+    checklist: [{ item: "Bounds, memory, and error handling", passed: true, note: "Checked all 5 buffers" }],
     insights: ["No regressions found"],
     ciUrl: "https://ci.eli.gift/runs/42",
     inputId: "inp-123",
     sessionId: "sess-456",
   });
-  assert.ok(body.includes("Signed off by **ChatGPT 6.2 Sol (instant)**"));
-  assert.ok(body.includes("non-blocking advisory audit"));
+  assert.ok(body.includes("| Verdict | Safe to Ship | Risk | Reviewer | CI |"));
+  assert.ok(body.includes("> [!TIP]"));
+  assert.ok(body.includes("### Findings"));
+  assert.ok(body.includes("### Change Walkthrough"));
+  assert.ok(body.includes("Verification Checklist (1/1 passed)"));
+  assert.ok(body.includes("ChatGPT 6.2 Sol (instant)"));
   assert.ok(body.includes("No regressions found"));
   assert.equal(/[^\x09\x0A\x20-\x7E]/.test(body), false);
+});
+
+test("parseCosAuditVerdict parses rich JSON with walkthrough, findings, checklist, and long summary", () => {
+  const longSummary = "Detailed technical summary. ".repeat(20);
+  const parsed = parseCosAuditVerdict(
+    "```json\n" +
+      JSON.stringify({
+        verdict: "NEEDS_ATTENTION",
+        safe_to_ship: false,
+        risk_level: "HIGH",
+        summary: longSummary,
+        walkthrough: [{ file: "a.c", area: "security", impact: "HIGH", summary: "Fixed bounds" }],
+        findings: [{ severity: "HIGH", location: "a.c:12", title: "OOB read", detail: "Unchecked len", fix: "Check len <= cap" }],
+        checklist: [{ item: "Security", passed: false, note: "Needs fix" }],
+        insights: ["Verify bounds"],
+      }) +
+      "\n```"
+  );
+  assert.equal(parsed.verdict, "NEEDS_ATTENTION");
+  assert.equal(parsed.safeToShip, false);
+  assert.equal(parsed.riskLevel, "HIGH");
+  assert.ok(parsed.summary.length > 300);
+  assert.equal(parsed.walkthrough.length, 1);
+  assert.equal(parsed.findings[0].severity, "HIGH");
+  assert.equal(parsed.checklist[0].passed, false);
+});
+
+test("dispatchAndCollectCosAudit falls back to GET /v1/sessions/:id/events when stream text is empty", async () => {
+  const res = await dispatchAndCollectCosAudit("audit prompt", {
+    readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+    projectId: "proj-1",
+    request: async (method, route, body) => {
+      if (method === "POST" && route === "/v1/inputs") {
+        if (body.projectId) {
+          const err = new Error("internal_error");
+          err.statusCode = 500;
+          throw err;
+        }
+        return { ok: true, id: body.id, sessionId: "sess-fb" };
+      }
+      if (method === "GET" && route.includes("/v1/sessions/sess-fb/events")) {
+        return {
+          events: [{ role: "assistant", text: '```json\n{"verdict":"APPROVED","safe_to_ship":true,"risk_level":"LOW","summary":"Recovered from events endpoint"}\n```' }],
+        };
+      }
+      return {};
+    },
+    streamEvents: async () => ({ stopReason: "end", events: [] }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.parsed.verdict, "APPROVED");
+  assert.equal(res.parsed.summary, "Recovered from events endpoint");
 });
 
 test("dispatchAndCollectCosAudit handles 409 refresh, resolves sessionId, and streams assistant verdict", async () => {

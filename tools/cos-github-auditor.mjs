@@ -148,25 +148,71 @@ export function parseCosAuditVerdict(rawText) {
             : typeof safeRaw === "string"
               ? !/^(no|false|0)$/i.test(safeRaw.trim())
               : verdict !== "NEEDS_ATTENTION";
-        const summary = sanitizeAscii(String(obj.summary || obj.SUMMARY || "")).trim().slice(0, 300);
+        const rawRisk = String(obj.risk_level || obj.riskLevel || obj.RISK_LEVEL || "").trim().toUpperCase();
+        const riskLevel = ["LOW", "MEDIUM", "HIGH"].includes(rawRisk)
+          ? rawRisk
+          : verdict === "NEEDS_ATTENTION"
+            ? "MEDIUM"
+            : "LOW";
+        const summary = sanitizeAscii(String(obj.summary || obj.SUMMARY || "")).trim().slice(0, 1200);
         const insightsRaw = obj.insights || obj.INSIGHTS || [];
         const insights = Array.isArray(insightsRaw)
-          ? insightsRaw.map((x) => sanitizeAscii(String(x)).trim()).filter(Boolean).slice(0, 10)
+          ? insightsRaw.map((x) => sanitizeAscii(String(x)).trim()).filter(Boolean).slice(0, 12)
           : String(insightsRaw || "")
               .split("\n")
               .map((s) => s.replace(/^[-*]\s*/, "").trim())
               .filter(Boolean)
-              .slice(0, 10);
+              .slice(0, 12);
         const wfRaw = obj.workflow_actions || obj.workflowActions || obj.WORKFLOW_ACTIONS || [];
         const workflowActions = Array.isArray(wfRaw)
-          ? wfRaw.map((x) => sanitizeAscii(String(x)).trim()).filter(Boolean).slice(0, 6)
+          ? wfRaw.map((x) => sanitizeAscii(String(x)).trim()).filter(Boolean).slice(0, 8)
           : [];
+        const walkthroughRaw = Array.isArray(obj.walkthrough) ? obj.walkthrough : [];
+        const walkthrough = walkthroughRaw
+          .filter((w) => w && typeof w === "object")
+          .slice(0, 25)
+          .map((w) => ({
+            file: sanitizeAscii(String(w.file || w.path || "")).trim(),
+            area: sanitizeAscii(String(w.area || "code")).trim(),
+            impact: sanitizeAscii(String(w.impact || "medium")).trim().toUpperCase(),
+            summary: sanitizeAscii(String(w.summary || w.description || "")).trim(),
+          }))
+          .filter((w) => w.file);
+        const findingsRaw = Array.isArray(obj.findings) ? obj.findings : [];
+        const findings = findingsRaw
+          .filter((f) => f && typeof f === "object")
+          .slice(0, 20)
+          .map((f) => {
+            const sev = String(f.severity || "LOW").trim().toUpperCase();
+            return {
+              severity: ["HIGH", "MEDIUM", "LOW", "NIT"].includes(sev) ? sev : "LOW",
+              location: sanitizeAscii(String(f.location || f.file || "")).trim(),
+              title: sanitizeAscii(String(f.title || f.issue || "Finding")).trim(),
+              detail: sanitizeAscii(String(f.detail || f.description || "")).trim(),
+              fix: sanitizeAscii(String(f.fix || f.suggestion || "")).trim(),
+            };
+          });
+        const checklistRaw = Array.isArray(obj.checklist) ? obj.checklist : [];
+        const checklist = checklistRaw
+          .filter((c) => c && typeof c === "object")
+          .slice(0, 12)
+          .map((c) => ({
+            item: sanitizeAscii(String(c.item || c.check || "")).trim(),
+            passed: Boolean(c.passed ?? c.ok ?? true),
+            note: sanitizeAscii(String(c.note || "")).trim(),
+          }))
+          .filter((c) => c.item);
         return {
           verdict,
           safeToShip,
+          riskLevel,
           summary: summary || "Audit completed.",
+          walkthrough,
+          findings,
+          checklist,
           insights,
           workflowActions,
+          detailedMarkdown: "",
         };
       }
     } catch {
@@ -240,14 +286,20 @@ export function parseCosAuditVerdict(rawText) {
       .split("\n")
       .map((l) => l.trim())
       .find((l) => l && !l.startsWith("```"));
-    summary = (firstNonEmpty || "Audit completed.").slice(0, 300);
+    summary = (firstNonEmpty || "Audit completed.").slice(0, 600);
   }
+  const hasRichFreeform = clean.length > 260 && insights.length === 0;
   return {
     verdict,
     safeToShip,
+    riskLevel: verdict === "NEEDS_ATTENTION" ? "MEDIUM" : "LOW",
     summary,
+    walkthrough: [],
+    findings: [],
+    checklist: [],
     insights: insights.slice(0, 10),
     workflowActions: workflowActions.slice(0, 6),
+    detailedMarkdown: hasRichFreeform ? clean.slice(0, 12000) : "",
   };
 }
 
@@ -266,8 +318,8 @@ export function buildCommitAuditPrompt(ctx = {}) {
   } = ctx;
   const shortSha = sha ? String(sha).slice(0, 7) : "unknown";
   const lines = [
-    `[ADVISORY COMMIT AUDIT] ${sanitizeAscii(repo)}${branch ? ` (${sanitizeAscii(branch)})` : ""} ${shortSha}`,
-    "This is a NON-BLOCKING advisory audit and sign-off. Do not block commits.",
+    `[DEEP ADVISORY COMMIT AUDIT] ${sanitizeAscii(repo)}${branch ? ` (${sanitizeAscii(branch)})` : ""} ${shortSha}`,
+    "This is a NON-BLOCKING deep technical audit and sign-off. Be specific, concrete, and thorough.",
     "",
     `Repo: ${sanitizeAscii(repo)}`,
     `Commit: ${sanitizeAscii(sha)}`,
@@ -281,19 +333,31 @@ export function buildCommitAuditPrompt(ctx = {}) {
     lines.push("", "Diff stat:", sanitizeAscii(stat).trim());
   }
   if (diff) {
-    lines.push("", "Diff excerpt (redacted):", redactDiffSecrets(diff, 4000));
+    lines.push("", "Diff excerpt (redacted):", redactDiffSecrets(diff, 12000));
   }
   lines.push(
     "",
-    "Audit for regressions, security/secret leaks, build/test safety, and ship-readiness.",
+    "Perform a deep review covering: correctness, edge cases, memory/bounds safety, security/secret leaks, error handling, tests, and regressions.",
     `Originating owner agent: ${sanitizeAscii(ownerAgentId)}`,
-    "Reply ONLY using this exact plain ASCII structure (no em dashes):",
-    "VERDICT: APPROVED | APPROVED_WITH_NOTES | NEEDS_ATTENTION",
-    "SAFE_TO_SHIP: yes | no",
-    "SUMMARY: <one concise sentence under 120 chars>",
-    "INSIGHTS:",
-    "- <bullet 1>",
-    "- <bullet 2>"
+    "Plain ASCII only (NO em dashes, NO curly quotes, NO filler words, NO secrets).",
+    "Reply ONLY with a single fenced ```json block matching this schema:",
+    "```json",
+    "{",
+    '  "verdict": "APPROVED | APPROVED_WITH_NOTES | NEEDS_ATTENTION",',
+    '  "safe_to_ship": true,',
+    '  "risk_level": "LOW | MEDIUM | HIGH",',
+    '  "summary": "Detailed 2-4 sentence technical summary naming exact files, functions, and behavioral impact.",',
+    '  "walkthrough": [{ "file": "path/to/file", "area": "security|ci|ui|runtime|tests", "impact": "LOW|MEDIUM|HIGH", "summary": "What changed and why" }],',
+    '  "findings": [{ "severity": "HIGH|MEDIUM|LOW|NIT", "location": "path/to/file:line", "title": "Short title", "detail": "Exact failure mode and impact", "fix": "Concrete fix or patch snippet" }],',
+    '  "checklist": [',
+    '    { "item": "Security and secret hygiene", "passed": true, "note": "specific note" },',
+    '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific note" },',
+    '    { "item": "Regression risk and tests", "passed": true, "note": "specific note" }',
+    "  ],",
+    '  "insights": ["Concise key takeaway"],',
+    '  "workflow_actions": []',
+    "}",
+    "```"
   );
   return sanitizeAscii(lines.join("\n"));
 }
@@ -314,8 +378,8 @@ export function buildPrAuditPrompt(ctx = {}) {
     ownerAgentId = resolveOwnerAgentForRepo(repo),
   } = ctx;
   const lines = [
-    `[ADVISORY PR AUDIT] ${sanitizeAscii(repo)}#${prNumber} ${sanitizeAscii(title)}`,
-    "This is a NON-BLOCKING advisory PR audit and sign-off.",
+    `[DEEP ADVISORY PR AUDIT] ${sanitizeAscii(repo)}#${prNumber} ${sanitizeAscii(title)}`,
+    "This is a NON-BLOCKING deep technical PR audit and sign-off. Be specific, concrete, and thorough.",
     "",
     `Repo: ${sanitizeAscii(repo)}`,
     `PR: #${prNumber} (${sanitizeAscii(headRef)} -> ${sanitizeAscii(baseRef)})`,
@@ -324,27 +388,38 @@ export function buildPrAuditPrompt(ctx = {}) {
     checksSummary ? `Checks: ${sanitizeAscii(checksSummary)}` : "",
   ].filter((l) => l !== "");
   if (body) {
-    lines.push("", "Description:", sanitizeAscii(body).slice(0, 1200));
+    lines.push("", "Description:", sanitizeAscii(body).slice(0, 1600));
   }
   if (stat) {
     lines.push("", "Diff stat:", sanitizeAscii(stat).trim());
   }
   if (diff) {
-    lines.push("", "Diff excerpt (redacted):", redactDiffSecrets(diff, 4000));
+    lines.push("", "Diff excerpt (redacted):", redactDiffSecrets(diff, 12000));
   }
   lines.push(
     "",
-    "Audit this PR for bugs, regressions, security/secret leaks, workflow health, and ship-readiness.",
+    "Perform a deep review covering: correctness, edge cases, memory/bounds safety, security/secret leaks, workflow health, tests, and regressions.",
     `Originating owner agent: ${sanitizeAscii(ownerAgentId)}`,
-    "Reply ONLY using this exact plain ASCII structure (no em dashes):",
-    "VERDICT: APPROVED | APPROVED_WITH_NOTES | NEEDS_ATTENTION",
-    "SAFE_TO_SHIP: yes | no",
-    "SUMMARY: <one concise sentence under 120 chars>",
-    "INSIGHTS:",
-    "- <bullet 1>",
-    "- <bullet 2>",
-    "WORKFLOW_ACTIONS:",
-    "- <none or suggested workflow action>"
+    "Plain ASCII only (NO em dashes, NO curly quotes, NO filler words, NO secrets).",
+    "Reply ONLY with a single fenced ```json block matching this schema:",
+    "```json",
+    "{",
+    '  "verdict": "APPROVED | APPROVED_WITH_NOTES | NEEDS_ATTENTION",',
+    '  "safe_to_ship": true,',
+    '  "risk_level": "LOW | MEDIUM | HIGH",',
+    '  "summary": "Detailed 2-4 sentence technical summary naming exact files, functions, and behavioral impact.",',
+    '  "walkthrough": [{ "file": "path/to/file", "area": "security|ci|ui|runtime|tests", "impact": "LOW|MEDIUM|HIGH", "summary": "What changed and why" }],',
+    '  "findings": [{ "severity": "HIGH|MEDIUM|LOW|NIT", "location": "path/to/file:line", "title": "Short title", "detail": "Exact failure mode and impact", "fix": "Concrete fix or patch snippet" }],',
+    '  "checklist": [',
+    '    { "item": "Security and secret hygiene", "passed": true, "note": "specific note" },',
+    '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific note" },',
+    '    { "item": "Regression risk and tests", "passed": true, "note": "specific note" },',
+    '    { "item": "CI and workflow health", "passed": true, "note": "specific note" }',
+    "  ],",
+    '  "insights": ["Concise key takeaway"],',
+    '  "workflow_actions": ["none or concrete workflow action"]',
+    "}",
+    "```"
   );
   return sanitizeAscii(lines.join("\n"));
 }
@@ -441,14 +516,20 @@ export async function dispatchAndCollectCosAudit(
     return status === 404 || /session.*(not found|invalid|missing|closed)/i.test(msg);
   };
 
+  const isProjectOrSessionErr = (err) => {
+    const status = err?.statusCode;
+    return (Boolean(targetSessionId) || Boolean(projectId)) && (status === 500 || status === 400 || status === 404);
+  };
+
   let targetSessionId = initialSessionId ? String(initialSessionId).trim() : "";
+  let targetProjectId = projectId ? String(projectId).trim() : "";
 
   try {
     try {
       sendResp = await request(
         "POST",
         "/v1/inputs",
-        buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId }),
+        buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
         reqOpts
       );
     } catch (err) {
@@ -456,10 +537,33 @@ export async function dispatchAndCollectCosAudit(
         // Stale thread: fall back once to creating a fresh thread inside projectId.
         targetSessionId = "";
         inputId = crypto.randomUUID();
+        try {
+          sendResp = await request(
+            "POST",
+            "/v1/inputs",
+            buildInputBody(inputId, { model, reasoningEffort, projectId: targetProjectId }),
+            reqOpts
+          );
+        } catch (projErr) {
+          if (!isProjectOrSessionErr(projErr)) throw projErr;
+          targetProjectId = "";
+          inputId = crypto.randomUUID();
+          sendResp = await request(
+            "POST",
+            "/v1/inputs",
+            buildInputBody(inputId, { model, reasoningEffort }),
+            reqOpts
+          );
+        }
+      } else if (isProjectOrSessionErr(err)) {
+        // COS returned 500/400/404 on projectId/sessionId routing: retry once cleanly without them.
+        targetSessionId = "";
+        targetProjectId = "";
+        inputId = crypto.randomUUID();
         sendResp = await request(
           "POST",
           "/v1/inputs",
-          buildInputBody(inputId, { model, reasoningEffort, projectId }),
+          buildInputBody(inputId, { model, reasoningEffort }),
           reqOpts
         );
       } else if (isModelsNotLoadedError(err)) {
@@ -469,7 +573,7 @@ export async function dispatchAndCollectCosAudit(
           sendResp = await request(
             "POST",
             "/v1/inputs",
-            buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId }),
+            buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
             reqOpts
           );
         } catch (retryErr) {
@@ -480,7 +584,7 @@ export async function dispatchAndCollectCosAudit(
           sendResp = await request(
             "POST",
             "/v1/inputs",
-            buildInputBody(inputId, { sessionId: targetSessionId, projectId }),
+            buildInputBody(inputId, { sessionId: targetSessionId, projectId: targetProjectId }),
             reqOpts
           );
         }
@@ -569,10 +673,47 @@ export async function dispatchAndCollectCosAudit(
     if (streamRes?.inputFailure) {
       const failMsg = sanitizeAscii(streamRes.inputFailure.error || streamRes.reason || "input failed");
       if (isModelPickerError(failMsg) && usedModel !== "default") {
-        // Retry once without explicit model/effort override when COS picker cannot confirm the requested option.
+        // Retry once without explicit model/effort override and stream its real response.
         const fallbackId = crypto.randomUUID();
         const fbSend = await request("POST", "/v1/inputs", { id: fallbackId, text: prompt }, reqOpts);
-        const fbSessionId = fbSend?.sessionId || fbSend?.input?.sessionId || "";
+        let fbSessionId = fbSend?.sessionId || fbSend?.input?.sessionId || "";
+        for (let i = 0; !fbSessionId && i < pollAttempts; i += 1) {
+          try {
+            const list = await request("GET", "/v1/inputs?limit=25", null, { creds, timeoutMs: 5_000 });
+            const row = (list?.inputs || []).find((r) => r && r.id === fallbackId);
+            if (row?.sessionId) {
+              fbSessionId = row.sessionId;
+              break;
+            }
+          } catch {}
+          if (i < pollAttempts - 1) await sleepImpl(pollIntervalMs);
+        }
+        let fbText = "";
+        if (fbSessionId) {
+          try {
+            const fbStream = await streamEvents(fbSessionId, {
+              creds,
+              inputId: fallbackId,
+              timeoutMs,
+              stopOnTurnEnd: true,
+              maxEvents: 300,
+            });
+            fbText =
+              (typeof fbStream?.assistantText === "string" && fbStream.assistantText.trim()) ||
+              extractLastAssistantMessage(Array.isArray(fbStream?.events) ? fbStream.events : []);
+          } catch {}
+          if (!fbText) {
+            try {
+              const evData = await request(
+                "GET",
+                `/v1/sessions/${encodeURIComponent(fbSessionId)}/events?limit=30`,
+                null,
+                { creds, timeoutMs: 8_000 }
+              );
+              fbText = extractLastAssistantMessage(evData?.events || evData?.messages || []);
+            } catch {}
+          }
+        }
         return {
           ok: true,
           fallback: true,
@@ -581,14 +722,8 @@ export async function dispatchAndCollectCosAudit(
           model: "default",
           effort: "default",
           modelLabel: formatCosModelLabel("default", "default"),
-          responseText: "",
-          parsed: {
-            verdict: "APPROVED_WITH_NOTES",
-            safeToShip: true,
-            summary: `Retried on ChatGPT default model after picker error (input ${fallbackId.slice(0, 8)}).`,
-            insights: [],
-            workflowActions: [],
-          },
+          responseText: fbText,
+          parsed: parseCosAuditVerdict(fbText),
         };
       }
       return {
@@ -602,14 +737,19 @@ export async function dispatchAndCollectCosAudit(
         parsed: {
           verdict: "APPROVED_WITH_NOTES",
           safeToShip: true,
+          riskLevel: "LOW",
           summary: `COS input failed (${failMsg.slice(0, 80)}).`,
+          walkthrough: [],
+          findings: [],
+          checklist: [],
           insights: [],
           workflowActions: [],
+          detailedMarkdown: "",
         },
       };
     }
     const events = Array.isArray(streamRes?.events) ? streamRes.events : [];
-    const responseText =
+    let responseText =
       (typeof streamRes?.assistantText === "string" && streamRes.assistantText.trim()) ||
       (Array.isArray(streamRes?.messages) &&
         streamRes.messages
@@ -618,6 +758,18 @@ export async function dispatchAndCollectCosAudit(
           .filter(Boolean)
           .pop()) ||
       extractLastAssistantMessage(events);
+    if (!responseText && sessionId) {
+      // Fallback: fetch persisted session events once if SSE stream ended before assistant text arrived.
+      try {
+        const evData = await request(
+          "GET",
+          `/v1/sessions/${encodeURIComponent(sessionId)}/events?limit=30`,
+          null,
+          { creds, timeoutMs: 8_000 }
+        );
+        responseText = extractLastAssistantMessage(evData?.events || evData?.messages || []);
+      } catch {}
+    }
     const parsed = parseCosAuditVerdict(responseText);
     return {
       ok: true,
@@ -729,11 +881,19 @@ export async function postAuditCheckRun({
   repo,
   sha,
   verdict = "APPROVED_WITH_NOTES",
+  riskLevel = "LOW",
   modelLabel = formatCosModelLabel(),
   model = DEFAULT_COS_AUDIT_MODEL,
   effort = DEFAULT_COS_AUDIT_EFFORT,
   summary = "",
+  walkthrough = [],
+  findings = [],
+  checklist = [],
   insights = [],
+  workflowActions = [],
+  detailedMarkdown = "",
+  commitMessage = "",
+  stat = "",
   safeToShip = true,
   ciUrl = "",
   inputId = "",
@@ -750,13 +910,23 @@ export async function postAuditCheckRun({
   const conclusion = verdict === "NEEDS_ATTENTION" ? "neutral" : "success";
   const body = formatSignoffCommentBody({
     kind: "commit",
+    repo,
+    sha,
+    commitMessage,
+    stat,
     modelLabel,
     model,
     effort,
     verdict,
+    riskLevel,
     safeToShip,
     summary,
+    walkthrough,
+    findings,
+    checklist,
     insights,
+    workflowActions,
+    detailedMarkdown,
     ciUrl,
     inputId,
     sessionId,
@@ -767,8 +937,8 @@ export async function postAuditCheckRun({
     status: "completed",
     conclusion,
     output: {
-      title: sanitizeAscii(`${modelLabel}: ${verdict} (non-blocking)`).slice(0, 255),
-      summary: sanitizeAscii(summary || `Non-blocking audit signed off by ${modelLabel}.`).slice(0, 65000),
+      title: sanitizeAscii(`${modelLabel}: ${verdict} (${riskLevel} risk, non-blocking)`).slice(0, 255),
+      summary: body.slice(0, 65000),
       text: body.slice(0, 65000),
     },
   };
@@ -789,59 +959,171 @@ export async function postAuditCheckRun({
   };
 }
 
+function buildFallbackWalkthroughFromStat(stat = "") {
+  const rows = [];
+  for (const raw of String(stat || "").split("\n")) {
+    const line = raw.trim();
+    if (!line || /files? changed/i.test(line)) continue;
+    const pipeIdx = line.indexOf("|");
+    if (pipeIdx > 0) {
+      const file = line.slice(0, pipeIdx).trim();
+      const delta = line.slice(pipeIdx + 1).trim();
+      if (file) rows.push({ file, area: "diff", impact: "LOW", summary: delta || "Modified" });
+    } else {
+      const m = line.match(/^([^\s]+)\s+\(([^)]+)\)$/);
+      if (m) rows.push({ file: m[1], area: "diff", impact: "LOW", summary: m[2] });
+    }
+    if (rows.length >= 20) break;
+  }
+  return rows;
+}
+
+function escapeMdCell(text) {
+  return sanitizeAscii(String(text ?? "")).replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
 export function formatSignoffCommentBody({
   kind = "commit",
-  modelLabel,
-  model,
-  effort,
-  verdict,
-  safeToShip,
-  summary,
+  repo = "",
+  sha = "",
+  commitMessage = "",
+  stat = "",
+  modelLabel = formatCosModelLabel(),
+  model = DEFAULT_COS_AUDIT_MODEL,
+  effort = DEFAULT_COS_AUDIT_EFFORT,
+  verdict = "APPROVED_WITH_NOTES",
+  riskLevel = "",
+  safeToShip = true,
+  summary = "",
+  walkthrough = [],
+  findings = [],
+  checklist = [],
   insights = [],
   workflowActions = [],
+  detailedMarkdown = "",
   ciUrl = "",
   inputId = "",
   sessionId = "",
 }) {
+  const cleanVerdict = sanitizeAscii(verdict || "APPROVED_WITH_NOTES");
+  const cleanRisk = sanitizeAscii(
+    riskLevel || (cleanVerdict === "NEEDS_ATTENTION" ? "MEDIUM" : "LOW")
+  ).toUpperCase();
+  const alertType =
+    cleanVerdict === "APPROVED" ? "TIP" : cleanVerdict === "NEEDS_ATTENTION" ? "WARNING" : "NOTE";
+  const ciCell = ciUrl ? `[View Run](${sanitizeAscii(ciUrl)})` : "n/a";
+  const effectiveSummary = sanitizeAscii(
+    summary || (commitMessage ? `Commit: ${commitMessage}` : "Advisory audit completed.")
+  ).trim();
+  const effectiveWalkthrough =
+    Array.isArray(walkthrough) && walkthrough.length > 0 ? walkthrough : buildFallbackWalkthroughFromStat(stat);
+
   const lines = [
-    `### ${kind === "pr" ? "PR" : "Commit"} Audit Sign-Off (non-blocking)`,
+    `## holyWisp AI Audit - ${kind === "pr" ? "PR" : "Commit"} Sign-Off`,
     "",
-    `Signed off by **${sanitizeAscii(modelLabel)}** (\`${sanitizeAscii(model)}\` / \`${sanitizeAscii(effort)}\`) - non-blocking advisory audit.`,
+    "| Verdict | Safe to Ship | Risk | Reviewer | CI |",
+    "| :--- | :--- | :--- | :--- | :--- |",
+    `| \`${cleanVerdict}\` | \`${safeToShip ? "YES" : "ADVISORY"}\` | \`${cleanRisk}\` | **${escapeMdCell(modelLabel)}** | ${ciCell} |`,
     "",
-    `- **Verdict:** \`${sanitizeAscii(verdict)}\``,
-    `- **Safe to ship:** \`${safeToShip ? "yes" : "no (advisory)"}\``,
-    `- **Summary:** ${sanitizeAscii(summary || "Audit completed.")}`,
+    `> [!${alertType}]`,
+    `> ${effectiveSummary.replace(/\r?\n/g, "\n> ")}`,
   ];
-  if (ciUrl) lines.push(`- **CI:** ${sanitizeAscii(ciUrl)}`);
-  if (inputId || sessionId) {
-    lines.push(
-      `- **COS Ref:** input \`${sanitizeAscii(inputId || "-")}\`${sessionId ? `, session \`${sanitizeAscii(sessionId)}\`` : ""}`
-    );
+
+  if (Array.isArray(findings) && findings.length > 0) {
+    lines.push("", "### Findings", "");
+    for (const f of findings) {
+      const sev = sanitizeAscii(f.severity || "LOW").toUpperCase();
+      const loc = f.location ? ` (\`${sanitizeAscii(f.location)}\`)` : "";
+      lines.push(`- **\`[${sev}]\` ${sanitizeAscii(f.title || "Finding")}**${loc}`);
+      if (f.detail) lines.push(`  ${sanitizeAscii(f.detail)}`);
+      if (f.fix) {
+        lines.push("  ```text", `  Fix: ${sanitizeAscii(f.fix)}`, "  ```");
+      }
+    }
   }
+
+  if (effectiveWalkthrough.length > 0) {
+    lines.push(
+      "",
+      "### Change Walkthrough",
+      "",
+      "| File | Area | Impact | Summary |",
+      "| :--- | :--- | :--- | :--- |"
+    );
+    for (const w of effectiveWalkthrough) {
+      lines.push(
+        `| \`${escapeMdCell(w.file)}\` | ${escapeMdCell(w.area || "code")} | \`${escapeMdCell(w.impact || "LOW")}\` | ${escapeMdCell(w.summary || "")} |`
+      );
+    }
+  }
+
   if (Array.isArray(insights) && insights.length > 0) {
-    lines.push("", "#### Insights");
+    lines.push("", "### Key Insights", "");
     for (const item of insights) {
       lines.push(`- ${sanitizeAscii(item)}`);
     }
   }
+
+  if (detailedMarkdown) {
+    lines.push("", "### Detailed Review", "", sanitizeAscii(detailedMarkdown));
+  }
+
   if (Array.isArray(workflowActions) && workflowActions.length > 0) {
-    lines.push("", "#### Workflow Actions");
+    lines.push("", "### Workflow Actions", "");
     for (const item of workflowActions) {
       lines.push(`- ${sanitizeAscii(item)}`);
     }
   }
+
+  if (Array.isArray(checklist) && checklist.length > 0) {
+    const passCount = checklist.filter((c) => c && c.passed).length;
+    lines.push(
+      "",
+      `<details><summary>Verification Checklist (${passCount}/${checklist.length} passed)</summary>`,
+      ""
+    );
+    for (const c of checklist) {
+      const box = c.passed ? "[x]" : "[ ]";
+      const note = c.note ? ` - ${sanitizeAscii(c.note)}` : "";
+      lines.push(`- ${box} **${sanitizeAscii(c.item)}**${note}`);
+    }
+    lines.push("", "</details>");
+  }
+
+  lines.push(
+    "",
+    "<details><summary>Audit Metadata</summary>",
+    "",
+    `- **Reviewer:** ${sanitizeAscii(modelLabel)} (\`${sanitizeAscii(model)}\` / \`${sanitizeAscii(effort)}\`)`,
+    `- **Mode:** Non-blocking advisory sign-off (never blocks commits)`,
+    ...(repo ? [`- **Repository:** \`${sanitizeAscii(repo)}\``] : []),
+    ...(sha ? [`- **Commit:** \`${sanitizeAscii(sha)}\``] : []),
+    ...(inputId ? [`- **COS Input:** \`${sanitizeAscii(inputId)}\``] : []),
+    ...(sessionId ? [`- **COS Session:** \`${sanitizeAscii(sessionId)}\``] : []),
+    "",
+    "</details>"
+  );
+
   return sanitizeAscii(lines.join("\n"));
 }
 
 export async function postCommitSignoffComment({
   repo,
   sha,
+  commitMessage = "",
+  stat = "",
   verdict = "APPROVED_WITH_NOTES",
+  riskLevel = "LOW",
   modelLabel = formatCosModelLabel(),
   model = DEFAULT_COS_AUDIT_MODEL,
   effort = DEFAULT_COS_AUDIT_EFFORT,
   summary = "",
+  walkthrough = [],
+  findings = [],
+  checklist = [],
   insights = [],
+  workflowActions = [],
+  detailedMarkdown = "",
   safeToShip = true,
   ciUrl = "",
   inputId = "",
@@ -853,13 +1135,23 @@ export async function postCommitSignoffComment({
   if (!repo || !sha) return { ok: false, error: "missing repo or sha" };
   const body = formatSignoffCommentBody({
     kind: "commit",
+    repo,
+    sha,
+    commitMessage,
+    stat,
     modelLabel,
     model,
     effort,
     verdict,
+    riskLevel,
     safeToShip,
     summary,
+    walkthrough,
+    findings,
+    checklist,
     insights,
+    workflowActions,
+    detailedMarkdown,
     ciUrl,
     inputId,
     sessionId,
@@ -1200,12 +1492,20 @@ export async function auditCommit({
   const checkRunRes = await postCheckRun({
     repo,
     sha,
+    commitMessage: ctx.message || "",
+    stat: ctx.stat || "",
     verdict: parsed.verdict,
+    riskLevel: parsed.riskLevel || "LOW",
     modelLabel,
     model: auditRes.model || model,
     effort: auditRes.effort || reasoningEffort,
     summary: parsed.summary,
-    insights: parsed.insights,
+    walkthrough: parsed.walkthrough || [],
+    findings: parsed.findings || [],
+    checklist: parsed.checklist || [],
+    insights: parsed.insights || [],
+    workflowActions: parsed.workflowActions || [],
+    detailedMarkdown: parsed.detailedMarkdown || "",
     safeToShip: parsed.safeToShip,
     ciUrl,
     inputId: auditRes.inputId || "",
@@ -1217,12 +1517,20 @@ export async function auditCommit({
   const commentRes = await postComment({
     repo,
     sha,
+    commitMessage: ctx.message || "",
+    stat: ctx.stat || "",
     verdict: parsed.verdict,
+    riskLevel: parsed.riskLevel || "LOW",
     modelLabel,
     model: auditRes.model || model,
     effort: auditRes.effort || reasoningEffort,
     summary: parsed.summary,
-    insights: parsed.insights,
+    walkthrough: parsed.walkthrough || [],
+    findings: parsed.findings || [],
+    checklist: parsed.checklist || [],
+    insights: parsed.insights || [],
+    workflowActions: parsed.workflowActions || [],
+    detailedMarkdown: parsed.detailedMarkdown || "",
     safeToShip: parsed.safeToShip,
     ciUrl,
     inputId: auditRes.inputId || "",
@@ -1233,12 +1541,14 @@ export async function auditCommit({
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
   const shortSha = String(sha).slice(0, 7);
+  const topFindings = Array.isArray(parsed.findings) ? parsed.findings.slice(0, 3) : [];
   const chatMsg = [
-    `[COS AUDIT] ${sanitizeAscii(repo)} ${shortSha}${branch ? ` (${sanitizeAscii(branch)})` : ""} - ${parsed.verdict} (non-blocking)`,
+    `[COS AUDIT] ${sanitizeAscii(repo)} ${shortSha}${branch ? ` (${sanitizeAscii(branch)})` : ""} - ${parsed.verdict} (${sanitizeAscii(parsed.riskLevel || "LOW")} risk, non-blocking)`,
     `signed off by: ${modelLabel}`,
     `safe to ship: ${parsed.safeToShip ? "yes" : "no (advisory)"}`,
     `summary: ${sanitizeAscii(parsed.summary)}`,
-    ...(parsed.insights.slice(0, 4).map((i) => `  - ${sanitizeAscii(i)}`)),
+    ...topFindings.map((f) => `  - [${f.severity}] ${sanitizeAscii(f.title)}${f.location ? ` (${sanitizeAscii(f.location)})` : ""}`),
+    ...(topFindings.length === 0 ? (parsed.insights || []).slice(0, 4).map((i) => `  - ${sanitizeAscii(i)}`) : []),
     checkRunRes?.htmlUrl ? `check: ${checkRunRes.htmlUrl}` : "",
     commentRes?.htmlUrl ? `comment: ${commentRes.htmlUrl}` : "",
     ciUrl ? `ci: ${ciUrl}` : "",
