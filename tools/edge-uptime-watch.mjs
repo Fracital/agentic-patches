@@ -17,6 +17,7 @@ export const DEFAULT_RESTART_THROTTLE_MS = 60_000;
 
 export const DEFAULT_WATCHED_SERVICES = Object.freeze([
   "abulxt-edge-wisp.service",
+  "abulxt-edge-wisp-green.service",
   "abulxt-edge-router.service",
   "edge-mail.service",
   "kn-brain-coord.service",
@@ -26,6 +27,10 @@ export const DEFAULT_WATCHED_SERVICES = Object.freeze([
   "kr-server.service",
   "postfix.service",
   "warp-pinned-socks5.service",
+]);
+
+export const DEFAULT_BLUE_GREEN_PAIRS = Object.freeze([
+  Object.freeze(["abulxt-edge-wisp.service", "abulxt-edge-wisp-green.service"]),
 ]);
 
 export const IGNORED_FAILED_SERVICES = new Set(["systemd-networkd-wait-online.service"]);
@@ -58,6 +63,7 @@ export function createEmptyState() {
     ssh: { failCount: 0, down: false, lastError: "" },
     http: {},
     units: {},
+    pairs: {},
     failedUnits: {},
   };
 }
@@ -77,6 +83,7 @@ export function loadState(stateDir = DEFAULT_STATE_DIR) {
       ssh: { ...createEmptyState().ssh, ...(parsed?.ssh || {}) },
       http: parsed?.http && typeof parsed.http === "object" ? parsed.http : {},
       units: parsed?.units && typeof parsed.units === "object" ? parsed.units : {},
+      pairs: parsed?.pairs && typeof parsed.pairs === "object" ? parsed.pairs : {},
       failedUnits: parsed?.failedUnits && typeof parsed.failedUnits === "object" ? parsed.failedUnits : {},
     };
   } catch {
@@ -231,6 +238,30 @@ export async function fetchEdgeUnitJournal(
   }
 }
 
+export function isUnitActiveRunning(info) {
+  return Boolean(info && info.activeState === "active" && info.subState === "running");
+}
+
+export async function restartEdgeUnit(
+  unit,
+  { sshHost = DEFAULT_SSH_HOST, timeoutMs = 15_000, execFile: runExecFile = execFileAsync } = {}
+) {
+  if (!unit || !/^[a-zA-Z0-9@._-]+$/.test(unit)) return { ok: false, unit, error: "invalid_unit" };
+  try {
+    await runExecFile("ssh", [...getSshBaseArgs(sshHost), `systemctl restart ${unit}`], {
+      timeout: timeoutMs,
+      maxBuffer: 256 * 1024,
+    });
+    return { ok: true, unit };
+  } catch (err) {
+    return {
+      ok: false,
+      unit,
+      error: sanitizeAscii(String(err?.stderr || err?.message || err)).trim().slice(0, 240),
+    };
+  }
+}
+
 export async function defaultSendChat(message, { chatId = process.env.EDGE_UPTIME_CHAT_ID || DEFAULT_CHAT_ID } = {}) {
   const cleanMsg = sanitizeAscii(message);
   await execFileAsync(
@@ -248,7 +279,9 @@ export async function reconcileEdgeSnapshot(
     failThreshold = DEFAULT_FAIL_THRESHOLD,
     restartThrottleMs = DEFAULT_RESTART_THROTTLE_MS,
     nowMs = Date.now(),
+    blueGreenPairs = DEFAULT_BLUE_GREEN_PAIRS,
     fetchJournal = fetchEdgeUnitJournal,
+    restartUnit = null,
     sendChat = defaultSendChat,
     dryRun = false,
     chatId = process.env.EDGE_UPTIME_CHAT_ID || DEFAULT_CHAT_ID,
@@ -290,9 +323,104 @@ export async function reconcileEdgeSnapshot(
     state.ssh.down = false;
     state.ssh.lastError = "";
 
-    // 2. Watched systemd services
+    // 2. Watched systemd services (with blue/green pair support)
     const units = ssh.units || {};
+    const pairStateMap = state.pairs && typeof state.pairs === "object" ? state.pairs : (state.pairs = {});
+    const pairMembers = new Set();
+
+    for (const pair of blueGreenPairs || []) {
+      const [blue, green] = pair;
+      if (!blue || !green) continue;
+      const blueInfo = units[blue] || null;
+      const greenInfo = units[green] || null;
+      if (!blueInfo && !greenInfo) continue;
+
+      pairMembers.add(blue);
+      pairMembers.add(green);
+
+      const pairKey = `${blue}|${green}`;
+      const prevPair = pairStateMap[pairKey] || null;
+      const blueHealthy = isUnitActiveRunning(blueInfo);
+      const greenHealthy = isUnitActiveRunning(greenInfo);
+      const pairHealthy = blueHealthy || greenHealthy;
+      const pairExplicitFail =
+        !pairHealthy && (blueInfo?.activeState === "failed" || greenInfo?.activeState === "failed");
+      const nextFailCount = pairHealthy ? 0 : (Number(prevPair?.failCount) || 0) + 1;
+      const wasDown = Boolean(prevPair?.down);
+      let nowDown = wasDown;
+
+      if (!pairHealthy && !wasDown && (pairExplicitFail || nextFailCount >= failThreshold)) {
+        nowDown = true;
+        const tailBlue = fetchJournal && blueInfo ? await fetchJournal(blue) : [];
+        const tailGreen = fetchJournal && greenInfo ? await fetchJournal(green) : [];
+        const bState = blueInfo ? `${blueInfo.activeState}/${blueInfo.subState}` : "missing";
+        const gState = greenInfo ? `${greenInfo.activeState}/${greenInfo.subState}` : "missing";
+        let restartNote = "";
+        if (!dryRun && typeof restartUnit === "function") {
+          const res = await restartUnit(blue);
+          restartNote = res?.ok === false
+            ? `auto-restart ${blue}: failed (${res.error || "unknown"})`
+            : `auto-restart ${blue}: triggered`;
+        }
+        const lines = [
+          `[EDGE SERVICE DOWN] ${blue} (pair ${blue}=${bState}, ${green}=${gState})`,
+          ...(restartNote ? [restartNote] : []),
+          ...(ssh.loadavg ? [`edge load: ${ssh.loadavg}`] : []),
+          ...(tailBlue.length > 0 ? [`journal tail (${blue}):`, ...tailBlue.map((l) => `  ${l}`)] : []),
+          ...(tailGreen.length > 0 ? [`journal tail (${green}):`, ...tailGreen.map((l) => `  ${l}`)] : []),
+        ];
+        await emit("service_down", lines.join("\n"));
+      } else if (pairHealthy && wasDown) {
+        nowDown = false;
+        const activeName = blueHealthy ? blue : green;
+        const activeInfo = blueHealthy ? blueInfo : greenInfo;
+        await emit(
+          "service_recovered",
+          `[EDGE SERVICE RECOVERED] ${activeName} (pair ${blue}/${green}) is active/${activeInfo.subState} (pid=${activeInfo.mainPid}, restarts=${activeInfo.nRestarts})`
+        );
+      }
+
+      pairStateMap[pairKey] = {
+        failCount: nextFailCount,
+        down: nowDown,
+        blueHealthy,
+        greenHealthy,
+      };
+
+      for (const unitName of [blue, green]) {
+        const info = units[unitName];
+        if (!info) continue;
+        const prev = state.units[unitName] || null;
+        let lastRestartAlertAtMs = Number(prev?.lastRestartAlertAtMs) || 0;
+        if (
+          prev &&
+          Number.isFinite(prev.nRestarts) &&
+          info.nRestarts > prev.nRestarts &&
+          (!lastRestartAlertAtMs || nowMs - lastRestartAlertAtMs >= restartThrottleMs)
+        ) {
+          lastRestartAlertAtMs = nowMs;
+          const tail = fetchJournal ? await fetchJournal(unitName) : [];
+          const lines = [
+            `[EDGE SERVICE CRASHED/RESTARTED] ${unitName} NRestarts ${prev.nRestarts}->${info.nRestarts} state=${info.activeState}/${info.subState}`,
+            ...(tail.length > 0 ? ["journal tail:", ...tail.map((l) => `  ${l}`)] : []),
+          ];
+          await emit("service_restarted", lines.join("\n"));
+        }
+
+        state.units[unitName] = {
+          activeState: info.activeState,
+          subState: info.subState,
+          nRestarts: info.nRestarts,
+          mainPid: info.mainPid,
+          failCount: pairHealthy ? 0 : nextFailCount,
+          down: pairHealthy ? false : nowDown,
+          lastRestartAlertAtMs,
+        };
+      }
+    }
+
     for (const [unitName, info] of Object.entries(units)) {
+      if (pairMembers.has(unitName)) continue;
       const prev = state.units[unitName] || null;
       const isHealthy = info.activeState === "active";
       const isExplicitFail = info.activeState === "failed";
@@ -401,7 +529,11 @@ async function runOnce({ stateDir, dryRun, chatId }) {
     probeEdgeSystemd(DEFAULT_WATCHED_SERVICES),
     probeHttpEndpoints(DEFAULT_HTTP_PROBES),
   ]);
-  const alerts = await reconcileEdgeSnapshot(state, { ssh, http }, { dryRun, chatId });
+  const alerts = await reconcileEdgeSnapshot(
+    state,
+    { ssh, http },
+    { dryRun, chatId, restartUnit: restartEdgeUnit }
+  );
   if (!dryRun) saveState(state, stateDir);
   return { ssh, http, alerts };
 }

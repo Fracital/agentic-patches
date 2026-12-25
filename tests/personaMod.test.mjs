@@ -100,6 +100,7 @@ test("DeepSeek-Flash is in MINIMAX_BUILTIN_CATALOG and survives live merge with 
     label: "DeepSeek Flash",
     contextWindow: 400000,
     maxOutput: 128000,
+    vision: false,
   });
 
   const merged = personaMod.mergeMinimaxCatalog([
@@ -142,7 +143,7 @@ test("DeepSeek-Flash is in MINIMAX_BUILTIN_CATALOG and survives live merge with 
   assert.ok(dsInjected);
   assert.equal(dsInjected.displayName, "Kali Gamma (DeepSeek Flash)");
   assert.equal(dsInjected.maxTokens, 400000);
-  assert.equal(dsInjected.maxOutputTokens, 128000);
+  assert.equal(dsInjected.maxOutputTokens, 65536);
 });
 
 test("MiniMax Code OAuth device flow, PKCE, polling, refresh, and revocation", async () => {
@@ -2349,8 +2350,10 @@ test("saveAgenticConfig does not let stale threadVariants clobber newer entries"
   const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-merge-"));
   const prevStateDir = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
   try {
     process.env.AGY_ACCOUNT_STATE_DIR = tmpDir;
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpDir;
     const mgr = Object.create(AccountProxyManager.prototype);
     mgr.scheduleRemoteSyncTimer = () => {};
     mgr.emitStateChange = () => {};
@@ -2381,6 +2384,8 @@ test("saveAgenticConfig does not let stale threadVariants clobber newer entries"
   } finally {
     if (prevStateDir === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
     else process.env.AGY_ACCOUNT_STATE_DIR = prevStateDir;
+    if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -2806,12 +2811,12 @@ test("getProviderModelLimits exposes accurate context windows for MiniMax, Claud
 
   // ChatGPT/COS models
   assert.deepEqual(personaMod.getProviderModelLimits("gpt-6.3-astra"), {
-    contextWindow: 1050000,
-    maxOutput: 128000,
+    contextWindow: 900000,
+    maxOutput: 65536,
   });
   assert.deepEqual(personaMod.getProviderModelLimits("raw@chatgpt:gpt-6.2-sol"), {
-    contextWindow: 1050000,
-    maxOutput: 128000,
+    contextWindow: 900000,
+    maxOutput: 65536,
   });
   assert.deepEqual(personaMod.getProviderModelLimits("gpt-6-luna"), {
     contextWindow: 400000,
@@ -2836,8 +2841,8 @@ test("getProviderModelLimits exposes accurate context windows for MiniMax, Claud
     const catalog = personaMod.loadOpencodeModelsCatalog(modelsPath);
     const sol = catalog.find((m) => m.id === "gpt-6.2-sol");
     assert.ok(sol);
-    assert.equal(sol.contextWindow, 1050000);
-    assert.equal(sol.maxOutput, 128000);
+    assert.equal(sol.contextWindow, 900000);
+    assert.equal(sol.maxOutput, 65536);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

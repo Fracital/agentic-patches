@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_WATCHED_SERVICES,
   createEmptyState,
   parseSystemdProbeOutput,
   reconcileEdgeSnapshot,
@@ -124,4 +125,129 @@ test("reconcileEdgeSnapshot alerts on failed service, NRestarts crash-loop with 
 
   const a4 = await reconcileEdgeSnapshot(state, makeHealthySnapshot(), { sendChat, fetchJournal, nowMs: 40_000 });
   assert.ok(a4.some((a) => a.type === "http_recovered" && a.message.includes("[EDGE HTTP RECOVERED] wisp.baby")));
+});
+
+test("DEFAULT_WATCHED_SERVICES includes both blue and green wisp units", () => {
+  assert.ok(DEFAULT_WATCHED_SERVICES.includes("abulxt-edge-wisp.service"));
+  assert.ok(DEFAULT_WATCHED_SERVICES.includes("abulxt-edge-wisp-green.service"));
+});
+
+test("blue/green wisp pair: blue deactivating + green active/running stays healthy", async () => {
+  const state = createEmptyState();
+  const sent = [];
+  const restarted = [];
+  const sendChat = async (msg) => sent.push(msg);
+  const restartUnit = async (unit) => {
+    restarted.push(unit);
+    return { ok: true, unit };
+  };
+
+  const snap = {
+    ssh: {
+      reachable: true,
+      loadavg: "1.00 1.00 1.00",
+      units: {
+        "abulxt-edge-wisp.service": { activeState: "deactivating", subState: "stop-sigterm", nRestarts: 0, mainPid: 1001 },
+        "abulxt-edge-wisp-green.service": { activeState: "active", subState: "running", nRestarts: 0, mainPid: 2002 },
+      },
+      failedUnits: [],
+    },
+    http: [],
+  };
+
+  const a1 = await reconcileEdgeSnapshot(state, snap, { sendChat, restartUnit, fetchJournal: async () => [] });
+  const a2 = await reconcileEdgeSnapshot(state, snap, { sendChat, restartUnit, fetchJournal: async () => [] });
+  assert.equal(a1.length, 0);
+  assert.equal(a2.length, 0);
+  assert.equal(sent.length, 0);
+  assert.equal(restarted.length, 0);
+});
+
+test("blue/green wisp pair: green deactivating + blue active/running stays healthy", async () => {
+  const state = createEmptyState();
+  const sent = [];
+  const restarted = [];
+  const sendChat = async (msg) => sent.push(msg);
+  const restartUnit = async (unit) => {
+    restarted.push(unit);
+    return { ok: true, unit };
+  };
+
+  const snap = {
+    ssh: {
+      reachable: true,
+      loadavg: "1.00 1.00 1.00",
+      units: {
+        "abulxt-edge-wisp.service": { activeState: "active", subState: "running", nRestarts: 0, mainPid: 1001 },
+        "abulxt-edge-wisp-green.service": { activeState: "deactivating", subState: "stop-sigterm", nRestarts: 0, mainPid: 2002 },
+      },
+      failedUnits: [],
+    },
+    http: [],
+  };
+
+  const a1 = await reconcileEdgeSnapshot(state, snap, { sendChat, restartUnit, fetchJournal: async () => [] });
+  const a2 = await reconcileEdgeSnapshot(state, snap, { sendChat, restartUnit, fetchJournal: async () => [] });
+  assert.equal(a1.length, 0);
+  assert.equal(a2.length, 0);
+  assert.equal(sent.length, 0);
+  assert.equal(restarted.length, 0);
+});
+
+test("blue/green wisp pair: both down alerts and triggers restart", async () => {
+  const state = createEmptyState();
+  const sent = [];
+  const restarted = [];
+  const sendChat = async (msg) => sent.push(msg);
+  const restartUnit = async (unit) => {
+    restarted.push(unit);
+    return { ok: true, unit };
+  };
+
+  const downSnap = {
+    ssh: {
+      reachable: true,
+      loadavg: "2.00 1.50 1.25",
+      units: {
+        "abulxt-edge-wisp.service": { activeState: "failed", subState: "failed", nRestarts: 1, mainPid: 0 },
+        "abulxt-edge-wisp-green.service": { activeState: "inactive", subState: "dead", nRestarts: 0, mainPid: 0 },
+      },
+      failedUnits: [],
+    },
+    http: [],
+  };
+
+  const alerts = await reconcileEdgeSnapshot(state, downSnap, {
+    sendChat,
+    restartUnit,
+    fetchJournal: async () => ["exit code 1"],
+  });
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].type, "service_down");
+  assert.ok(sent[0].includes("[EDGE SERVICE DOWN] abulxt-edge-wisp.service"));
+  assert.ok(sent[0].includes("abulxt-edge-wisp-green.service=inactive/dead"));
+  assert.ok(sent[0].includes("auto-restart abulxt-edge-wisp.service: triggered"));
+  assert.deepEqual(restarted, ["abulxt-edge-wisp.service"]);
+
+  // Recovery when green comes up clears down state.
+  const recoveredSnap = {
+    ssh: {
+      reachable: true,
+      loadavg: "1.00 1.00 1.00",
+      units: {
+        "abulxt-edge-wisp.service": { activeState: "inactive", subState: "dead", nRestarts: 1, mainPid: 0 },
+        "abulxt-edge-wisp-green.service": { activeState: "active", subState: "running", nRestarts: 0, mainPid: 3003 },
+      },
+      failedUnits: [],
+    },
+    http: [],
+  };
+  const rec = await reconcileEdgeSnapshot(state, recoveredSnap, {
+    sendChat,
+    restartUnit,
+    fetchJournal: async () => [],
+  });
+  assert.equal(rec.length, 1);
+  assert.equal(rec[0].type, "service_recovered");
+  assert.ok(sent[1].includes("[EDGE SERVICE RECOVERED] abulxt-edge-wisp-green.service"));
 });

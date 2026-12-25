@@ -487,6 +487,12 @@ export function buildCosCiTriagePrompt(
   return sanitizeAscii(lines.join("\n"));
 }
 
+function isModelsNotLoadedError(err) {
+  const status = err?.statusCode;
+  const msg = String(err?.message || err || "");
+  return (status === 409 || /\b409\b/.test(msg)) && /has not read this account's models/i.test(msg);
+}
+
 export async function defaultDispatchCosTriage(
   event,
   {
@@ -512,14 +518,33 @@ export async function defaultDispatchCosTriage(
     const gitCtx = await collectGit(event);
     const ownerAgentId = resolveOwnerAgentForRepo(event?.repo);
     const text = buildCosCiTriagePrompt(event, { ...gitCtx, ownerAgentId });
+    const reqOpts = { creds, timeoutMs: 10_000 };
     const inputId = crypto.randomUUID();
-    await request(
-      "POST",
-      "/v1/inputs",
-      { id: inputId, text, model, reasoningEffort },
-      { creds, timeoutMs: 10_000 }
-    );
-    return { ok: true, inputId, model, reasoningEffort, ownerAgentId };
+    try {
+      await request("POST", "/v1/inputs", { id: inputId, text, model, reasoningEffort }, reqOpts);
+      return { ok: true, inputId, model, reasoningEffort, ownerAgentId };
+    } catch (err) {
+      if (!isModelsNotLoadedError(err)) throw err;
+      await request("GET", "/v1/models", null, reqOpts).catch(() => null);
+      const retryInputId = crypto.randomUUID();
+      try {
+        await request("POST", "/v1/inputs", { id: retryInputId, text, model, reasoningEffort }, reqOpts);
+        return { ok: true, inputId: retryInputId, model, reasoningEffort, ownerAgentId, modelsRefreshed: true };
+      } catch (retryErr) {
+        if (!isModelsNotLoadedError(retryErr)) throw retryErr;
+        const fallbackInputId = crypto.randomUUID();
+        await request("POST", "/v1/inputs", { id: fallbackInputId, text }, reqOpts);
+        return {
+          ok: true,
+          inputId: fallbackInputId,
+          model: "default",
+          reasoningEffort: "default",
+          ownerAgentId,
+          modelsRefreshed: true,
+          fallback: true,
+        };
+      }
+    }
   } catch (err) {
     return { ok: false, error: sanitizeAscii(String(err?.message || err)) };
   }

@@ -9990,3 +9990,71 @@ html.agy-custom-theme-active[data-agy-theme] .agy-rmcp-card {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));
 }
+
+/* Seamless sidebar divider: remove resting vertical borders and shadows along the
+   sidebar edge, split shell, inset shell, and resize sash while keeping dialogs,
+   popovers, and the composer card untouched. */
+[role="navigation"][aria-label="Sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *),
+aside[aria-label="Sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *),
+[data-testid="sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *),
+[data-agy-native-sidebar-wrap="1"]:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *),
+.sidebar:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *) {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-left-width: 0 !important;
+  border-right-width: 0 !important;
+  border-left-color: transparent !important;
+  border-right-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.agy-inset-shell:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *),
+[data-testid="sidebar-split"]:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *),
+[data-agy-native-shell="1"]:not([role="dialog"] *):not([role="alertdialog"] *):not([role="menu"] *):not([role="listbox"] *) {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-left-width: 0 !important;
+  border-right-width: 0 !important;
+  border-left-color: transparent !important;
+  border-right-color: transparent !important;
+  box-shadow: none !important;
+}
+
+[data-testid="sidebar-sash"]:not([role="dialog"] *):not([role="alertdialog"] *),
+[data-agy-native-sidebar-resizer="1"]:not([role="dialog"] *):not([role="alertdialog"] *) {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 0 !important;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  cursor: col-resize;
+  transition: background-color 140ms ease;
+}
+
+[data-testid="sidebar-sash"]:not([role="dialog"] *):not([role="alertdialog"] *)::before,
+[data-testid="sidebar-sash"]:not([role="dialog"] *):not([role="alertdialog"] *)::after,
+[data-agy-native-sidebar-resizer="1"]:not([role="dialog"] *):not([role="alertdialog"] *)::before,
+[data-agy-native-sidebar-resizer="1"]:not([role="dialog"] *):not([role="alertdialog"] *)::after {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 0 !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  transition: background-color 140ms ease;
+}
+
+[data-testid="sidebar-sash"]:not([role="dialog"] *):not([role="alertdialog"] *):is(:hover, :active, :focus-visible, [data-dragging="true"], [data-active="true"]),
+[data-agy-native-sidebar-resizer="1"]:not([role="dialog"] *):not([role="alertdialog"] *):is(:hover, :active, :focus-visible, [data-dragging="true"], [data-active="true"]) {
+  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent, #8ab4f8)) 24%, transparent) !important;
+  cursor: col-resize;
+}
+
+[data-testid="sidebar-sash"]:not([role="dialog"] *):not([role="alertdialog"] *):is(:hover, :active, :focus-visible, [data-dragging="true"], [data-active="true"])::before,
+[data-testid="sidebar-sash"]:not([role="dialog"] *):not([role="alertdialog"] *):is(:hover, :active, :focus-visible, [data-dragging="true"], [data-active="true"])::after,
+[data-agy-native-sidebar-resizer="1"]:not([role="dialog"] *):not([role="alertdialog"] *):is(:hover, :active, :focus-visible, [data-dragging="true"], [data-active="true"])::before,
+[data-agy-native-sidebar-resizer="1"]:not([role="dialog"] *):not([role="alertdialog"] *):is(:hover, :active, :focus-visible, [data-dragging="true"], [data-active="true"])::after {
+  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent, #8ab4f8)) 28%, transparent) !important;
+}

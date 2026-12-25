@@ -391,6 +391,7 @@ function createTriggerHarness(dom, providersState = {}) {
     uniqueLogoSvg: (s) => s,
     isModEnabled: () => true,
     getActiveConversationId: () => "conv-test-1",
+    getCachedModelSelectorTrigger: () => dom.modelBtn,
     getActiveThinkingLevel: (state) => String(state?.thinkingLevel || "").trim(),
     getPinnedOrchestratorVariant: () => null,
     getCachedPersonaStateForConv: () => null,
@@ -487,8 +488,10 @@ test("Orchestrator trigger keeps AI Studio base model visible across repeated sy
   for (const tc of cases) {
     api.setPersonaState({
       conversationId: "conv-test-1",
-      activeVariantId: tc.activeVariantId,
+      activeVariantId: "",
       thinkingLevel: "",
+      orchestratorVariantId: tc.activeVariantId,
+      orchestratorThinkingLevel: "",
       personas: [],
       catalog: [{ id: "MiniMax-M4", label: "MiniMax M4" }],
     });
@@ -520,8 +523,10 @@ test("Orchestrator trigger without nested planner span does not truncate AI Stud
 
   api.setPersonaState({
     conversationId: "conv-test-1",
-    activeVariantId: "raw@aistudio:gemini-2.5-pro",
+    activeVariantId: "",
     thinkingLevel: "",
+    orchestratorVariantId: "raw@aistudio:gemini-2.5-pro",
+    orchestratorThinkingLevel: "",
     personas: [],
     catalog: [],
   });

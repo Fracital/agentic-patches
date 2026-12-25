@@ -20,6 +20,7 @@ import {
   getStatePaths,
   resolveOwnerAgentForRepo,
   buildCosCiTriagePrompt,
+  defaultDispatchCosTriage,
   DEFAULT_COS_CI_MODEL,
   DEFAULT_COS_CI_EFFORT,
 } from "../tools/ci-firehose.mjs";
@@ -557,4 +558,119 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
   assert.equal(triaged.length, 2);
   assert.equal(sent.length, 3);
   assert.ok(sent[2].includes("cos triage: skipped (cos_unavailable)"));
+});
+
+test("defaultDispatchCosTriage refreshes models on 409 and retries with model override", async () => {
+  const calls = [];
+  const modelsNotLoaded = () => {
+    const err = new Error(
+      "COS POST /v1/inputs failed (409): the app has not read this account's models yet; refresh them in the app"
+    );
+    err.statusCode = 409;
+    return err;
+  };
+  let postCount = 0;
+  const res = await defaultDispatchCosTriage(
+    {
+      source: "holywisp",
+      repo: "Fracital/holyWisp",
+      workflowOrBranch: "master",
+      runId: "r-409-refresh",
+      sha: "1234567",
+      step: "test",
+      exitCode: 1,
+      error: "boom",
+    },
+    {
+      readCreds: () => ({ port: 12345, token: "tok" }),
+      collectGit: async () => ({ repoPath: "", recentCommits: "", commitStat: "" }),
+      request: async (method, route, body) => {
+        calls.push({ method, route, body });
+        if (method === "POST" && route === "/v1/inputs") {
+          postCount += 1;
+          if (postCount === 1) throw modelsNotLoaded();
+          return { ok: true };
+        }
+        if (method === "GET" && route === "/v1/models") {
+          return { models: [] };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    }
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(res.modelsRefreshed, true);
+  assert.equal(res.fallback, undefined);
+  assert.equal(res.model, DEFAULT_COS_CI_MODEL);
+  assert.equal(res.reasoningEffort, DEFAULT_COS_CI_EFFORT);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].route, "/v1/inputs");
+  assert.equal(calls[0].body.model, DEFAULT_COS_CI_MODEL);
+  assert.equal(calls[1].method, "GET");
+  assert.equal(calls[1].route, "/v1/models");
+  assert.equal(calls[2].method, "POST");
+  assert.equal(calls[2].route, "/v1/inputs");
+  assert.equal(calls[2].body.model, DEFAULT_COS_CI_MODEL);
+  assert.equal(calls[2].body.reasoningEffort, DEFAULT_COS_CI_EFFORT);
+  assert.notEqual(calls[2].body.id, calls[0].body.id);
+});
+
+test("defaultDispatchCosTriage falls back without model/reasoningEffort when 409 persists after refresh", async () => {
+  const calls = [];
+  const modelsNotLoaded = () => {
+    const err = new Error(
+      "COS POST /v1/inputs failed (409): the app has not read this account's models yet; refresh them in the app"
+    );
+    err.statusCode = 409;
+    return err;
+  };
+  let postCount = 0;
+  const res = await defaultDispatchCosTriage(
+    {
+      source: "holywisp",
+      repo: "Fracital/powerMouse",
+      workflowOrBranch: "master",
+      runId: "r-409-fallback",
+      sha: "abcdef0",
+      step: "lint",
+      exitCode: 1,
+      error: "lint fail",
+    },
+    {
+      readCreds: () => ({ port: 12345, token: "tok" }),
+      collectGit: async () => ({ repoPath: "", recentCommits: "", commitStat: "" }),
+      request: async (method, route, body) => {
+        calls.push({ method, route, body });
+        if (method === "POST" && route === "/v1/inputs") {
+          postCount += 1;
+          if (postCount <= 2) throw modelsNotLoaded();
+          return { ok: true };
+        }
+        if (method === "GET" && route === "/v1/models") {
+          throw new Error("models endpoint unavailable");
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    }
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(res.modelsRefreshed, true);
+  assert.equal(res.fallback, true);
+  assert.equal(res.model, "default");
+  assert.equal(res.reasoningEffort, "default");
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[1].method, "GET");
+  assert.equal(calls[1].route, "/v1/models");
+  assert.equal(calls[2].method, "POST");
+  assert.equal(calls[2].body.model, DEFAULT_COS_CI_MODEL);
+  assert.equal(calls[3].method, "POST");
+  assert.equal(calls[3].route, "/v1/inputs");
+  assert.equal("model" in calls[3].body, false);
+  assert.equal("reasoningEffort" in calls[3].body, false);
+  assert.ok(typeof calls[3].body.text === "string" && calls[3].body.text.includes("Fracital/powerMouse"));
+  assert.notEqual(calls[3].body.id, calls[2].body.id);
 });

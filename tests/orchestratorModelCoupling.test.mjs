@@ -164,7 +164,8 @@ test("live.js picker handlers pass explicit scope and decouple orchestrator pin 
   // Native option click handler must isolate orchestrator clears from direct clears.
   const nativeClickStart = LIVE_SRC.indexOf("const onNativeModelOptionClick = (ev) =>");
   assert.ok(nativeClickStart > 0);
-  const nativeClickBody = LIVE_SRC.slice(nativeClickStart, nativeClickStart + 6500);
+  const nativeClickEnd = LIVE_SRC.indexOf('document.addEventListener("click", onNativeModelOptionClick, true);', nativeClickStart);
+  const nativeClickBody = LIVE_SRC.slice(nativeClickStart, nativeClickEnd > nativeClickStart ? nativeClickEnd : nativeClickStart + 8500);
   assert.match(nativeClickBody, /const isOrchestratorPickerClick =/);
   assert.match(nativeClickBody, /scope: "orchestrator"/);
   assert.match(nativeClickBody, /scope: "direct"/);

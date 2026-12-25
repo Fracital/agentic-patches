@@ -59,6 +59,18 @@ function makeMockRes() {
       }
       this.writableEnded = true;
     },
+    on() {
+      return this;
+    },
+    once() {
+      return this;
+    },
+    off() {
+      return this;
+    },
+    removeListener() {
+      return this;
+    },
     getText() {
       return Buffer.concat(chunks).toString("utf8");
     },
@@ -121,10 +133,14 @@ test("orchestrator model routes to AI Studio and logs non-streaming usageMetadat
     mgr.getPersonaSettings = () => ({
       enabled: true,
       conversationId: "conv-orch-1",
-      activeVariantId: "raw@aistudio:gemini-2.5-pro",
-      thinkingLevel: "medium",
+      activeVariantId: "",
+      thinkingLevel: "",
+      orchestratorVariantId: "raw@aistudio:gemini-2.5-pro",
+      orchestratorThinkingLevel: "medium",
       threadVariants: {},
+      orchestratorThreadVariants: {},
       pendingNewThreadVariant: null,
+      pendingNewThreadOrchestratorVariant: null,
       personaDir: "",
     });
     const lastRoutes = [];
@@ -286,10 +302,14 @@ test("orchestrator with AI Studio returns 401 AISTUDIO_NOT_CONNECTED instead of 
     mgr.getPersonaSettings = () => ({
       enabled: true,
       conversationId: "",
-      activeVariantId: "raw@aistudio:gemini-2.5-pro",
+      activeVariantId: "",
       thinkingLevel: "",
+      orchestratorVariantId: "raw@aistudio:gemini-2.5-pro",
+      orchestratorThinkingLevel: "",
       threadVariants: {},
+      orchestratorThreadVariants: {},
       pendingNewThreadVariant: null,
+      pendingNewThreadOrchestratorVariant: null,
       personaDir: "",
     });
 

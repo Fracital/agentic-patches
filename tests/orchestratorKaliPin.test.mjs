@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const LIVE_PATH = path.resolve("patches/antigravity/live.js");
+const LIVE_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/live.js");
 const LIVE_SRC = fs.readFileSync(LIVE_PATH, "utf8");
 
 test("clickOrchestratorSelectFallback prefers submenu picker rows over submenu trigger", () => {
@@ -39,17 +40,17 @@ test("syncComposerModelTriggerLabel keeps Orchestrator pinned when attrLabel lag
 test("orchestrator submenu selection pins Orchestrator and triggers fallback before awaiting save", () => {
   assert.match(
     LIVE_SRC,
-    /const selectLevel = async \(ev\) => \{[\s\S]*?suppressNativePersonaClearUntil = Date\.now\(\) \+ 1200;[\s\S]*?setTriggerOrchPinned\(isOrchestratorSubmenu\);[\s\S]*?clickOrchestratorSelectFallback\(rootPop\);[\s\S]*?await savePersonaConfigPatch\(/,
+    /const selectLevel = async \(ev\) => \{[\s\S]*?suppressNativePersonaClearUntil = Date\.now\(\) \+ 1200;[\s\S]*?setTriggerOrchPinned\(true\);[\s\S]*?clickOrchestratorSelectFallback\(rootPop\);[\s\S]*?await savePersonaConfigPatch\(/,
     "selectLevel must suppress clear, pin Orchestrator, and click fallback before await"
   );
   assert.match(
     LIVE_SRC,
-    /const activateRow = async \(ev\) => \{[\s\S]*?suppressNativePersonaClearUntil = Date\.now\(\) \+ 1200;[\s\S]*?setTriggerOrchPinned\(isOrchestratorSubmenu\);[\s\S]*?clickOrchestratorSelectFallback\(rootPop\);[\s\S]*?await savePersonaConfigPatch\(/,
+    /const activateRow = async \(ev\) => \{[\s\S]*?suppressNativePersonaClearUntil = Date\.now\(\) \+ 1200;[\s\S]*?setTriggerOrchPinned\(true\);[\s\S]*?clickOrchestratorSelectFallback\(rootPop\);[\s\S]*?await savePersonaConfigPatch\(/,
     "activateRow must suppress clear, pin Orchestrator, and click fallback before await"
   );
   assert.match(
     LIVE_SRC,
-    /closeAllModelFlyouts\(\);\s*suppressNativePersonaClearUntil = Date\.now\(\) \+ 1200;\s*setTriggerOrchPinned\(isOrchestratorSubmenu\);\s*if \(isOrchestratorSubmenu\) \{\s*clickOrchestratorSelectFallback\(pop\);\s*\} else \{\s*clickNonOrchestratorSelectFallback\(pop\);\s*\}\s*const lvl = getActiveThinkingLevel\(cachedPersonaState, clickTargetId\);\s*await savePersonaConfigPatch\(/,
+    /const lvl = getActiveThinkingLevel\(cachedPersonaState, clickTargetId, scope\);\s*suppressNativePersonaClearUntil = Date\.now\(\) \+ 1200;\s*if \(isOrchestratorSubmenu\) \{\s*setTriggerOrchPinned\(true\);[\s\S]*?clickOrchestratorSelectFallback\(pop\);\s*\} else \{\s*setTriggerOrchPinned\(false\);\s*clickNonOrchestratorSelectFallback\(pop\);\s*\}\s*closeAllModelFlyouts\(\);\s*await savePersonaConfigPatch\(/,
     "provider family row click must suppress clear, pin Orchestrator, and click fallback before await"
   );
 });
@@ -62,7 +63,7 @@ test("enhanceOpenModelDropdown honors agyOrchPinned and onNativeModelOptionClick
   );
   assert.match(
     LIVE_SRC,
-    /if \(matched\.getAttribute\?\.\("data-testid"\) === "model-selector-orchestrator"\) return;\s*setTriggerOrchPinned\(false\);/,
+    /if \(matched\.getAttribute\?\.\("data-testid"\) === "model-selector-orchestrator"\) return;[\s\S]*?setTriggerOrchPinned\(false\);/,
     "clicking a non-orchestrator native option must clear agyOrchPinned"
   );
 });

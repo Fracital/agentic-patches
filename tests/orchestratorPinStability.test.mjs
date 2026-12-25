@@ -187,6 +187,7 @@ function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator G
     encodeURIComponent,
     personaApiFetch: async () => ({}),
     getActiveConversationId: () => activeConvId,
+    getCachedModelSelectorTrigger: () => modelBtn,
     isModEnabled: () => true,
     orchestratorModelRolesPatch: { syncSwarmPersonaCustomModels: () => {} },
     enhanceOpenModelDropdown: () => {},
@@ -331,8 +332,8 @@ test("quota-exhaustion fallback changes only child dispatch model and preserves 
 
   // Parent orchestrator pin must survive fallback untouched.
   const settingsAfter = mgr.getPersonaSettings(convId);
-  assert.equal(settingsAfter.activeVariantId, "raw@minimax:MiniMax-M4");
-  assert.equal(settingsAfter.thinkingLevel, "high");
+  assert.equal(settingsAfter.orchestratorVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(settingsAfter.orchestratorThinkingLevel, "high");
   assert.equal(mgr.getPinnedOrchestratorModel(convId)?.activeVariantId, "raw@minimax:MiniMax-M4");
 });
 
@@ -354,11 +355,11 @@ test("missing or empty persona state never resets trigger to default and restore
 
   // Empty overlay response without a newer tombstone must not clear the pin.
   const overlaid = api.overlayHostPersonaConfig(
-    { conversationId: convId, activeVariantId: "", threadUpdatedAtMs: 0, threadVariants: {} },
+    { conversationId: convId, activeVariantId: "", orchestratorVariantId: "", threadUpdatedAtMs: 0, threadVariants: {}, orchestratorThreadVariants: {} },
     convId,
-    { personaMod: { threadVariants: {} } }
+    { personaMod: { threadVariants: {}, orchestratorThreadVariants: {} } }
   );
-  assert.equal(overlaid.activeVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(overlaid.orchestratorVariantId, "raw@minimax:MiniMax-M4");
 });
 
 test("conversation switching preserves per-conversation orchestrator pin and survives transient empty convId", async () => {
