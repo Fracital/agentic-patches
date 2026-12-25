@@ -6,10 +6,23 @@ import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { readCosControlApiCreds, cosRequest } from "../patches/cos-mcp/server.mjs";
 
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_CHAT_ID = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
+export const DEFAULT_COS_CI_MODEL = "gpt-6-2-thinking-wm";
+export const DEFAULT_COS_CI_EFFORT = "none";
+export const REPO_OWNER_AGENT_MAP = Object.freeze({
+  holywisp: "2411d36b-d176-4ac1-ad5c-993c757cc7ed",
+  powermouse: "01a8cacf-b620-46f7-81e6-911a9275fb20",
+  vibeos: "d02e8dfa-ffb7-4737-905a-0b3ab7206e65",
+  krunknative: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
+  krunkrust: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
+  holt: "1afbb6bb-1fce-4eab-830e-669035ae4f0f",
+  infra: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+  "agentic-patches": "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+});
 export const DEFAULT_STATE_DIR = path.join(os.homedir(), ".local", "state", "ci-firehose");
 export const DEFAULT_SRC_DIR = path.join(os.homedir(), "src");
 export const DEFAULT_ALLOWED_ORGS = ["fracital", "y9x", "rebel10n", "holy-unblocker"];
@@ -384,6 +397,134 @@ export function formatAlertMessage(event) {
   return sanitizeAscii(lines.join("\n"));
 }
 
+export function resolveOwnerAgentForRepo(repo) {
+  const raw = String(repo || "").trim().toLowerCase();
+  const shortName = raw.includes("/") ? raw.split("/").pop() : raw;
+  return REPO_OWNER_AGENT_MAP[shortName] || DEFAULT_CHAT_ID;
+}
+
+export function resolveLocalRepoPath(repo, srcRoot = DEFAULT_SRC_DIR) {
+  const raw = String(repo || "").trim();
+  if (!raw || !srcRoot || !fs.existsSync(srcRoot)) return "";
+  const shortName = raw.includes("/") ? raw.split("/").pop() : raw;
+  if (!shortName) return "";
+  const exact = path.join(srcRoot, shortName);
+  if (fs.existsSync(exact) && fs.statSync(exact).isDirectory()) return exact;
+  try {
+    const lower = shortName.toLowerCase();
+    for (const entry of fs.readdirSync(srcRoot, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.toLowerCase() === lower) {
+        return path.join(srcRoot, entry.name);
+      }
+    }
+  } catch {}
+  return "";
+}
+
+export async function collectRepoGitContext(event, { execFile: runExecFile = execFileAsync, srcRoot = DEFAULT_SRC_DIR } = {}) {
+  const repoPath = resolveLocalRepoPath(event?.repo, srcRoot);
+  if (!repoPath) return { repoPath: "", recentCommits: "", commitStat: "" };
+  const ref = event?.sha && /^[0-9a-f]{6,64}$/i.test(String(event.sha)) ? String(event.sha) : "HEAD";
+  let recentCommits = "";
+  let commitStat = "";
+  try {
+    const { stdout } = await runExecFile("git", ["-C", repoPath, "log", "-n", "8", "--oneline", ref], {
+      timeout: 5_000,
+      maxBuffer: 512 * 1024,
+    });
+    recentCommits = sanitizeAscii(stdout || "").trim();
+  } catch {}
+  try {
+    const { stdout } = await runExecFile("git", ["-C", repoPath, "show", "--stat", "--oneline", "-n", "1", ref], {
+      timeout: 5_000,
+      maxBuffer: 512 * 1024,
+    });
+    commitStat = sanitizeAscii(stdout || "").trim();
+  } catch {}
+  return { repoPath, recentCommits, commitStat };
+}
+
+export function buildCosCiTriagePrompt(
+  event,
+  { repoPath = "", recentCommits = "", commitStat = "", ownerAgentId = DEFAULT_CHAT_ID } = {}
+) {
+  const lines = [
+    `CI FAILURE TRIAGE: ${sanitizeAscii(event?.repo || "")} ${sanitizeAscii(event?.workflowOrBranch || "")}`,
+    `source: ${sanitizeAscii(event?.source || "")} | runId: ${sanitizeAscii(event?.runId || "")} | sha: ${sanitizeAscii(event?.sha || "")}`,
+  ];
+  if (event?.step) {
+    lines.push(
+      event.exitCode != null
+        ? `step: ${sanitizeAscii(event.step)} (exit ${event.exitCode})`
+        : `step: ${sanitizeAscii(event.step)}`
+    );
+  }
+  if (event?.error) lines.push(`error: ${sanitizeAscii(event.error)}`);
+  if (event?.url) lines.push(`url: ${sanitizeAscii(event.url)}`);
+  if (repoPath) lines.push(`localRepo: ${sanitizeAscii(repoPath)}`);
+  lines.push(`ownerAgentId: ${sanitizeAscii(ownerAgentId || DEFAULT_CHAT_ID)}`);
+
+  const logTail = Array.isArray(event?.logTail) ? event.logTail : [];
+  if (logTail.length > 0) {
+    lines.push("", "Log tail:");
+    for (const l of logTail) lines.push(`  ${sanitizeAscii(l)}`);
+  }
+  if (commitStat) {
+    lines.push("", "Failing commit stat:", commitStat);
+  }
+  if (recentCommits) {
+    lines.push("", "Recent commits leading up to this failure:", recentCommits);
+  }
+
+  lines.push(
+    "",
+    "Instructions:",
+    "1. Analyze what caused this CI failure, any prior commits or issues leading up to it, and the exact file/line/change responsible.",
+    "2. If it is a clean, scoped fix you can verify locally, fix it directly: verify locally before pushing, never use npm, keep /home/dev/src/holyWisp pure C11, make SSH-signed commits as David Reed (plain ASCII, no AI attribution), and push as e9x.",
+    `3. If the working tree has unrelated active edits or requires deeper domain ownership, hand off your root-cause analysis and exact fix instructions to the owning agent via: agy-agents send ${sanitizeAscii(ownerAgentId || DEFAULT_CHAT_ID)} "<analysis and fix instructions>"`,
+    `4. Report your findings and outcome to lil xan (${DEFAULT_CHAT_ID}).`
+  );
+  return sanitizeAscii(lines.join("\n"));
+}
+
+export async function defaultDispatchCosTriage(
+  event,
+  {
+    readCreds = readCosControlApiCreds,
+    request = cosRequest,
+    collectGit = collectRepoGitContext,
+    model = process.env.CI_FIREHOSE_COS_MODEL || DEFAULT_COS_CI_MODEL,
+    reasoningEffort = process.env.CI_FIREHOSE_COS_EFFORT || DEFAULT_COS_CI_EFFORT,
+  } = {}
+) {
+  const toggle = String(process.env.CI_FIREHOSE_COS_TRIAGE ?? "1").trim().toLowerCase();
+  if (toggle === "0" || toggle === "false" || toggle === "off") {
+    return { ok: false, skipped: true, reason: "disabled" };
+  }
+  let creds = null;
+  try {
+    creds = readCreds();
+  } catch {}
+  if (!creds) {
+    return { ok: false, skipped: true, reason: "cos_unavailable" };
+  }
+  try {
+    const gitCtx = await collectGit(event);
+    const ownerAgentId = resolveOwnerAgentForRepo(event?.repo);
+    const text = buildCosCiTriagePrompt(event, { ...gitCtx, ownerAgentId });
+    const inputId = crypto.randomUUID();
+    await request(
+      "POST",
+      "/v1/inputs",
+      { id: inputId, text, model, reasoningEffort },
+      { creds, timeoutMs: 10_000 }
+    );
+    return { ok: true, inputId, model, reasoningEffort, ownerAgentId };
+  } catch (err) {
+    return { ok: false, error: sanitizeAscii(String(err?.message || err)) };
+  }
+}
+
 export async function defaultSendChat(message, { chatId = process.env.CI_FIREHOSE_CHAT_ID || DEFAULT_CHAT_ID } = {}) {
   const cleanMsg = sanitizeAscii(message);
   await execFileAsync(
@@ -463,11 +604,18 @@ export async function reconcileObservations(
     dryRun = false,
     fetchLogs = defaultFetchHolywispLogs,
     sendChat = defaultSendChat,
+    dispatchCosTriage = undefined,
     eventsFile = null,
     chatId = process.env.CI_FIREHOSE_CHAT_ID || DEFAULT_CHAT_ID,
     now = () => new Date().toISOString(),
   } = {}
 ) {
+  const effectiveDispatchCos =
+    dispatchCosTriage !== undefined
+      ? dispatchCosTriage
+      : sendChat === defaultSendChat
+        ? defaultDispatchCosTriage
+        : null;
   const emitted = [];
   const seeded = [];
 
@@ -525,8 +673,22 @@ export async function reconcileObservations(
           url: obs.url || "",
           logTail,
         };
-        const msg = formatAlertMessage(event);
+        let msg = formatAlertMessage(event);
         if (!dryRun) {
+          if (typeof effectiveDispatchCos === "function") {
+            const cosResult = await effectiveDispatchCos(event).catch((err) => ({
+              ok: false,
+              error: sanitizeAscii(String(err?.message || err)),
+            }));
+            event.cosTriage = cosResult;
+            if (cosResult?.ok) {
+              msg += `\ncos triage: ${cosResult.model || DEFAULT_COS_CI_MODEL} (${cosResult.reasoningEffort || DEFAULT_COS_CI_EFFORT}) dispatched (input ${cosResult.inputId})`;
+            } else if (cosResult?.skipped) {
+              msg += `\ncos triage: skipped (${cosResult.reason || "unavailable"})`;
+            } else if (cosResult?.error) {
+              msg += `\ncos triage: error (${sanitizeAscii(cosResult.error)})`;
+            }
+          }
           await sendChat(msg, { chatId });
           if (eventsFile) appendEvent(eventsFile, event);
           state.emittedRunKeys[obs.dedupeKey] = { type: "red", at: event.ts };

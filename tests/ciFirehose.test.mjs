@@ -18,6 +18,10 @@ import {
   readTailEvents,
   getCurrentRedTracks,
   getStatePaths,
+  resolveOwnerAgentForRepo,
+  buildCosCiTriagePrompt,
+  DEFAULT_COS_CI_MODEL,
+  DEFAULT_COS_CI_EFFORT,
 } from "../tools/ci-firehose.mjs";
 
 function makeTempDir(prefix = "ci-firehose-test-") {
@@ -394,4 +398,163 @@ test("emitLocalEvent, inbox spool, and runWrapCommand record events, emit alerts
   assert.equal(/[^\x09\x0A\x20-\x7E]/.test(msg), false);
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("resolveOwnerAgentForRepo and buildCosCiTriagePrompt map repos and include history and handoff rules", () => {
+  assert.equal(resolveOwnerAgentForRepo("Fracital/holyWisp"), "2411d36b-d176-4ac1-ad5c-993c757cc7ed");
+  assert.equal(resolveOwnerAgentForRepo("Fracital/powerMouse"), "01a8cacf-b620-46f7-81e6-911a9275fb20");
+  assert.equal(resolveOwnerAgentForRepo("Fracital/vibeOS"), "d02e8dfa-ffb7-4737-905a-0b3ab7206e65");
+  assert.equal(resolveOwnerAgentForRepo("Fracital/KrunkNative"), "036e8c31-eabc-4b8a-91b6-4315a5a1fe84");
+  assert.equal(resolveOwnerAgentForRepo("Fracital/unknown-repo"), "cc2d7e88-3b3b-467b-84ff-d5587c44944c");
+
+  const prompt = buildCosCiTriagePrompt(
+    {
+      source: "holywisp",
+      repo: "Fracital/powerMouse",
+      workflowOrBranch: "master",
+      runId: "run-999",
+      sha: "48f7716abc",
+      step: "lint",
+      exitCode: 1,
+      error: "step 'lint' exited 1",
+      url: "https://ci.eli.gift/runs/run-999",
+      logTail: ["src/vdom/scopedCssWasm.ts:593:7 no-useless-assignment"],
+    },
+    {
+      repoPath: "/home/dev/src/powermouse",
+      recentCommits: "48f7716 fix wasm\n1234567 prev commit",
+      commitStat: "48f7716 fix wasm\n src/vdom/scopedCssWasm.ts | 2 +-",
+      ownerAgentId: "01a8cacf-b620-46f7-81e6-911a9275fb20",
+    }
+  );
+  assert.ok(prompt.includes("Fracital/powerMouse"));
+  assert.ok(prompt.includes("48f7716abc"));
+  assert.ok(prompt.includes("lint (exit 1)"));
+  assert.ok(prompt.includes("no-useless-assignment"));
+  assert.ok(prompt.includes("1234567 prev commit"));
+  assert.ok(prompt.includes("agy-agents send 01a8cacf-b620-46f7-81e6-911a9275fb20"));
+  assert.ok(prompt.includes("never use npm"));
+});
+
+test("reconcileObservations dispatches COS triage only on new red events and tolerates unavailable COS", async () => {
+  const state = createEmptyState();
+  const sent = [];
+  const triaged = [];
+  const sendChat = async (msg) => {
+    sent.push(msg);
+  };
+  const dispatchCosTriage = async (event) => {
+    triaged.push(event);
+    if (event.runId === "r-ok") {
+      return {
+        ok: true,
+        inputId: "inp-1",
+        model: DEFAULT_COS_CI_MODEL,
+        reasoningEffort: DEFAULT_COS_CI_EFFORT,
+      };
+    }
+    return { ok: false, skipped: true, reason: "cos_unavailable" };
+  };
+
+  // Dry run must NOT dispatch COS triage.
+  await reconcileObservations(
+    state,
+    [
+      {
+        source: "holywisp",
+        repo: "Fracital/holyWisp",
+        branch: "master",
+        workflowOrBranch: "master",
+        trackKey: "holywisp:Fracital/holyWisp:master",
+        runId: "r-dry",
+        dedupeKey: "holywisp:Fracital/holyWisp:master:r-dry",
+        outcome: "red",
+        state: "failure",
+        sha: "aaaa111",
+        step: "test",
+        exitCode: 8,
+        error: "failed",
+        url: "https://ci.eli.gift/runs/r-dry",
+      },
+    ],
+    { dryRun: true, sendChat, dispatchCosTriage, fetchLogs: async () => [] }
+  );
+  assert.equal(triaged.length, 0);
+
+  // Real red event dispatches COS triage and appends status line.
+  await reconcileObservations(
+    state,
+    [
+      {
+        source: "holywisp",
+        repo: "Fracital/holyWisp",
+        branch: "master",
+        workflowOrBranch: "master",
+        trackKey: "holywisp:Fracital/holyWisp:master",
+        runId: "r-ok",
+        dedupeKey: "holywisp:Fracital/holyWisp:master:r-ok",
+        outcome: "red",
+        state: "failure",
+        sha: "bbbb222",
+        step: "test",
+        exitCode: 8,
+        error: "failed",
+        url: "https://ci.eli.gift/runs/r-ok",
+      },
+    ],
+    { sendChat, dispatchCosTriage, fetchLogs: async () => ["boom"] }
+  );
+  assert.equal(triaged.length, 1);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].includes("cos triage: gpt-6-2-thinking-wm (none) dispatched (input inp-1)"));
+
+  // Green recovery must NOT dispatch COS triage.
+  await reconcileObservations(
+    state,
+    [
+      {
+        source: "holywisp",
+        repo: "Fracital/holyWisp",
+        branch: "master",
+        workflowOrBranch: "master",
+        trackKey: "holywisp:Fracital/holyWisp:master",
+        runId: "r-green",
+        dedupeKey: "holywisp:Fracital/holyWisp:master:r-green",
+        outcome: "green",
+        state: "success",
+        sha: "cccc333",
+        url: "https://ci.eli.gift/runs/r-green",
+      },
+    ],
+    { sendChat, dispatchCosTriage, fetchLogs: async () => [] }
+  );
+  assert.equal(triaged.length, 1);
+  assert.equal(sent.length, 2);
+
+  // Unavailable COS must still deliver the alert cleanly.
+  await reconcileObservations(
+    state,
+    [
+      {
+        source: "holywisp",
+        repo: "Fracital/powerMouse",
+        branch: "master",
+        workflowOrBranch: "master",
+        trackKey: "holywisp:Fracital/powerMouse:master",
+        runId: "r-down",
+        dedupeKey: "holywisp:Fracital/powerMouse:master:r-down",
+        outcome: "red",
+        state: "failure",
+        sha: "dddd444",
+        step: "lint",
+        exitCode: 1,
+        error: "lint fail",
+        url: "https://ci.eli.gift/runs/r-down",
+      },
+    ],
+    { sendChat, dispatchCosTriage, fetchLogs: async () => ["err"] }
+  );
+  assert.equal(triaged.length, 2);
+  assert.equal(sent.length, 3);
+  assert.ok(sent[2].includes("cos triage: skipped (cos_unavailable)"));
 });
