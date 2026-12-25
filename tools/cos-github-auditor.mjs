@@ -42,8 +42,8 @@ export function resolveCosProjectForRepo(repo, { projectsPath = DEFAULT_COS_PROJ
     return null;
   }
 }
-export const DEFAULT_COS_AUDIT_MODEL = "gpt-6-2-thinking-wm";
-export const DEFAULT_COS_AUDIT_EFFORT = "none";
+export const DEFAULT_COS_AUDIT_MODEL = "default";
+export const DEFAULT_COS_AUDIT_EFFORT = "default";
 export const DEFAULT_AUDIT_CONTEXT = "chatgpt-audit/signoff";
 export const DEFAULT_AUDIT_TIMEOUT_MS = 90_000;
 export const DEFAULT_STATE_DIR = path.join(os.homedir(), ".local", "state", "ci-firehose");
@@ -132,7 +132,10 @@ export function parseCosAuditVerdict(rawText) {
   }
 
   // Try fenced or raw JSON first
-  const jsonMatch = clean.match(/```(?:json)?\s*([\s\S]*?)```/i) || (clean.startsWith("{") ? [null, clean] : null);
+  const jsonMatch =
+    clean.match(/```(?:json)?\s*([\s\S]*?)```/i) ||
+    clean.match(/```(?:json)?\s*(\{[\s\S]*)$/i) ||
+    (clean.startsWith("{") ? [null, clean] : null);
   if (jsonMatch && jsonMatch[1]) {
     try {
       const obj = JSON.parse(jsonMatch[1].trim());
@@ -216,6 +219,113 @@ export function parseCosAuditVerdict(rawText) {
         };
       }
     } catch {
+      // Partial/truncated JSON fallback: extract top-level scalar fields and complete object items cleanly.
+      const rawJson = jsonMatch[1];
+      const strField = (key) => {
+        const re = new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`);
+        const m = rawJson.match(re);
+        if (!m) return "";
+        try {
+          return sanitizeAscii(JSON.parse(`"${m[1]}"`)).trim();
+        } catch {
+          return sanitizeAscii(m[1].replace(/\\"/g, '"').replace(/\\n/g, " ")).trim();
+        }
+      };
+      const extractObjArray = (key) => {
+        const keyIdx = rawJson.indexOf(`"${key}"`);
+        if (keyIdx < 0) return [];
+        const arrStart = rawJson.indexOf("[", keyIdx);
+        if (arrStart < 0) return [];
+        const items = [];
+        let depth = 0;
+        let inStr = false;
+        let esc = false;
+        let objStart = -1;
+        for (let i = arrStart + 1; i < rawJson.length; i += 1) {
+          const ch = rawJson[i];
+          if (inStr) {
+            if (esc) esc = false;
+            else if (ch === "\\") esc = true;
+            else if (ch === '"') inStr = false;
+            continue;
+          }
+          if (ch === '"') {
+            inStr = true;
+            continue;
+          }
+          if (ch === "{") {
+            if (depth === 0) objStart = i;
+            depth += 1;
+          } else if (ch === "}") {
+            depth -= 1;
+            if (depth === 0 && objStart >= 0) {
+              try {
+                items.push(JSON.parse(rawJson.slice(objStart, i + 1)));
+              } catch {}
+              objStart = -1;
+            }
+          } else if (ch === "]" && depth === 0) {
+            break;
+          }
+        }
+        return items;
+      };
+      const pv = strField("verdict").toUpperCase();
+      const pr = strField("risk_level").toUpperCase();
+      const ps = strField("summary");
+      const boolMatch = rawJson.match(/"safe_to_ship"\s*:\s*(true|false)/i);
+      if (pv || ps) {
+        const verdict = ["APPROVED", "APPROVED_WITH_NOTES", "NEEDS_ATTENTION"].includes(pv)
+          ? pv
+          : "APPROVED_WITH_NOTES";
+        const riskLevel = ["LOW", "MEDIUM", "HIGH"].includes(pr)
+          ? pr
+          : verdict === "NEEDS_ATTENTION"
+            ? "MEDIUM"
+            : "LOW";
+        const safeToShip = boolMatch ? boolMatch[1].toLowerCase() === "true" : verdict !== "NEEDS_ATTENTION";
+        const walkthrough = extractObjArray("walkthrough")
+          .slice(0, 25)
+          .map((w) => ({
+            file: sanitizeAscii(String(w.file || w.path || "")).trim(),
+            area: sanitizeAscii(String(w.area || "code")).trim(),
+            impact: sanitizeAscii(String(w.impact || "LOW")).trim().toUpperCase(),
+            summary: sanitizeAscii(String(w.summary || w.description || "")).trim(),
+          }))
+          .filter((w) => w.file);
+        const findings = extractObjArray("findings")
+          .slice(0, 20)
+          .map((f) => {
+            const sev = String(f.severity || "LOW").trim().toUpperCase();
+            return {
+              severity: ["HIGH", "MEDIUM", "LOW", "NIT"].includes(sev) ? sev : "LOW",
+              location: sanitizeAscii(String(f.location || f.file || "")).trim(),
+              title: sanitizeAscii(String(f.title || f.issue || "Finding")).trim(),
+              detail: sanitizeAscii(String(f.detail || f.description || "")).trim(),
+              fix: sanitizeAscii(String(f.fix || f.suggestion || "")).trim(),
+            };
+          });
+        const checklist = extractObjArray("checklist")
+          .slice(0, 12)
+          .map((c) => ({
+            item: sanitizeAscii(String(c.item || c.check || "")).trim(),
+            passed: Boolean(c.passed ?? c.ok ?? true),
+            note: sanitizeAscii(String(c.note || "")).trim(),
+          }))
+          .filter((c) => c.item);
+        return {
+          verdict,
+          safeToShip,
+          riskLevel,
+          summary: (ps || "Audit completed.").slice(0, 1200),
+          walkthrough,
+          findings,
+          checklist,
+          insights: [],
+          workflowActions: [],
+          detailedMarkdown: "",
+        };
+      }
       // fall through to key-value parser
     }
   }
@@ -758,6 +868,55 @@ export async function dispatchAndCollectCosAudit(
           .filter(Boolean)
           .pop()) ||
       extractLastAssistantMessage(events);
+    if (!responseText && inputId) {
+      // Check whether COS marked this input failed (e.g. picker error) even if SSE closed without inputFailure.
+      try {
+        const list = await request("GET", "/v1/inputs?limit=25", null, { creds, timeoutMs: 5_000 });
+        const row = (list?.inputs || []).find((r) => r && r.id === inputId);
+        if (row?.state === "failed" && isModelPickerError(row.error) && usedModel !== "default") {
+          const fallbackId = crypto.randomUUID();
+          const fbSend = await request("POST", "/v1/inputs", { id: fallbackId, text: prompt }, reqOpts);
+          let fbSessionId = fbSend?.sessionId || fbSend?.input?.sessionId || "";
+          for (let i = 0; !fbSessionId && i < pollAttempts; i += 1) {
+            try {
+              const fbList = await request("GET", "/v1/inputs?limit=25", null, { creds, timeoutMs: 5_000 });
+              const fbRow = (fbList?.inputs || []).find((r) => r && r.id === fallbackId);
+              if (fbRow?.sessionId) {
+                fbSessionId = fbRow.sessionId;
+                break;
+              }
+            } catch {}
+            if (i < pollAttempts - 1) await sleepImpl(pollIntervalMs);
+          }
+          let fbText = "";
+          if (fbSessionId) {
+            try {
+              const fbStream = await streamEvents(fbSessionId, {
+                creds,
+                inputId: fallbackId,
+                timeoutMs,
+                stopOnTurnEnd: true,
+                maxEvents: 300,
+              });
+              fbText =
+                (typeof fbStream?.assistantText === "string" && fbStream.assistantText.trim()) ||
+                extractLastAssistantMessage(Array.isArray(fbStream?.events) ? fbStream.events : []);
+            } catch {}
+          }
+          return {
+            ok: true,
+            fallback: true,
+            inputId: fallbackId,
+            sessionId: fbSessionId,
+            model: "default",
+            effort: "default",
+            modelLabel: formatCosModelLabel("default", "default"),
+            responseText: fbText,
+            parsed: parseCosAuditVerdict(fbText),
+          };
+        }
+      } catch {}
+    }
     if (!responseText && sessionId) {
       // Fallback: fetch persisted session events once if SSE stream ended before assistant text arrived.
       try {

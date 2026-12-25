@@ -18,8 +18,8 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_CHAT_ID = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
-export const DEFAULT_COS_CI_MODEL = "gpt-6-2-thinking-wm";
-export const DEFAULT_COS_CI_EFFORT = "none";
+export const DEFAULT_COS_CI_MODEL = "default";
+export const DEFAULT_COS_CI_EFFORT = "default";
 export const REPO_OWNER_AGENT_MAP = Object.freeze({
   holywisp: "2411d36b-d176-4ac1-ad5c-993c757cc7ed",
   powermouse: "01a8cacf-b620-46f7-81e6-911a9275fb20",
@@ -540,10 +540,17 @@ export async function defaultDispatchCosTriage(
       const s = err?.statusCode;
       return Boolean(projectId) && (s === 500 || s === 400 || s === 404);
     };
-    const basePayload = { id: inputId, text, model, reasoningEffort };
-    if (projectId) basePayload.projectId = projectId;
+    const buildPayload = (id, { useModel = true, useProject = true } = {}) => {
+      const p = { id, text };
+      if (useModel && model && model !== "default") {
+        p.model = model;
+        p.reasoningEffort = reasoningEffort;
+      }
+      if (useProject && projectId) p.projectId = projectId;
+      return p;
+    };
     try {
-      const resp = await request("POST", "/v1/inputs", basePayload, reqOpts);
+      const resp = await request("POST", "/v1/inputs", buildPayload(inputId), reqOpts);
       return {
         ok: true,
         inputId,
@@ -557,8 +564,7 @@ export async function defaultDispatchCosTriage(
       if (isProjectErr(err)) {
         // Retry once without projectId when COS returns 500/400/404 on project routing.
         const noProjInputId = crypto.randomUUID();
-        const noProjPayload = { id: noProjInputId, text, model, reasoningEffort };
-        const resp = await request("POST", "/v1/inputs", noProjPayload, reqOpts);
+        const resp = await request("POST", "/v1/inputs", buildPayload(noProjInputId, { useProject: false }), reqOpts);
         return {
           ok: true,
           inputId: noProjInputId,
@@ -573,10 +579,8 @@ export async function defaultDispatchCosTriage(
       if (!isModelsNotLoadedError(err)) throw err;
       await request("GET", "/v1/models", null, reqOpts).catch(() => null);
       const retryInputId = crypto.randomUUID();
-      const retryPayload = { id: retryInputId, text, model, reasoningEffort };
-      if (projectId) retryPayload.projectId = projectId;
       try {
-        const resp = await request("POST", "/v1/inputs", retryPayload, reqOpts);
+        const resp = await request("POST", "/v1/inputs", buildPayload(retryInputId), reqOpts);
         return {
           ok: true,
           inputId: retryInputId,
@@ -590,9 +594,7 @@ export async function defaultDispatchCosTriage(
       } catch (retryErr) {
         if (!isModelsNotLoadedError(retryErr)) throw retryErr;
         const fallbackInputId = crypto.randomUUID();
-        const fbPayload = { id: fallbackInputId, text };
-        if (projectId) fbPayload.projectId = projectId;
-        const resp = await request("POST", "/v1/inputs", fbPayload, reqOpts);
+        const resp = await request("POST", "/v1/inputs", buildPayload(fallbackInputId, { useModel: false }), reqOpts);
         return {
           ok: true,
           inputId: fallbackInputId,

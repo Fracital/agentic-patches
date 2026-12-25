@@ -510,7 +510,7 @@ test("reconcileObservations dispatches COS triage only on new red events and tol
   assert.equal(triaged.length, 1);
   // Dual delivery on red CI: lil xan + holyWisp agent.
   assert.equal(sent.length, 2);
-  assert.ok(sent[0].includes("cos triage: ChatGPT 6.2 Sol (instant) dispatched (input inp-1)"));
+  assert.ok(sent[0].includes("cos triage: ChatGPT (default) dispatched (input inp-1)"));
 
   // Green recovery must NOT dispatch COS triage.
   await reconcileObservations(
@@ -610,13 +610,13 @@ test("defaultDispatchCosTriage refreshes models on 409 and retries with model ov
   assert.equal(calls.length, 3);
   assert.equal(calls[0].method, "POST");
   assert.equal(calls[0].route, "/v1/inputs");
-  assert.equal(calls[0].body.model, DEFAULT_COS_CI_MODEL);
+  assert.equal("model" in calls[0].body, false);
   assert.equal(calls[1].method, "GET");
   assert.equal(calls[1].route, "/v1/models");
   assert.equal(calls[2].method, "POST");
   assert.equal(calls[2].route, "/v1/inputs");
-  assert.equal(calls[2].body.model, DEFAULT_COS_CI_MODEL);
-  assert.equal(calls[2].body.reasoningEffort, DEFAULT_COS_CI_EFFORT);
+  assert.equal("model" in calls[2].body, false);
+  assert.equal("reasoningEffort" in calls[2].body, false);
   assert.notEqual(calls[2].body.id, calls[0].body.id);
 });
 
@@ -669,7 +669,7 @@ test("defaultDispatchCosTriage falls back without model/reasoningEffort when 409
   assert.equal(calls[1].method, "GET");
   assert.equal(calls[1].route, "/v1/models");
   assert.equal(calls[2].method, "POST");
-  assert.equal(calls[2].body.model, DEFAULT_COS_CI_MODEL);
+  assert.equal("model" in calls[2].body, false);
   assert.equal(calls[3].method, "POST");
   assert.equal(calls[3].route, "/v1/inputs");
   assert.equal("model" in calls[3].body, false);
@@ -713,5 +713,5 @@ test("defaultDispatchCosTriage retries once without projectId on HTTP 500", asyn
   assert.equal(calls.length, 2);
   assert.ok(calls[0].body.projectId);
   assert.equal("projectId" in calls[1].body, false);
-  assert.equal(calls[1].body.model, DEFAULT_COS_CI_MODEL);
+  assert.equal("model" in calls[1].body, false);
 });
