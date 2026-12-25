@@ -37,8 +37,8 @@ test("redactText strips tokens, private keys, and non-ASCII punctuation", () => 
   assert.equal(/[^\x09\x0A\x20-\x7E]/.test(out), false);
 });
 
-test("BOT_AND_AGENT_TOOL_DEFS exposes all 10 standalone tools", () => {
-  assert.equal(BOT_AND_AGENT_TOOL_DEFS.length, 10);
+test("BOT_AND_AGENT_TOOL_DEFS exposes all 11 standalone tools", () => {
+  assert.equal(BOT_AND_AGENT_TOOL_DEFS.length, 11);
   for (const t of BOT_AND_AGENT_TOOL_DEFS) {
     assert.equal(isBotOrAgentTool(t.name), true);
   }
@@ -229,4 +229,42 @@ test("gh_bot_read_ci reads holywisp-ci and GitHub Actions failures with redacted
   assert.equal(ghRes.source, "github-actions");
   assert.equal(ghRes.failedStep, "build / compile");
   assert.ok(ghRes.logTail.includes("gh fail log line"));
+});
+
+test("gh_bot_dispatch_followups enforces allowlist, redacts secrets, and dispatches to owner agent", async () => {
+  const execCalls = [];
+  const execImpl = async (bin, args) => {
+    execCalls.push({ bin, args });
+    return { stdout: "Delivered" };
+  };
+  const res = await handleBotOrAgentTool(
+    "gh_bot_dispatch_followups",
+    {
+      repo: "Fracital/powerMouse",
+      sha: "208f6014",
+      tasks: [
+        {
+          kind: "test",
+          title: "Add comment-context lexer test",
+          prompt: "Check src/vdom/vdomWorker.ts:797 and skip token ghp_1234567890abcdef1234567890",
+        },
+      ],
+    },
+    { execImpl, auditLogPath: path.join(os.tmpdir(), "hw-bot-followup-noop.jsonl") }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 1);
+  assert.equal(res.results[0].targetAgent, "01a8cacf-b620-46f7-81e6-911a9275fb20");
+  assert.ok(!execCalls[0].args[5].includes("ghp_1234567890"));
+  assert.ok(execCalls[0].args[5].includes("Add comment-context lexer test"));
+
+  await assert.rejects(
+    () =>
+      handleBotOrAgentTool(
+        "gh_bot_dispatch_followups",
+        { repo: "evil/repo", tasks: [{ prompt: "nope" }] },
+        { execImpl }
+      ),
+    /not allowlisted/
+  );
 });

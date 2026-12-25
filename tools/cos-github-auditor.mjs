@@ -205,6 +205,25 @@ export function parseCosAuditVerdict(rawText) {
             note: sanitizeAscii(String(c.note || "")).trim(),
           }))
           .filter((c) => c.item);
+        const followUpRaw = Array.isArray(obj.follow_up_tasks)
+          ? obj.follow_up_tasks
+          : Array.isArray(obj.followUpTasks)
+            ? obj.followUpTasks
+            : [];
+        const followUpTasks = followUpRaw
+          .filter((t) => t && typeof t === "object")
+          .slice(0, 5)
+          .map((t) => {
+            const rawKind = String(t.kind || "verify").trim().toLowerCase();
+            const kind = ["verify", "test", "fix", "deep_inspect"].includes(rawKind) ? rawKind : "verify";
+            return {
+              kind,
+              title: sanitizeAscii(String(t.title || "Follow-up check")).trim().slice(0, 140),
+              targetAgent: sanitizeAscii(String(t.target_agent || t.targetAgent || "")).trim(),
+              prompt: sanitizeAscii(String(t.prompt || "")).trim().slice(0, 4000),
+            };
+          })
+          .filter((t) => t.prompt);
         return {
           verdict,
           safeToShip,
@@ -213,6 +232,7 @@ export function parseCosAuditVerdict(rawText) {
           walkthrough,
           findings,
           checklist,
+          followUpTasks,
           insights,
           workflowActions,
           detailedMarkdown: "",
@@ -313,6 +333,19 @@ export function parseCosAuditVerdict(rawText) {
             note: sanitizeAscii(String(c.note || "")).trim(),
           }))
           .filter((c) => c.item);
+        const followUpTasks = extractObjArray("follow_up_tasks")
+          .slice(0, 5)
+          .map((t) => {
+            const rawKind = String(t.kind || "verify").trim().toLowerCase();
+            const kind = ["verify", "test", "fix", "deep_inspect"].includes(rawKind) ? rawKind : "verify";
+            return {
+              kind,
+              title: sanitizeAscii(String(t.title || "Follow-up check")).trim().slice(0, 140),
+              targetAgent: sanitizeAscii(String(t.target_agent || t.targetAgent || "")).trim(),
+              prompt: sanitizeAscii(String(t.prompt || "")).trim().slice(0, 4000),
+            };
+          })
+          .filter((t) => t.prompt);
         return {
           verdict,
           safeToShip,
@@ -321,6 +354,7 @@ export function parseCosAuditVerdict(rawText) {
           walkthrough,
           findings,
           checklist,
+          followUpTasks,
           insights: [],
           workflowActions: [],
           detailedMarkdown: "",
@@ -407,6 +441,7 @@ export function parseCosAuditVerdict(rawText) {
     walkthrough: [],
     findings: [],
     checklist: [],
+    followUpTasks: [],
     insights: insights.slice(0, 10),
     workflowActions: workflowActions.slice(0, 6),
     detailedMarkdown: hasRichFreeform ? clean.slice(0, 12000) : "",
@@ -447,6 +482,8 @@ export function buildCommitAuditPrompt(ctx = {}) {
   }
   lines.push(
     "",
+    "Before finalizing your report: if the diff is truncated or you need surrounding code, tests, or live CI logs, inspect directly using your holyWisp MCP tools (vibeos_fs_read, vibeos_fs_search, vibeos_git, vibeos_bash, gh_bot_read_ci) with project=\"" + sanitizeAscii(String(repo).split("/").pop() || "") + "\" (never use npm).",
+    "For any remaining examination gap, unverified runtime behavior, missing regression test, or HIGH/MEDIUM finding, emit 0-3 self-contained follow-up prompts in follow_up_tasks so devbox agents automatically fan out to verify/fix them (leave [] only when 100% verified with zero gaps).",
     "Perform a deep review covering: correctness, edge cases, memory/bounds safety, security/secret leaks, error handling, tests, and regressions.",
     `Originating owner agent: ${sanitizeAscii(ownerAgentId)}`,
     "Plain ASCII only (NO em dashes, NO curly quotes, NO filler words, NO secrets).",
@@ -464,6 +501,7 @@ export function buildCommitAuditPrompt(ctx = {}) {
     '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific note" },',
     '    { "item": "Regression risk and tests", "passed": true, "note": "specific note" }',
     "  ],",
+    '  "follow_up_tasks": [{ "kind": "verify|test|fix|deep_inspect", "title": "Short task title", "target_agent": "' + sanitizeAscii(ownerAgentId) + '", "prompt": "Complete self-contained follow-up prompt naming exact files, lines, and verification commands" }],',
     '  "insights": ["Concise key takeaway"],',
     '  "workflow_actions": []',
     "}",
@@ -1048,6 +1086,8 @@ export async function postAuditCheckRun({
   walkthrough = [],
   findings = [],
   checklist = [],
+  followUpTasks = [],
+  followUpDispatches = [],
   insights = [],
   workflowActions = [],
   detailedMarkdown = "",
@@ -1083,6 +1123,8 @@ export async function postAuditCheckRun({
     walkthrough,
     findings,
     checklist,
+    followUpTasks,
+    followUpDispatches,
     insights,
     workflowActions,
     detailedMarkdown,
@@ -1157,6 +1199,8 @@ export function formatSignoffCommentBody({
   walkthrough = [],
   findings = [],
   checklist = [],
+  followUpTasks = [],
+  followUpDispatches = [],
   insights = [],
   workflowActions = [],
   detailedMarkdown = "",
@@ -1249,6 +1293,29 @@ export function formatSignoffCommentBody({
     lines.push("", "</details>");
   }
 
+  if (Array.isArray(followUpTasks) && followUpTasks.length > 0) {
+    lines.push("", "### Follow-Up Verification & Next Steps", "");
+    followUpTasks.forEach((t, idx) => {
+      const disp = Array.isArray(followUpDispatches) ? followUpDispatches[idx] : null;
+      const statusTag = disp ? (disp.ok ? "dispatched" : "dispatch failed") : "queued";
+      const target = disp?.targetAgent || t.targetAgent || "owner";
+      lines.push(
+        `- **\`[${sanitizeAscii(String(t.kind || "verify").toUpperCase())}]\` ${sanitizeAscii(t.title || "Follow-up check")}** -> \`${sanitizeAscii(target)}\` (${statusTag})`
+      );
+      if (t.prompt) {
+        lines.push(
+          "  <details><summary>Follow-up prompt</summary>",
+          "",
+          "  ```text",
+          `  ${sanitizeAscii(t.prompt).replace(/\r?\n/g, "\n  ")}`,
+          "  ```",
+          "",
+          "  </details>"
+        );
+      }
+    });
+  }
+
   lines.push(
     "",
     "<details><summary>Audit Metadata</summary>",
@@ -1280,6 +1347,8 @@ export async function postCommitSignoffComment({
   walkthrough = [],
   findings = [],
   checklist = [],
+  followUpTasks = [],
+  followUpDispatches = [],
   insights = [],
   workflowActions = [],
   detailedMarkdown = "",
@@ -1308,6 +1377,8 @@ export async function postCommitSignoffComment({
     walkthrough,
     findings,
     checklist,
+    followUpTasks,
+    followUpDispatches,
     insights,
     workflowActions,
     detailedMarkdown,
@@ -1470,6 +1541,60 @@ export async function defaultSendChat(message, targetChatId = DEFAULT_CHAT_ID) {
   return { ok: true, chatId: targetChatId };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function dispatchFollowUpTasks({
+  repo,
+  sha = "",
+  branch = "",
+  ownerAgentId = resolveOwnerAgentForRepo(repo),
+  followUpTasks = [],
+  sendChat = defaultSendChat,
+  maxTasks = 3,
+} = {}) {
+  if (!Array.isArray(followUpTasks) || followUpTasks.length === 0) return [];
+  const seen = new Set();
+  const results = [];
+  const shortSha = sha ? String(sha).slice(0, 7) : "";
+
+  for (const t of followUpTasks) {
+    if (results.length >= maxTasks) break;
+    if (!t || !t.prompt) continue;
+    const rawTarget = String(t.targetAgent || "").trim();
+    const targetId = UUID_RE.test(rawTarget)
+      ? rawTarget
+      : (rawTarget && resolveOwnerAgentForRepo(rawTarget)) || ownerAgentId || DEFAULT_CHAT_ID;
+    const title = sanitizeAscii(String(t.title || "Follow-up verification")).trim();
+    const kind = sanitizeAscii(String(t.kind || "verify")).trim().toUpperCase();
+    const dedupeKey = `${targetId.toLowerCase()}::${title.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const brief = [
+      `[AUTO FOLLOW-UP FROM AI AUDIT] ${sanitizeAscii(repo)}${shortSha ? ` ${shortSha}` : ""}${branch ? ` (${sanitizeAscii(branch)})` : ""}`,
+      `kind: ${kind} | task: ${title}`,
+      "",
+      sanitizeAscii(t.prompt),
+      "",
+      "Rules: never use npm, never build fake apps, verify locally before pushing, report findings concisely.",
+    ].join("\n");
+
+    try {
+      await sendChat(brief, targetId);
+      results.push({ ok: true, targetAgent: targetId, kind, title });
+    } catch (err) {
+      results.push({
+        ok: false,
+        targetAgent: targetId,
+        kind,
+        title,
+        error: sanitizeAscii(String(err?.message || err)),
+      });
+    }
+  }
+  return results;
+}
+
 export async function notifyAuditChats({
   repo,
   message,
@@ -1582,6 +1707,7 @@ export async function auditCommit({
   dryRun = false,
   chatId = process.env.CI_FIREHOSE_CHAT_ID || DEFAULT_CHAT_ID,
   notify = true,
+  autoDispatchFollowUps = true,
   projectId = "",
   sessionId = "",
   model = process.env.CI_FIREHOSE_COS_AUDIT_MODEL || process.env.CI_FIREHOSE_COS_MODEL || DEFAULT_COS_AUDIT_MODEL,
@@ -1635,6 +1761,18 @@ export async function auditCommit({
   const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
   const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
+  const followUpTasks = Array.isArray(parsed.followUpTasks) ? parsed.followUpTasks : [];
+  const followUpDispatches =
+    notify && followUpTasks.length > 0 && autoDispatchFollowUps
+      ? await dispatchFollowUpTasks({
+          repo,
+          sha,
+          branch,
+          ownerAgentId,
+          followUpTasks,
+          sendChat,
+        })
+      : [];
 
   const statusRes = await postStatus({
     repo,
@@ -1662,6 +1800,8 @@ export async function auditCommit({
     walkthrough: parsed.walkthrough || [],
     findings: parsed.findings || [],
     checklist: parsed.checklist || [],
+    followUpTasks,
+    followUpDispatches,
     insights: parsed.insights || [],
     workflowActions: parsed.workflowActions || [],
     detailedMarkdown: parsed.detailedMarkdown || "",
@@ -1687,6 +1827,8 @@ export async function auditCommit({
     walkthrough: parsed.walkthrough || [],
     findings: parsed.findings || [],
     checklist: parsed.checklist || [],
+    followUpTasks,
+    followUpDispatches,
     insights: parsed.insights || [],
     workflowActions: parsed.workflowActions || [],
     detailedMarkdown: parsed.detailedMarkdown || "",
@@ -1708,6 +1850,9 @@ export async function auditCommit({
     `summary: ${sanitizeAscii(parsed.summary)}`,
     ...topFindings.map((f) => `  - [${f.severity}] ${sanitizeAscii(f.title)}${f.location ? ` (${sanitizeAscii(f.location)})` : ""}`),
     ...(topFindings.length === 0 ? (parsed.insights || []).slice(0, 4).map((i) => `  - ${sanitizeAscii(i)}`) : []),
+    followUpDispatches.length > 0
+      ? `follow-ups dispatched: ${followUpDispatches.filter((d) => d.ok).length}/${followUpDispatches.length}`
+      : "",
     checkRunRes?.htmlUrl ? `check: ${checkRunRes.htmlUrl}` : "",
     commentRes?.htmlUrl ? `comment: ${commentRes.htmlUrl}` : "",
     ciUrl ? `ci: ${ciUrl}` : "",
@@ -1733,6 +1878,8 @@ export async function auditCommit({
     safeToShip: parsed.safeToShip,
     summary: parsed.summary,
     insights: parsed.insights,
+    followUpTasks,
+    followUpDispatches,
     status: statusRes,
     checkRun: checkRunRes,
     checkRunUrl: checkRunRes?.htmlUrl || "",

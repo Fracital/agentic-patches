@@ -7,6 +7,7 @@ import { loadGhAppConfig, ghAppApiRequest } from "../../tools/gh-app-auth.mjs";
 import {
   redactDiffSecrets,
   sanitizeAscii,
+  resolveOwnerAgentForRepo,
   postNonBlockingCommitStatus,
   postAuditCheckRun,
   postCommitSignoffComment,
@@ -241,6 +242,34 @@ export const BOT_AND_AGENT_TOOL_DEFS = [
         title: { type: "string", description: "Optional sender label. Default 'ChatGPT'." },
       },
       required: ["items"],
+    },
+  },
+  {
+    name: "gh_bot_dispatch_followups",
+    description:
+      "Fan out 1-5 self-contained follow-up verification, test, fix, or deep_inspect tasks from a ChatGPT audit directly to the owning Antigravity agent(s) on devbox.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "Allowlisted owner/repo." },
+        sha: { type: "string", description: "Optional commit SHA." },
+        tasks: {
+          type: "array",
+          maxItems: 5,
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["verify", "test", "fix", "deep_inspect"] },
+              title: { type: "string" },
+              target_agent: { type: "string", description: "Conversation ID or repo name (defaults to repo owner agent)." },
+              prompt: { type: "string", description: "Self-contained follow-up prompt naming exact files, lines, and verification commands." },
+            },
+            required: ["prompt"],
+          },
+          description: "1-5 follow-up tasks to dispatch.",
+        },
+      },
+      required: ["repo", "tasks"],
     },
   },
 ];
@@ -812,6 +841,56 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
         }
       }
       return { ok: results.every((r) => r.ok), count: results.length, results };
+    }
+
+    case "gh_bot_dispatch_followups": {
+      const repo = assertAllowedRepo(args.repo);
+      const sha = args.sha ? String(args.sha).trim() : "";
+      if (sha && !SHA_RE.test(sha)) throw new Error(`Invalid commit SHA: ${sha}`);
+      const tasks = Array.isArray(args.tasks) ? args.tasks : [];
+      if (tasks.length === 0) throw new Error("tasks must be a non-empty array");
+      if (tasks.length > 5) throw new Error("Maximum 5 follow-up tasks per call");
+
+      const defaultOwner = resolveOwnerAgentForRepo(repo);
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const results = [];
+
+      for (const task of tasks) {
+        const prompt = redactText(task?.prompt || "", 4000);
+        if (!prompt.trim()) {
+          results.push({ ok: false, error: "empty prompt" });
+          continue;
+        }
+        const rawKind = String(task?.kind || "verify").trim().toLowerCase();
+        const kind = ["verify", "test", "fix", "deep_inspect"].includes(rawKind) ? rawKind.toUpperCase() : "VERIFY";
+        const title = redactText(task?.title || "Follow-up verification", 140);
+        const rawTarget = String(task?.target_agent || "").trim();
+        const targetId = uuidRe.test(rawTarget)
+          ? rawTarget
+          : (rawTarget && resolveOwnerAgentForRepo(rawTarget)) || defaultOwner;
+
+        const brief = [
+          `[AUTO FOLLOW-UP FROM AI AUDIT] ${repo}${sha ? ` ${sha.slice(0, 7)}` : ""}`,
+          `kind: ${kind} | task: ${title}`,
+          "",
+          prompt,
+          "",
+          "Rules: never use npm, never build fake apps, verify locally before pushing, report findings concisely.",
+        ].join("\n");
+
+        try {
+          const { stdout } = await execImpl(
+            AGY_AGENTS_BIN,
+            ["send", "--raw", "--title", "AI Audit Follow-Up", targetId, brief],
+            { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }
+          );
+          results.push({ ok: true, targetAgent: targetId, kind, title, output: sanitizeAscii(stdout).trim() });
+          appendBotAuditLog({ tool: name, repo, sha, targetAgent: targetId, kind, title, ok: true }, logPath);
+        } catch (err) {
+          results.push({ ok: false, targetAgent: targetId, kind, title, error: sanitizeAscii(String(err?.message || err)) });
+        }
+      }
+      return { ok: results.every((r) => r.ok), repo, sha, count: results.length, results };
     }
 
     default:

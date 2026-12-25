@@ -1733,7 +1733,7 @@ const MCP_INSTRUCTIONS = [
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
   "Use vibeos_batch to execute up to 1000 sequential or parallel tool calls in a single MCP round-trip (pass top-level project so every sub-call inherits it without collisions).",
   "Use gh_bot_read_ci to read any holywisp-ci or GitHub Actions failure (logs + failing commit diff) in one call, gh_bot_post_comment / gh_bot_post_check to post replies and non-blocking sign-offs directly as holywisp-bot[bot] (no COS needed), gh_bot_workflow to rerun/dispatch workflows, and gh_bot_audit_batch for multi-repo audits.",
-  "Use agy_agents_list, agy_agents_get, agy_agents_send, and agy_agents_broadcast to inspect and coordinate Antigravity agents on devbox directly.",
+  "Use agy_agents_list, agy_agents_get, agy_agents_send, agy_agents_broadcast, and gh_bot_dispatch_followups to inspect, coordinate, and fan out follow-up verification/fix agents on devbox directly.",
   "To open chatgpt.com in vibeBrowser and start a new session using vida's persistent signed-in profile, call stomp_open(id='chatgpt', url='https://chatgpt.com/', userDataDir='/home/dev/.local/state/stomp-mcp/profiles/chatgpt', headful=true) and drive it with stomp_click, stomp_type, stomp_key, and stomp_screenshot.",
   "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
 ].join(" ");

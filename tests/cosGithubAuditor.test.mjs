@@ -563,3 +563,62 @@ test("resolveCosProjectForRepo matches case-insensitively and dispatchAndCollect
   assert.equal(posts[1].sessionId, undefined);
   assert.equal(posts[1].projectId, "proj-1");
 });
+
+test("follow_up_tasks parse cleanly, render collapsible prompts, and auto-dispatch capped at 3", async () => {
+  const parsed = parseCosAuditVerdict(
+    "```json\n" +
+      JSON.stringify({
+        verdict: "NEEDS_ATTENTION",
+        safe_to_ship: false,
+        risk_level: "HIGH",
+        summary: "Sparse array bug needs test and fix.",
+        follow_up_tasks: [
+          { kind: "fix", title: "Fix length vs capacity", target_agent: "powerMouse", prompt: "Fix rust/js2wasm/src/compiler.rs:7656" },
+          { kind: "test", title: "Add sparse array test", target_agent: "", prompt: "Run cargo test sparse" },
+          { kind: "verify", title: "Check edge case 1", prompt: "Verify edge 1" },
+          { kind: "deep_inspect", title: "Check edge case 2", prompt: "Verify edge 2" },
+        ],
+      }) +
+      "\n```"
+  );
+  assert.equal(parsed.followUpTasks.length, 4);
+  const body = formatSignoffCommentBody({
+    kind: "commit",
+    repo: "Fracital/powerMouse",
+    sha: "b4fb6f5",
+    modelLabel: "ChatGPT (default)",
+    verdict: "NEEDS_ATTENTION",
+    summary: "Sparse array bug.",
+    followUpTasks: parsed.followUpTasks.slice(0, 3),
+    followUpDispatches: [
+      { ok: true, targetAgent: "01a8cacf-b620-46f7-81e6-911a9275fb20" },
+      { ok: true, targetAgent: "01a8cacf-b620-46f7-81e6-911a9275fb20" },
+      { ok: true, targetAgent: "01a8cacf-b620-46f7-81e6-911a9275fb20" },
+    ],
+  });
+  assert.ok(body.includes("### Follow-Up Verification & Next Steps"));
+  assert.ok(body.includes("<details><summary>Follow-up prompt</summary>"));
+  assert.ok(body.includes("(dispatched)"));
+
+  const sent = [];
+  const res = await auditCommit({
+    repo: "Fracital/powerMouse",
+    sha: "b4fb6f5",
+    branch: "master",
+    ghAppConfig: { configured: false },
+    getContext: async () => ({ author: "vida", message: "sparse arrays", stat: "", diff: "" }),
+    dispatchAudit: async () => ({
+      ok: true,
+      model: "default",
+      effort: "default",
+      modelLabel: "ChatGPT (default)",
+      parsed,
+    }),
+    postStatus: async () => ({ ok: true, state: "success" }),
+    postComment: async () => ({ ok: true, htmlUrl: "https://example.com/c/1" }),
+    postCheckRun: async () => ({ ok: true, htmlUrl: "https://example.com/r/1" }),
+    sendChat: async (msg, id) => sent.push({ msg, id }),
+  });
+  assert.equal(res.followUpDispatches.length, 3);
+  assert.ok(sent.filter((s) => s.msg.includes("[AUTO FOLLOW-UP FROM AI AUDIT]")).length === 3);
+});
