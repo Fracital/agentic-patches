@@ -3839,6 +3839,7 @@ function createMinimaxLoginManager({
     let readyCount = 0;
     let coolingCount = 0;
     let exhaustedCount = 0;
+    let authExpiredCount = 0;
     let earliestRetryAtMs = 0;
     let sawQuotaExhausted = false;
     let sawTpmLimit = false;
@@ -3846,11 +3847,17 @@ function createMinimaxLoginManager({
       const cdUntil = Number(acct.cooldownUntilMs) || 0;
       const cooling = cdUntil > nowMs;
       const exhausted = isQuotaExhausted(acct, nowMs);
+      const authExpired =
+        (cooling && acct.cooldownReason === "auth_expired") ||
+        (acct.authMode === "oauth" && !acct.accessToken && !acct.refreshToken);
       if (cooling) {
         coolingCount += 1;
         if (acct.cooldownReason === "quota_exhausted") sawQuotaExhausted = true;
         if (acct.cooldownReason === "tpm_limit") sawTpmLimit = true;
         if (!earliestRetryAtMs || cdUntil < earliestRetryAtMs) earliestRetryAtMs = cdUntil;
+      }
+      if (authExpired) {
+        authExpiredCount += 1;
       }
       if (exhausted) {
         exhaustedCount += 1;
@@ -3860,7 +3867,7 @@ function createMinimaxLoginManager({
           earliestRetryAtMs = resetMs;
         }
       }
-      if (!cooling && !exhausted) readyCount += 1;
+      if (!cooling && !exhausted && !authExpired) readyCount += 1;
     }
     const retryAfterMs =
       earliestRetryAtMs > nowMs
@@ -3871,20 +3878,23 @@ function createMinimaxLoginManager({
     const reason =
       readyCount > 0
         ? ""
-        : sawQuotaExhausted && !sawTpmLimit
-          ? "quota_exhausted"
-          : sawTpmLimit && !sawQuotaExhausted
-            ? "tpm_limit"
-            : coolingCount > 0
-              ? "rate_limit"
-              : exhaustedCount > 0
-                ? "quota_exhausted"
-                : "";
+        : authExpiredCount > 0 && coolingCount === authExpiredCount && exhaustedCount === 0
+          ? "auth_expired"
+          : sawQuotaExhausted && !sawTpmLimit
+            ? "quota_exhausted"
+            : sawTpmLimit && !sawQuotaExhausted
+              ? "tpm_limit"
+              : coolingCount > 0
+                ? "rate_limit"
+                : exhaustedCount > 0
+                  ? "quota_exhausted"
+                  : "";
     return {
       totalPooled: pooled.length,
       readyCount,
       coolingCount,
       exhaustedCount,
+      authExpiredCount,
       earliestRetryAtMs,
       retryAfterMs,
       reason,
@@ -3936,8 +3946,16 @@ function createMinimaxLoginManager({
     for (const acct of list) {
       try {
         const refreshed = await refreshAccountIfNeeded(acct, store);
-        if (refreshed) out.push(refreshed);
-      } catch {}
+        if (refreshed) {
+          out.push(refreshed);
+        } else if (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs) {
+          markAccountCooldown(acct.id, 5 * 60_000, { reason: "auth_expired" });
+        }
+      } catch {
+        if (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs) {
+          markAccountCooldown(acct.id, 5 * 60_000, { reason: "auth_expired" });
+        }
+      }
     }
     return out;
   }

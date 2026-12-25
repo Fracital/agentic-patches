@@ -84,6 +84,45 @@ test("classifyMinimaxError differentiates 1039 TPM, 2056 quota exhaustion, 401, 
   assert.ok(balance.defaultCooldownMs >= 30 * 60_000);
 });
 
+test("expired OAuth account failing refresh is marked auth_expired and excluded from readyCount", async () => {
+  const tmp = makeTmpStore("mm-expired-");
+  try {
+    const nowMs = Date.now();
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: tmp.authPath,
+      accountsPath: tmp.accountsPath,
+      homeDir: tmp.dir,
+      now: () => nowMs,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 400,
+        text: async () => '{"error":"invalid_grant"}',
+        json: async () => ({ error: "invalid_grant" }),
+      }),
+    });
+    const acct = mgr.addOrUpdateAccount({
+      label: "DeadOAuth",
+      region: "en",
+      authMode: "oauth",
+      accessToken: "expired_tok",
+      refreshToken: "dead_ref",
+      expiresAtMs: nowMs - 60_000,
+      setActive: true,
+    });
+    const candidates = await mgr.getCandidateAccounts("en");
+    assert.equal(candidates.length, 0);
+    const pool = mgr.getPoolStatus("en");
+    assert.equal(pool.readyCount, 0);
+    assert.equal(pool.authExpiredCount, 1);
+    assert.equal(pool.reason, "auth_expired");
+    const listed = mgr.listAccounts("en");
+    const target = listed.accounts.find((a) => a.id === acct.id);
+    assert.equal(target.cooldownReason, "auth_expired");
+  } finally {
+    tmp.cleanup();
+  }
+});
+
 test("1039 TPM sets a short cooldown and rotates without marking sibling accounts", async () => {
   const tmp = makeTmpStore("mm-tpm-");
   try {

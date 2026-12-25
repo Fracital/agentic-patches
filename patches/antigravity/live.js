@@ -25097,7 +25097,23 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
     setTriggerOrchPinned(false);
+    const nextOrchThreadVariantsForDirect =
+      cachedPersonaState?.orchestratorThreadVariants &&
+      typeof cachedPersonaState.orchestratorThreadVariants === "object"
+        ? { ...cachedPersonaState.orchestratorThreadVariants }
+        : {};
     if (curConvId) {
+      if (typeof clearPinnedOrchestratorVariant === "function") {
+        clearPinnedOrchestratorVariant(curConvId);
+      }
+      const prevOrch = nextOrchThreadVariantsForDirect[curConvId];
+      if (prevOrch && typeof prevOrch === "object" && Number(prevOrch.updatedAtMs || 0) < clearTs) {
+        nextOrchThreadVariantsForDirect[curConvId] = {
+          activeVariantId: "",
+          thinkingLevel: "",
+          updatedAtMs: clearTs,
+        };
+      }
       personaStateCacheByConv.delete(curConvId);
       if (latestConfig?.personaMod?.threadVariants && typeof latestConfig.personaMod.threadVariants === "object") {
         const nextTv = { ...latestConfig.personaMod.threadVariants };
@@ -25121,6 +25137,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       activeVariantId: "",
       thinkingLevel: "",
       threadVariants: nextThreadVariants,
+      orchestratorThreadVariants: nextOrchThreadVariantsForDirect,
       pendingNewThreadVariant: curConvId ? cachedPersonaState.pendingNewThreadVariant : null,
     };
     for (const activeEl of document.querySelectorAll('[data-agy-persona-active="1"]')) {

@@ -8514,56 +8514,74 @@ class AccountProxyManager {
         : null;
     let activeVariantId = "";
     let thinkingLevel = "";
-    if (cid) {
-      const tv = threadVariants[cid];
-      if (tv && typeof tv === "object") {
-        activeVariantId = typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
-        thinkingLevel = personaMod.normalizeThinkingLevel(tv.thinkingLevel || "");
-      }
-    } else if (pendingNewThreadVariant) {
-      activeVariantId = pendingNewThreadVariant.activeVariantId;
-      thinkingLevel = pendingNewThreadVariant.thinkingLevel;
-    } else {
-      activeVariantId = typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "";
-      thinkingLevel = personaMod.normalizeThinkingLevel(pm.thinkingLevel || "");
-    }
     let orchestratorVariantId = "";
     let orchestratorThinkingLevel = "";
     if (cid) {
-      const otv = orchestratorThreadVariants[cid];
-      if (otv && typeof otv === "object") {
-        orchestratorVariantId = typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+      const tv = threadVariants[cid] && typeof threadVariants[cid] === "object" ? threadVariants[cid] : null;
+      const otv =
+        orchestratorThreadVariants[cid] && typeof orchestratorThreadVariants[cid] === "object"
+          ? orchestratorThreadVariants[cid]
+          : null;
+      const tvRaw = tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
+      const otvRaw = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+      const tvTs = tv ? Number(tv.updatedAtMs || 0) : 0;
+      const otvTs = otv ? Number(otv.updatedAtMs || 0) : 0;
+      const pin = this.getPinnedOrchestratorModel(cid);
+      const pinTs = pin ? Number(pin.updatedAtMs || 0) : 0;
+      const effectiveOrchTs = Math.max(otvTs, pinTs);
+
+      if (tv) {
+        activeVariantId = tvRaw;
+        thinkingLevel = personaMod.normalizeThinkingLevel(tv.thinkingLevel || "");
+      }
+      if (otv) {
+        orchestratorVariantId = otvRaw;
         orchestratorThinkingLevel = personaMod.normalizeThinkingLevel(otv.thinkingLevel || "");
         if (orchestratorVariantId) {
           this.setPinnedOrchestratorModel(cid, orchestratorVariantId, orchestratorThinkingLevel);
-        } else {
-          const pin = this.getPinnedOrchestratorModel(cid);
-          const otvTs = Number(otv.updatedAtMs || 0);
-          if (pin && (!otvTs || pin.updatedAtMs > otvTs)) {
-            orchestratorVariantId = pin.activeVariantId;
-            orchestratorThinkingLevel = pin.thinkingLevel;
-          }
-        }
-      } else {
-        const pin = this.getPinnedOrchestratorModel(cid);
-        if (pin) {
+        } else if (pin && (!otvTs || pinTs > otvTs)) {
           orchestratorVariantId = pin.activeVariantId;
           orchestratorThinkingLevel = pin.thinkingLevel;
         }
-      }
-    } else if (pendingNewThreadOrchestratorVariant) {
-      orchestratorVariantId = pendingNewThreadOrchestratorVariant.activeVariantId;
-      orchestratorThinkingLevel = pendingNewThreadOrchestratorVariant.thinkingLevel;
-      this.setPinnedOrchestratorModel("", orchestratorVariantId, orchestratorThinkingLevel);
-    } else {
-      const pin = this.getPinnedOrchestratorModel("");
-      if (pin) {
+      } else if (pin) {
         orchestratorVariantId = pin.activeVariantId;
         orchestratorThinkingLevel = pin.thinkingLevel;
+      }
+
+      // Cross-scope native clear precedence: switching back to native AG in one scope
+      // must clear an older custom variant left behind in the sibling scope for the same thread.
+      if (tv && !tvRaw && tvTs > 0 && tvTs > effectiveOrchTs) {
+        orchestratorVariantId = "";
+        orchestratorThinkingLevel = "";
+        if (pin && pinTs < tvTs && typeof this.pinnedOrchestratorModels?.delete === "function") {
+          this.pinnedOrchestratorModels.delete(cid);
+        }
+      } else if (otv && !otvRaw && otvTs > 0 && otvTs > tvTs) {
+        activeVariantId = "";
+        thinkingLevel = "";
+      }
+    } else {
+      if (pendingNewThreadVariant) {
+        activeVariantId = pendingNewThreadVariant.activeVariantId;
+        thinkingLevel = pendingNewThreadVariant.thinkingLevel;
       } else {
-        orchestratorVariantId =
-          typeof pm.orchestratorVariantId === "string" ? pm.orchestratorVariantId.trim() : "";
-        orchestratorThinkingLevel = personaMod.normalizeThinkingLevel(pm.orchestratorThinkingLevel || "");
+        activeVariantId = typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "";
+        thinkingLevel = personaMod.normalizeThinkingLevel(pm.thinkingLevel || "");
+      }
+      if (pendingNewThreadOrchestratorVariant) {
+        orchestratorVariantId = pendingNewThreadOrchestratorVariant.activeVariantId;
+        orchestratorThinkingLevel = pendingNewThreadOrchestratorVariant.thinkingLevel;
+        this.setPinnedOrchestratorModel("", orchestratorVariantId, orchestratorThinkingLevel);
+      } else {
+        const pin = this.getPinnedOrchestratorModel("");
+        if (pin) {
+          orchestratorVariantId = pin.activeVariantId;
+          orchestratorThinkingLevel = pin.thinkingLevel;
+        } else {
+          orchestratorVariantId =
+            typeof pm.orchestratorVariantId === "string" ? pm.orchestratorVariantId.trim() : "";
+          orchestratorThinkingLevel = personaMod.normalizeThinkingLevel(pm.orchestratorThinkingLevel || "");
+        }
       }
     }
     return {
@@ -12040,13 +12058,9 @@ class AccountProxyManager {
           const pSettings = this.getPersonaSettings(countConvId);
           if (pSettings.enabled) {
             const countIsOrch = /orchestrator/i.test(countModelStr) || isNativeOrchestratorPlanTurn(parsedCount);
-            const tv = countIsOrch
-              ? pSettings.orchestratorThreadVariants?.[countConvId]
-              : pSettings.threadVariants?.[countConvId];
-            const tvVariantRaw =
-              tv && typeof tv === "object" && typeof tv.activeVariantId === "string"
-                ? tv.activeVariantId.trim()
-                : "";
+            const tvVariantRaw = String(
+              (countIsOrch ? pSettings.orchestratorVariantId : pSettings.activeVariantId) || ""
+            ).trim();
             if (tvVariantRaw) {
               const tvSpec = parseExplicitPersonaSpec(tvVariantRaw);
               const parsedTvVariant = tvSpec.variantId ? personaMod.parseVariantId(tvSpec.variantId) : null;
