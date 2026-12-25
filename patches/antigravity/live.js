@@ -1280,7 +1280,9 @@
     if (!doc || typeof doc.createElement !== "function") return 0;
     const skipSel =
       "#agy-browser-tabstrip, #agy-account-menu, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, pre, code, textarea, input, [data-agy-own='1']";
-    const candidates = root.querySelectorAll('a, button, span[role="button"], div[role="button"]');
+    const candidates = root.querySelectorAll(
+      'a, button, span[role="button"], div[role="button"], span[class*="inline-flex"], span[class*="cursor-pointer"], span[title*="NekoWaifu"], span[data-file-path]'
+    );
     let upgraded = 0;
     for (let i = 0; i < candidates.length; i += 1) {
       const el = candidates[i];

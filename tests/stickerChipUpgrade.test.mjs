@@ -69,6 +69,10 @@ test("upgradeStickerChipElements replaces legacy Sticker N chips and leaves norm
     attrs: { href: "/home/dev/NekoWaifu-gif/12.gif" },
     inMessage: true,
   });
+  const chipSpan = makeChip("GIF Sticker 6", {
+    attrs: { class: "inline-flex" },
+    inMessage: true,
+  });
 
   const fakeDoc = {
     createElement(tag) {
@@ -86,11 +90,13 @@ test("upgradeStickerChipElements replaces legacy Sticker N chips and leaves norm
     },
   };
 
+  let queriedSelector = "";
   const root = {
     nodeType: 1,
     ownerDocument: fakeDoc,
-    querySelectorAll() {
-      return [chipSticker, chipNormal, chipInCode, chipHref];
+    querySelectorAll(sel) {
+      queriedSelector = sel;
+      return [chipSticker, chipNormal, chipInCode, chipHref, chipSpan];
     },
   };
 
@@ -104,12 +110,18 @@ test("upgradeStickerChipElements replaces legacy Sticker N chips and leaves norm
   });
   const fn = vm.runInContext(`${resolveSrc}\n${upgradeSrc}\nupgradeStickerChipElements`, ctx);
   const count = fn(root);
-  assert.equal(count, 2);
-  assert.equal(replaced.length, 2);
+  assert.ok(queriedSelector.includes('span[class*="inline-flex"]'));
+  assert.ok(queriedSelector.includes('span[class*="cursor-pointer"]'));
+  assert.ok(queriedSelector.includes('span[title*="NekoWaifu"]'));
+  assert.ok(queriedSelector.includes('span[data-file-path]'));
+  assert.equal(count, 3);
+  assert.equal(replaced.length, 3);
   assert.equal(replaced[0].nextEl.attrs.src, "http://127.0.0.1:29413/_agy/stickers/4");
   assert.equal(replaced[0].nextEl.attrs.alt, "Sticker 4");
   assert.equal(replaced[1].nextEl.attrs.src, "http://127.0.0.1:29413/_agy/stickers/12");
-  assert.equal(styled.length, 2);
+  assert.equal(replaced[2].nextEl.attrs.src, "http://127.0.0.1:29413/_agy/stickers/6");
+  assert.equal(replaced[2].nextEl.attrs.alt, "Sticker 6");
+  assert.equal(styled.length, 3);
 });
 
 test("standalone vida-global stickers.md rule exists and is compact enough to never truncate", () => {
