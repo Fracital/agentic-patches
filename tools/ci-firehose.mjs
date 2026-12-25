@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { readCosControlApiCreds, cosRequest } from "../patches/cos-mcp/server.mjs";
 import {
   formatCosModelLabel,
+  resolveCosProjectForRepo,
   auditCommit,
   auditPr,
   reconcileCommitAndPrAudits,
@@ -530,26 +531,53 @@ export async function defaultDispatchCosTriage(
   try {
     const gitCtx = await collectGit(event);
     const ownerAgentId = resolveOwnerAgentForRepo(event?.repo);
+    const resolvedProject = resolveCosProjectForRepo(event?.repo);
+    const projectId = resolvedProject?.projectId || "";
     const text = buildCosCiTriagePrompt(event, { ...gitCtx, ownerAgentId });
     const reqOpts = { creds, timeoutMs: 10_000 };
     const inputId = crypto.randomUUID();
+    const basePayload = { id: inputId, text, model, reasoningEffort };
+    if (projectId) basePayload.projectId = projectId;
     try {
-      await request("POST", "/v1/inputs", { id: inputId, text, model, reasoningEffort }, reqOpts);
-      return { ok: true, inputId, model, reasoningEffort, ownerAgentId };
+      const resp = await request("POST", "/v1/inputs", basePayload, reqOpts);
+      return {
+        ok: true,
+        inputId,
+        sessionId: resp?.sessionId || resp?.input?.sessionId || "",
+        projectId,
+        model,
+        reasoningEffort,
+        ownerAgentId,
+      };
     } catch (err) {
       if (!isModelsNotLoadedError(err)) throw err;
       await request("GET", "/v1/models", null, reqOpts).catch(() => null);
       const retryInputId = crypto.randomUUID();
+      const retryPayload = { id: retryInputId, text, model, reasoningEffort };
+      if (projectId) retryPayload.projectId = projectId;
       try {
-        await request("POST", "/v1/inputs", { id: retryInputId, text, model, reasoningEffort }, reqOpts);
-        return { ok: true, inputId: retryInputId, model, reasoningEffort, ownerAgentId, modelsRefreshed: true };
+        const resp = await request("POST", "/v1/inputs", retryPayload, reqOpts);
+        return {
+          ok: true,
+          inputId: retryInputId,
+          sessionId: resp?.sessionId || resp?.input?.sessionId || "",
+          projectId,
+          model,
+          reasoningEffort,
+          ownerAgentId,
+          modelsRefreshed: true,
+        };
       } catch (retryErr) {
         if (!isModelsNotLoadedError(retryErr)) throw retryErr;
         const fallbackInputId = crypto.randomUUID();
-        await request("POST", "/v1/inputs", { id: fallbackInputId, text }, reqOpts);
+        const fbPayload = { id: fallbackInputId, text };
+        if (projectId) fbPayload.projectId = projectId;
+        const resp = await request("POST", "/v1/inputs", fbPayload, reqOpts);
         return {
           ok: true,
           inputId: fallbackInputId,
+          sessionId: resp?.sessionId || resp?.input?.sessionId || "",
+          projectId,
           model: "default",
           reasoningEffort: "default",
           ownerAgentId,
@@ -1363,7 +1391,28 @@ async function runWatch({
         latest.auditsSeeded = Boolean(latest.auditsSeeded || srcState.auditsSeeded);
         latest.auditedCommits = { ...(latest.auditedCommits || {}), ...(srcState.auditedCommits || {}) };
         latest.auditedPrs = { ...(latest.auditedPrs || {}), ...(srcState.auditedPrs || {}) };
+        latest.cosThreads = { ...(latest.cosThreads || {}), ...(srcState.cosThreads || {}) };
         saveState(paths.stateFile, latest);
+      };
+      const getRepoThread = (repo) => {
+        const repoKey = String(repo || "").toLowerCase();
+        const existing = auditState.cosThreads?.[repoKey];
+        const proj = resolveCosProjectForRepo(repo);
+        return {
+          repoKey,
+          projectId: existing?.projectId || proj?.projectId || "",
+          sessionId: existing?.sessionId || "",
+        };
+      };
+      const recordRepoThread = (repoKey, projectId, sessionId) => {
+        if (!repoKey || !sessionId) return;
+        auditState.cosThreads = auditState.cosThreads || {};
+        auditState.cosThreads[repoKey] = {
+          projectId: projectId || "",
+          sessionId,
+          updatedAt: new Date().toISOString(),
+        };
+        persistAuditState(auditState);
       };
       const res = await reconcileCommitAndPrAudits(
         auditState,
@@ -1376,14 +1425,25 @@ async function runWatch({
             auditState.auditedCommits = auditState.auditedCommits || {};
             auditState.auditedCommits[key] = { at: new Date().toISOString(), inFlight: true };
             persistAuditState(auditState);
-            return auditCommit({ ...c, chatId });
+            const thr = getRepoThread(c.repo);
+            const aRes = await auditCommit({
+              ...c,
+              chatId,
+              projectId: thr.projectId,
+              sessionId: thr.sessionId,
+            });
+            recordRepoThread(thr.repoKey, thr.projectId, aRes?.auditRes?.sessionId || "");
+            return aRes;
           },
           auditPrFn: async (p) => {
             const key = `${String(p.repo).toLowerCase()}#${p.prNumber}@${String(p.headSha).toLowerCase()}`;
             auditState.auditedPrs = auditState.auditedPrs || {};
             auditState.auditedPrs[key] = { at: new Date().toISOString(), inFlight: true };
             persistAuditState(auditState);
-            return auditPr({ ...p, chatId });
+            const thr = getRepoThread(p.repo);
+            const pRes = await auditPr({ ...p, chatId });
+            recordRepoThread(thr.repoKey, thr.projectId, pRes?.auditRes?.sessionId || "");
+            return pRes;
           },
         }
       );

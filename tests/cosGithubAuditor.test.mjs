@@ -14,6 +14,7 @@ import {
   dispatchAndCollectCosAudit,
   notifyAuditChats,
   reconcileCommitAndPrAudits,
+  resolveCosProjectForRepo,
   auditCommit,
   auditPr,
   resolveOwnerAgentForRepo,
@@ -456,4 +457,44 @@ test("postAuditCheckRun never posts failure conclusion and skips when app unconf
     ghAppRequest,
   });
   assert.equal(resOk.conclusion, "success");
+});
+
+test("resolveCosProjectForRepo matches case-insensitively and dispatchAndCollectCosAudit reuses sessionId with projectId fallback", async () => {
+  const proj = resolveCosProjectForRepo("Fracital/KrunkNative");
+  assert.ok(proj && proj.projectId);
+  assert.equal(proj.chatgptProjectId, "g-p-6b00c607b1588191accf9bab22b47dd0");
+
+  const posts = [];
+  let attempt = 0;
+  const res = await dispatchAndCollectCosAudit("audit prompt", {
+    readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+    projectId: "proj-1",
+    sessionId: "stale-sess",
+    request: async (method, route, body) => {
+      if (method === "POST" && route === "/v1/inputs") {
+        attempt += 1;
+        posts.push(body);
+        if (attempt === 1) {
+          const err = new Error("session not found");
+          err.statusCode = 404;
+          throw err;
+        }
+        return { ok: true, id: body.id, sessionId: "fresh-sess" };
+      }
+      return {};
+    },
+    streamEvents: async (sid) => {
+      assert.equal(sid, "fresh-sess");
+      return {
+        stopReason: "turn_end",
+        events: [{ role: "assistant", text: "VERDICT: APPROVED\nSAFE_TO_SHIP: yes\nSUMMARY: ok" }],
+      };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.sessionId, "fresh-sess");
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].sessionId, "stale-sess");
+  assert.equal(posts[1].sessionId, undefined);
+  assert.equal(posts[1].projectId, "proj-1");
 });

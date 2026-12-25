@@ -16,6 +16,32 @@ import { loadGhAppConfig, ghAppApiRequest } from "./gh-app-auth.mjs";
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_CHAT_ID = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
+export const DEFAULT_COS_PROJECTS_PATH = path.join(os.homedir(), ".config", "chat-on-steroids", "state", "projects.json");
+
+export function resolveCosProjectForRepo(repo, { projectsPath = DEFAULT_COS_PROJECTS_PATH } = {}) {
+  const parts = String(repo || "").split("/");
+  const repoName = (parts[parts.length - 1] || "").trim().toLowerCase();
+  if (!repoName) return null;
+  try {
+    if (!fs.existsSync(projectsPath)) return null;
+    const rows = JSON.parse(fs.readFileSync(projectsPath, "utf8"));
+    if (!Array.isArray(rows)) return null;
+    const match = rows.find((p) => {
+      if (!p) return false;
+      const nm = String(p.name || "").trim().toLowerCase();
+      const base = p.path ? path.basename(String(p.path)).toLowerCase() : "";
+      return nm === repoName || base === repoName;
+    });
+    if (!match) return null;
+    return {
+      projectId: String(match.id || ""),
+      name: String(match.name || ""),
+      chatgptProjectId: String(match.chatgpt?.id || ""),
+    };
+  } catch {
+    return null;
+  }
+}
 export const DEFAULT_COS_AUDIT_MODEL = "gpt-6-2-thinking-wm";
 export const DEFAULT_COS_AUDIT_EFFORT = "none";
 export const DEFAULT_AUDIT_CONTEXT = "chatgpt-audit/signoff";
@@ -369,6 +395,8 @@ export async function dispatchAndCollectCosAudit(
     timeoutMs = DEFAULT_AUDIT_TIMEOUT_MS,
     pollAttempts = 6,
     pollIntervalMs = 1500,
+    projectId = "",
+    sessionId: initialSessionId = "",
     sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = {}
 ) {
@@ -393,21 +421,71 @@ export async function dispatchAndCollectCosAudit(
   let inputId = crypto.randomUUID();
   let sendResp = null;
 
+  const buildInputBody = (id, opts = {}) => {
+    const body = { id, text: prompt };
+    if (opts.model && opts.model !== "default") {
+      body.model = opts.model;
+      body.reasoningEffort = opts.reasoningEffort;
+    }
+    if (opts.sessionId) {
+      body.sessionId = opts.sessionId;
+    } else if (opts.projectId) {
+      body.projectId = opts.projectId;
+    }
+    return body;
+  };
+
+  const isStaleSessionErr = (err) => {
+    const status = err?.statusCode;
+    const msg = String(err?.message || err || "");
+    return status === 404 || /session.*(not found|invalid|missing|closed)/i.test(msg);
+  };
+
+  let targetSessionId = initialSessionId ? String(initialSessionId).trim() : "";
+
   try {
     try {
-      sendResp = await request("POST", "/v1/inputs", { id: inputId, text: prompt, model, reasoningEffort }, reqOpts);
+      sendResp = await request(
+        "POST",
+        "/v1/inputs",
+        buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId }),
+        reqOpts
+      );
     } catch (err) {
-      if (!isModelsNotLoadedError(err)) throw err;
-      await request("GET", "/v1/models", null, reqOpts).catch(() => null);
-      inputId = crypto.randomUUID();
-      try {
-        sendResp = await request("POST", "/v1/inputs", { id: inputId, text: prompt, model, reasoningEffort }, reqOpts);
-      } catch (retryErr) {
-        if (!isModelsNotLoadedError(retryErr)) throw retryErr;
+      if (targetSessionId && isStaleSessionErr(err)) {
+        // Stale thread: fall back once to creating a fresh thread inside projectId.
+        targetSessionId = "";
         inputId = crypto.randomUUID();
-        usedModel = "default";
-        usedEffort = "default";
-        sendResp = await request("POST", "/v1/inputs", { id: inputId, text: prompt }, reqOpts);
+        sendResp = await request(
+          "POST",
+          "/v1/inputs",
+          buildInputBody(inputId, { model, reasoningEffort, projectId }),
+          reqOpts
+        );
+      } else if (isModelsNotLoadedError(err)) {
+        await request("GET", "/v1/models", null, reqOpts).catch(() => null);
+        inputId = crypto.randomUUID();
+        try {
+          sendResp = await request(
+            "POST",
+            "/v1/inputs",
+            buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId }),
+            reqOpts
+          );
+        } catch (retryErr) {
+          if (!isModelsNotLoadedError(retryErr)) throw retryErr;
+          inputId = crypto.randomUUID();
+          usedModel = "default";
+          usedEffort = "default";
+          sendResp = await request(
+            "POST",
+            "/v1/inputs",
+            buildInputBody(inputId, { sessionId: targetSessionId, projectId }),
+            reqOpts
+          );
+        }
+      } else {
+        throw err;
       }
     }
   } catch (err) {
@@ -421,7 +499,7 @@ export async function dispatchAndCollectCosAudit(
   }
 
   const modelLabel = formatCosModelLabel(usedModel, usedEffort);
-  let sessionId = sendResp?.sessionId || sendResp?.input?.sessionId || "";
+  let sessionId = sendResp?.sessionId || sendResp?.input?.sessionId || targetSessionId || "";
 
   if (!wait) {
     return {
@@ -1053,6 +1131,8 @@ export async function auditCommit({
   dryRun = false,
   chatId = process.env.CI_FIREHOSE_CHAT_ID || DEFAULT_CHAT_ID,
   notify = true,
+  projectId = "",
+  sessionId = "",
   model = process.env.CI_FIREHOSE_COS_AUDIT_MODEL || process.env.CI_FIREHOSE_COS_MODEL || DEFAULT_COS_AUDIT_MODEL,
   reasoningEffort = process.env.CI_FIREHOSE_COS_AUDIT_EFFORT || process.env.CI_FIREHOSE_COS_EFFORT || DEFAULT_COS_AUDIT_EFFORT,
   getContext = fetchCommitContext,
@@ -1066,6 +1146,7 @@ export async function auditCommit({
   ghAppRequest = ghAppApiRequest,
 } = {}) {
   const ownerAgentId = resolveOwnerAgentForRepo(repo);
+  const resolvedProject = projectId ? { projectId } : resolveCosProjectForRepo(repo);
   const ctx = await getContext(repo, sha, { execImpl });
   const prompt = buildCommitAuditPrompt({
     repo,
@@ -1093,7 +1174,13 @@ export async function auditCommit({
     };
   }
 
-  const auditRes = await dispatchAudit(prompt, { model, reasoningEffort, wait });
+  const auditRes = await dispatchAudit(prompt, {
+    model,
+    reasoningEffort,
+    wait,
+    projectId: resolvedProject?.projectId || "",
+    sessionId: sessionId || "",
+  });
   const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
   const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;

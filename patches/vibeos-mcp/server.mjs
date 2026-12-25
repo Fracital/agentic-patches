@@ -27,6 +27,11 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import {
+  BOT_AND_AGENT_TOOL_DEFS,
+  isBotOrAgentTool,
+  handleBotOrAgentTool,
+} from "./bot-tools.mjs";
 
 // Ensure local toolchain binaries resolve even when spawned by systemd or Chat On Steroids.
 const EXTRA_PATH_DIRS = [
@@ -45,6 +50,13 @@ const EXTRA_PATH_DIRS = [
 const SERVER_INFO = {
   name: "vibeos-mcp",
   version: "1.0.0",
+  icons: [
+    {
+      src: "https://holywisp-mcp.int.eli.gift/icon.png",
+      mimeType: "image/png",
+      sizes: ["669x669"],
+    },
+  ],
 };
 
 const PROTOCOL_VERSION = "2024-11-05";
@@ -996,6 +1008,7 @@ export const SESSION_TOOL_DEFINITIONS = [
       required: ["target"],
     },
   },
+  ...BOT_AND_AGENT_TOOL_DEFS,
 ];
 
 /**
@@ -1671,6 +1684,9 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
       throw new Error(`unsupported publish target: ${target} (allowed: npm, gh-release, pages, pm-deploy)`);
     }
     default:
+      if (isBotOrAgentTool(name)) {
+        return handleBotOrAgentTool(name, a);
+      }
       throw new Error(`Unknown tool: ${name}`);
   }
 }
@@ -2493,11 +2509,10 @@ export function createHttpServer(options = {}) {
     return `${proto}://${hostHeader}`;
   }
 
-  function extractAuthToken(req, parsedUrl) {
+  function extractAuthToken(req) {
     const auth = String(req.headers.authorization || "");
     if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
-    const q = parsedUrl.searchParams.get("token");
-    return q ? q.trim() : "";
+    return "";
   }
 
   async function handleRequest(req, res) {
@@ -2513,8 +2528,34 @@ export function createHttpServer(options = {}) {
       return;
     }
 
+    // Public plugin icon assets (iOS 6 iCloud logo).
+    if (
+      (method === "GET" || method === "HEAD") &&
+      (pathname === "/icon.png" ||
+        pathname === "/logo.png" ||
+        pathname === "/favicon.png" ||
+        pathname === "/favicon.ico")
+    ) {
+      const isIco = pathname === "/favicon.ico";
+      const filePath = path.join(path.dirname(fileURLToPath(import.meta.url)), isIco ? "favicon.ico" : "icon.png");
+      if (fs.existsSync(filePath)) {
+        const buf = fs.readFileSync(filePath);
+        res.writeHead(200, {
+          "Content-Type": isIco ? "image/x-icon" : "image/png",
+          "Content-Length": buf.length,
+          "Cache-Control": "public, max-age=86400",
+        });
+        res.end(method === "HEAD" ? undefined : buf);
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+
     // The connector manifest, the file a chatgpt.com connector points at.
     if (method === "GET" && (pathname === "/.well-known/mcp.json" || pathname === "/mcp.json")) {
+      const iconUrl = `${base}/icon.png`;
       return sendJson(res, 200, {
         mcpServers: {
           "vibeos": {
@@ -2525,6 +2566,9 @@ export function createHttpServer(options = {}) {
         name: "holyWisp",
         description: "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, bash/fs/git/estrogen/linting/CI firehose dev tools, holyWisp ops and dev envs, STomp browser automation, Holt tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
         version: SERVER_INFO.version,
+        logo_uri: iconUrl,
+        icon_url: iconUrl,
+        icons: [{ src: iconUrl, mimeType: "image/png", sizes: ["669x669"] }],
       });
     }
 
@@ -2534,11 +2578,14 @@ export function createHttpServer(options = {}) {
       (pathname === "/.well-known/oauth-protected-resource" ||
         pathname === "/.well-known/oauth-protected-resource/mcp")
     ) {
+      const iconUrl = `${base}/icon.png`;
       return sendJson(res, 200, {
         resource: `${base}/mcp`,
         authorization_servers: [base],
         bearer_methods_supported: ["header"],
         scopes_supported: ["mcp"],
+        logo_uri: iconUrl,
+        icon_url: iconUrl,
       });
     }
     if (
@@ -2546,6 +2593,7 @@ export function createHttpServer(options = {}) {
       (pathname === "/.well-known/oauth-authorization-server" ||
         pathname === "/.well-known/openid-configuration")
     ) {
+      const iconUrl = `${base}/icon.png`;
       return sendJson(res, 200, {
         issuer: base,
         authorization_endpoint: `${base}/oauth/authorize`,
@@ -2555,6 +2603,8 @@ export function createHttpServer(options = {}) {
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        logo_uri: iconUrl,
+        icon_url: iconUrl,
       });
     }
 
@@ -2708,17 +2758,22 @@ export function createHttpServer(options = {}) {
         if (!entry) {
           return sendJson(res, 400, { error: "invalid_grant", error_description: "Unknown refresh token" });
         }
+        // Rotate refresh token on every use so a replayed token is rejected.
+        oauth.refreshTokens.delete(refresh);
         const accessToken = oauth.randomToken();
+        const nextRefreshToken = oauth.randomToken();
         oauth.accessTokens.set(accessToken, {
           clientId: entry.clientId,
           scope: entry.scope,
           expiresAt: Date.now() + OAUTH_TOKEN_TTL_SEC * 1000,
         });
+        oauth.refreshTokens.set(nextRefreshToken, { clientId: entry.clientId, scope: entry.scope });
         oauth.save();
         return sendJson(res, 200, {
           access_token: accessToken,
           token_type: "Bearer",
           expires_in: OAUTH_TOKEN_TTL_SEC,
+          refresh_token: nextRefreshToken,
           scope: entry.scope,
         });
       }
@@ -2727,7 +2782,15 @@ export function createHttpServer(options = {}) {
 
     // The MCP endpoint itself.
     if (pathname === "/mcp") {
-      const presented = extractAuthToken(req, parsedUrl);
+      if (parsedUrl.searchParams.has("token")) {
+        return sendJson(
+          res,
+          401,
+          { error: "unauthorized", message: "Query string tokens are rejected; use Authorization: Bearer header" },
+          { "WWW-Authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"` }
+        );
+      }
+      const presented = extractAuthToken(req);
       if (!oauth.validAccessToken(presented)) {
         return sendJson(
           res,
