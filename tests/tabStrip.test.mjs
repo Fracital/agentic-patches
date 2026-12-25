@@ -4154,3 +4154,48 @@ test("tabStrip never hides sidebar scroll container when only pinned conversatio
 
   api.destroy();
 });
+
+test("tabStrip never hides virtualized sidebar list or scroll container when only pinned items are rendered", () => {
+  const env = createMockDomEnv();
+
+  const sidebar = env.document.createElement("div");
+  sidebar.className = "h-full w-full flex flex-col pb-2 bg-sidebar";
+
+  const scrollContainer = env.document.createElement("div");
+  scrollContainer.className = "relative w-full h-full overflow-y-auto overscroll-none outline-none px-2";
+
+  const virtualList = env.document.createElement("div");
+  virtualList.className = "w-full relative";
+  virtualList.style.height = "882px";
+
+  const pinnedHeading = env.document.createElement("div");
+  pinnedHeading.textContent = "Pinned";
+  const pinnedRow = env.document.createElement("div");
+  pinnedRow.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRow.setAttribute("data-cascade-id", "pin-virt-1");
+  pinnedRow.setAttribute("data-pinned", "true");
+  pinnedRow.textContent = "Pinned Chat";
+
+  virtualList.appendChild(pinnedHeading);
+  virtualList.appendChild(pinnedRow);
+  scrollContainer.appendChild(virtualList);
+  sidebar.appendChild(scrollContainer);
+  env.document.body.appendChild(sidebar);
+
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+    },
+  });
+  env.api.refresh();
+
+  assert.equal(pinnedRow.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
+  assert.equal(pinnedHeading.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
+  assert.equal(virtualList.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+  assert.equal(scrollContainer.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+
+  env.api.destroy();
+});

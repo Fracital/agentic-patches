@@ -2270,6 +2270,28 @@
       return false;
     }
 
+    function isSidebarScrollContainer(el) {
+      if (!el) return false;
+      const cls = String(el.className || "");
+      if (/\boverflow(?:-[xy])?-(?:auto|scroll)\b/.test(cls)) return true;
+      try {
+        const cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(el) : null;
+        if (cs && (cs.overflowY === "auto" || cs.overflowY === "scroll")) return true;
+      } catch (_err) {
+        // Ignore computed-style errors in minimal synthetic DOMs.
+      }
+      return false;
+    }
+
+    function isVirtualizedListContainer(el) {
+      if (!el) return false;
+      if (isSidebarScrollContainer(el)) return true;
+      if (el.parentElement && isSidebarScrollContainer(el.parentElement)) return true;
+      const h = String(el.style?.height || "").trim();
+      if (/^\d+(?:\.\d+)?px$/.test(h)) return true;
+      return false;
+    }
+
     function syncNativeSidebarPinnedVisibility(nativeRows) {
       if (!state.tabBarEnabled) {
         clearHiddenSidebarPinned();
@@ -2293,7 +2315,8 @@
           if (
             cur.getAttribute?.("role") === "navigation" ||
             String(cur.tagName || "").toUpperCase() === "ASIDE" ||
-            cur.getAttribute?.("data-agy-native-sidebar-wrap") === "1"
+            cur.getAttribute?.("data-agy-native-sidebar-wrap") === "1" ||
+            (depth > 0 && isVirtualizedListContainer(cur))
           ) {
             break;
           }
