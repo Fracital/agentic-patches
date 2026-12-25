@@ -11,6 +11,7 @@ import {
   cosRequest,
   streamCosSessionEvents,
 } from "../patches/cos-mcp/server.mjs";
+import { loadGhAppConfig, ghAppApiRequest } from "./gh-app-auth.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -596,11 +597,26 @@ export async function postNonBlockingCommitStatus({
   context = DEFAULT_AUDIT_CONTEXT,
   state = "success",
   execImpl = execFileAsync,
+  ghAppConfig = undefined,
+  ghAppRequest = ghAppApiRequest,
 } = {}) {
   if (!repo || !sha) return { ok: false, error: "missing repo or sha" };
   // Never fail/block commits: completed audits always post "success" (only "pending" while in flight).
   const safeState = state === "pending" ? "pending" : "success";
   const description = buildNonBlockingStatusDescription({ verdict, modelLabel, summary });
+  const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
+  if (appCfg && appCfg.configured) {
+    const payload = { state: safeState, context, description };
+    if (targetUrl) payload.target_url = targetUrl;
+    const data = await ghAppRequest({
+      repo,
+      method: "POST",
+      endpoint: `repos/${repo}/statuses/${sha}`,
+      body: payload,
+      config: appCfg,
+    });
+    return { ok: true, state: safeState, context, description, url: data?.url || "", authMode: "github-app" };
+  }
   const args = [
     "api",
     "-X",
@@ -627,6 +643,71 @@ export async function postNonBlockingCommitStatus({
     context,
     description,
     url: data?.url || "",
+    authMode: "gh-cli",
+  };
+}
+
+export async function postAuditCheckRun({
+  repo,
+  sha,
+  verdict = "APPROVED_WITH_NOTES",
+  modelLabel = formatCosModelLabel(),
+  model = DEFAULT_COS_AUDIT_MODEL,
+  effort = DEFAULT_COS_AUDIT_EFFORT,
+  summary = "",
+  insights = [],
+  safeToShip = true,
+  ciUrl = "",
+  inputId = "",
+  sessionId = "",
+  ghAppConfig = undefined,
+  ghAppRequest = ghAppApiRequest,
+} = {}) {
+  if (!repo || !sha) return { ok: false, error: "missing repo or sha" };
+  const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
+  if (!appCfg || !appCfg.configured) {
+    return { ok: false, skipped: true, reason: "github-app-not-configured" };
+  }
+  // Never block commits: always "success" or "neutral", never "failure".
+  const conclusion = verdict === "NEEDS_ATTENTION" ? "neutral" : "success";
+  const body = formatSignoffCommentBody({
+    kind: "commit",
+    modelLabel,
+    model,
+    effort,
+    verdict,
+    safeToShip,
+    summary,
+    insights,
+    ciUrl,
+    inputId,
+    sessionId,
+  });
+  const payload = {
+    name: "holyWisp AI Audit",
+    head_sha: sha,
+    status: "completed",
+    conclusion,
+    output: {
+      title: sanitizeAscii(`${modelLabel}: ${verdict} (non-blocking)`).slice(0, 255),
+      summary: sanitizeAscii(summary || `Non-blocking audit signed off by ${modelLabel}.`).slice(0, 65000),
+      text: body.slice(0, 65000),
+    },
+  };
+  if (ciUrl) payload.details_url = ciUrl;
+  const data = await ghAppRequest({
+    repo,
+    method: "POST",
+    endpoint: `repos/${repo}/check-runs`,
+    body: payload,
+    config: appCfg,
+  });
+  return {
+    ok: true,
+    conclusion,
+    id: data?.id || null,
+    htmlUrl: data?.html_url || "",
+    authMode: "github-app",
   };
 }
 
@@ -688,6 +769,8 @@ export async function postCommitSignoffComment({
   inputId = "",
   sessionId = "",
   execImpl = execFileAsync,
+  ghAppConfig = undefined,
+  ghAppRequest = ghAppApiRequest,
 } = {}) {
   if (!repo || !sha) return { ok: false, error: "missing repo or sha" };
   const body = formatSignoffCommentBody({
@@ -703,6 +786,17 @@ export async function postCommitSignoffComment({
     inputId,
     sessionId,
   });
+  const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
+  if (appCfg && appCfg.configured) {
+    const data = await ghAppRequest({
+      repo,
+      method: "POST",
+      endpoint: `repos/${repo}/commits/${sha}/comments`,
+      body: { body },
+      config: appCfg,
+    });
+    return { ok: true, htmlUrl: data?.html_url || "", body, authMode: "github-app" };
+  }
   const { stdout } = await execImpl(
     "gh",
     ["api", "-X", "POST", `repos/${repo}/commits/${sha}/comments`, "-f", `body=${body}`],
@@ -712,7 +806,7 @@ export async function postCommitSignoffComment({
   try {
     data = JSON.parse(stdout || "{}");
   } catch {}
-  return { ok: true, htmlUrl: data?.html_url || "", body };
+  return { ok: true, htmlUrl: data?.html_url || "", body, authMode: "gh-cli" };
 }
 
 export async function postPrAuditCommentAndCheckWorkflows({
@@ -732,23 +826,48 @@ export async function postPrAuditCommentAndCheckWorkflows({
   sessionId = "",
   rerunFailedWorkflows = false,
   execImpl = execFileAsync,
+  ghAppConfig = undefined,
+  ghAppRequest = ghAppApiRequest,
 } = {}) {
   if (!repo || !prNumber) return { ok: false, error: "missing repo or prNumber" };
+  const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
+  const useApp = Boolean(appCfg && appCfg.configured);
   const rerunIds = [];
   if (rerunFailedWorkflows && headSha) {
     try {
-      const { stdout } = await execImpl(
-        "gh",
-        ["run", "list", "-R", repo, "--commit", headSha, "--json", "databaseId,conclusion,status"],
-        { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }
-      );
-      const runs = JSON.parse(stdout || "[]");
-      for (const r of runs) {
-        if (r && r.conclusion === "failure" && r.databaseId) {
-          await execImpl("gh", ["run", "rerun", String(r.databaseId), "--failed", "-R", repo], {
-            timeout: 20_000,
-          }).catch(() => {});
-          rerunIds.push(r.databaseId);
+      if (useApp) {
+        const listData = await ghAppRequest({
+          repo,
+          method: "GET",
+          endpoint: `repos/${repo}/actions/runs?head_sha=${encodeURIComponent(headSha)}`,
+          config: appCfg,
+        });
+        const runs = Array.isArray(listData?.workflow_runs) ? listData.workflow_runs : [];
+        for (const r of runs) {
+          if (r && r.conclusion === "failure" && r.id) {
+            await ghAppRequest({
+              repo,
+              method: "POST",
+              endpoint: `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`,
+              config: appCfg,
+            }).catch(() => {});
+            rerunIds.push(r.id);
+          }
+        }
+      } else {
+        const { stdout } = await execImpl(
+          "gh",
+          ["run", "list", "-R", repo, "--commit", headSha, "--json", "databaseId,conclusion,status"],
+          { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }
+        );
+        const runs = JSON.parse(stdout || "[]");
+        for (const r of runs) {
+          if (r && r.conclusion === "failure" && r.databaseId) {
+            await execImpl("gh", ["run", "rerun", String(r.databaseId), "--failed", "-R", repo], {
+              timeout: 20_000,
+            }).catch(() => {});
+            rerunIds.push(r.databaseId);
+          }
         }
       }
     } catch {}
@@ -769,15 +888,25 @@ export async function postPrAuditCommentAndCheckWorkflows({
     sessionId,
   });
 
-  const { stdout } = await execImpl(
-    "gh",
-    ["api", "-X", "POST", `repos/${repo}/issues/${prNumber}/comments`, "-f", `body=${body}`],
-    { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }
-  );
   let data = null;
-  try {
-    data = JSON.parse(stdout || "{}");
-  } catch {}
+  if (useApp) {
+    data = await ghAppRequest({
+      repo,
+      method: "POST",
+      endpoint: `repos/${repo}/issues/${prNumber}/comments`,
+      body: { body },
+      config: appCfg,
+    });
+  } else {
+    const { stdout } = await execImpl(
+      "gh",
+      ["api", "-X", "POST", `repos/${repo}/issues/${prNumber}/comments`, "-f", `body=${body}`],
+      { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    try {
+      data = JSON.parse(stdout || "{}");
+    } catch {}
+  }
 
   let statusRes = null;
   if (headSha) {
@@ -789,9 +918,18 @@ export async function postPrAuditCommentAndCheckWorkflows({
       summary,
       targetUrl: data?.html_url || ciUrl,
       execImpl,
+      ghAppConfig: appCfg,
+      ghAppRequest,
     });
   }
-  return { ok: true, htmlUrl: data?.html_url || "", status: statusRes, rerunIds, body };
+  return {
+    ok: true,
+    htmlUrl: data?.html_url || "",
+    status: statusRes,
+    rerunIds,
+    body,
+    authMode: useApp ? "github-app" : "gh-cli",
+  };
 }
 
 export async function defaultSendChat(message, targetChatId = DEFAULT_CHAT_ID) {
@@ -921,8 +1059,11 @@ export async function auditCommit({
   dispatchAudit = dispatchAndCollectCosAudit,
   postStatus = postNonBlockingCommitStatus,
   postComment = postCommitSignoffComment,
+  postCheckRun = postAuditCheckRun,
   sendChat = defaultSendChat,
   execImpl = execFileAsync,
+  ghAppConfig = undefined,
+  ghAppRequest = ghAppApiRequest,
 } = {}) {
   const ownerAgentId = resolveOwnerAgentForRepo(repo);
   const ctx = await getContext(repo, sha, { execImpl });
@@ -955,6 +1096,7 @@ export async function auditCommit({
   const auditRes = await dispatchAudit(prompt, { model, reasoningEffort, wait });
   const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
+  const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
 
   const statusRes = await postStatus({
     repo,
@@ -964,6 +1106,25 @@ export async function auditCommit({
     summary: parsed.summary,
     targetUrl: ciUrl,
     execImpl,
+    ghAppConfig: appCfg,
+    ghAppRequest,
+  }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
+
+  const checkRunRes = await postCheckRun({
+    repo,
+    sha,
+    verdict: parsed.verdict,
+    modelLabel,
+    model: auditRes.model || model,
+    effort: auditRes.effort || reasoningEffort,
+    summary: parsed.summary,
+    insights: parsed.insights,
+    safeToShip: parsed.safeToShip,
+    ciUrl,
+    inputId: auditRes.inputId || "",
+    sessionId: auditRes.sessionId || "",
+    ghAppConfig: appCfg,
+    ghAppRequest,
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
   const commentRes = await postComment({
@@ -980,6 +1141,8 @@ export async function auditCommit({
     inputId: auditRes.inputId || "",
     sessionId: auditRes.sessionId || "",
     execImpl,
+    ghAppConfig: appCfg,
+    ghAppRequest,
   }).catch((err) => ({ ok: false, error: sanitizeAscii(String(err?.message || err)) }));
 
   const shortSha = String(sha).slice(0, 7);
@@ -989,6 +1152,7 @@ export async function auditCommit({
     `safe to ship: ${parsed.safeToShip ? "yes" : "no (advisory)"}`,
     `summary: ${sanitizeAscii(parsed.summary)}`,
     ...(parsed.insights.slice(0, 4).map((i) => `  - ${sanitizeAscii(i)}`)),
+    checkRunRes?.htmlUrl ? `check: ${checkRunRes.htmlUrl}` : "",
     commentRes?.htmlUrl ? `comment: ${commentRes.htmlUrl}` : "",
     ciUrl ? `ci: ${ciUrl}` : "",
   ]
@@ -1005,6 +1169,7 @@ export async function auditCommit({
     sha,
     branch,
     ownerAgentId,
+    authMode: appCfg && appCfg.configured ? "github-app" : "gh-cli",
     model: auditRes.model || model,
     effort: auditRes.effort || reasoningEffort,
     modelLabel,
@@ -1013,6 +1178,8 @@ export async function auditCommit({
     summary: parsed.summary,
     insights: parsed.insights,
     status: statusRes,
+    checkRun: checkRunRes,
+    checkRunUrl: checkRunRes?.htmlUrl || "",
     comment: commentRes,
     notifications,
     auditRes,

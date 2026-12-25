@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import {
   formatCosModelLabel,
   parseCosAuditVerdict,
@@ -7,6 +8,7 @@ import {
   buildNonBlockingStatusDescription,
   formatSignoffCommentBody,
   postNonBlockingCommitStatus,
+  postAuditCheckRun,
   postCommitSignoffComment,
   postPrAuditCommentAndCheckWorkflows,
   dispatchAndCollectCosAudit,
@@ -16,6 +18,11 @@ import {
   auditPr,
   resolveOwnerAgentForRepo,
 } from "../tools/cos-github-auditor.mjs";
+import {
+  signGhAppJwt,
+  getRepoInstallationToken,
+  clearGhAppCaches,
+} from "../tools/gh-app-auth.mjs";
 
 test("formatCosModelLabel maps model IDs and efforts accurately", () => {
   assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "none"), "ChatGPT 6.2 Sol (instant)");
@@ -358,4 +365,95 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   assert.equal(pRes.prComment.status.state, "success");
   assert.equal(notified.length, 2);
   assert.ok(ghCalls.some((c) => c.args[0] === "run" && c.args[1] === "rerun"));
+});
+
+test("signGhAppJwt creates valid RS256 JWT and getRepoInstallationToken caches tokens", async () => {
+  clearGhAppCaches();
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+  const nowSec = 1_800_000_000;
+  const jwt = signGhAppJwt({ appId: "123456", pem, nowSec });
+  const parts = jwt.split(".");
+  assert.equal(parts.length, 3);
+
+  const verifier = crypto.createVerify("RSA-SHA256");
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const sigBuf = Buffer.from(parts[2].replace(/-/g, "+").replace(/_/g, "/"), "base64");
+  assert.equal(verifier.verify(publicKey, sigBuf), true);
+
+  const payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"));
+  assert.equal(payload.iss, "123456");
+  assert.equal(payload.iat, nowSec - 60);
+  assert.equal(payload.exp, nowSec + 540);
+
+  let fetchCount = 0;
+  const fetchImpl = async (url) => {
+    fetchCount += 1;
+    if (url.endsWith("/installation")) {
+      return { ok: true, status: 200, json: async () => ({ id: 98765 }), text: async () => "" };
+    }
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({
+        token: "ghs_test_token_123",
+        expires_at: new Date((nowSec + 3600) * 1000).toISOString(),
+      }),
+      text: async () => "",
+    };
+  };
+
+  const cfg = { configured: true, appId: "123456", appSlug: "holywisp-ci", pem };
+  const t1 = await getRepoInstallationToken({ repo: "Fracital/holyWisp", config: cfg, fetchImpl, nowMs: nowSec * 1000 });
+  assert.equal(t1.token, "ghs_test_token_123");
+  assert.equal(t1.installationId, 98765);
+  assert.equal(t1.cached, false);
+  assert.equal(fetchCount, 2);
+
+  const t2 = await getRepoInstallationToken({ repo: "Fracital/holyWisp", config: cfg, fetchImpl, nowMs: (nowSec + 30) * 1000 });
+  assert.equal(t2.token, "ghs_test_token_123");
+  assert.equal(t2.cached, true);
+  assert.equal(fetchCount, 2);
+});
+
+test("postAuditCheckRun never posts failure conclusion and skips when app unconfigured", async () => {
+  const skipped = await postAuditCheckRun({
+    repo: "Fracital/holyWisp",
+    sha: "deadbeef",
+    ghAppConfig: { configured: false },
+  });
+  assert.equal(skipped.skipped, true);
+
+  const calls = [];
+  const ghAppRequest = async (req) => {
+    calls.push(req);
+    return { id: 42, html_url: "https://github.com/Fracital/holyWisp/runs/42" };
+  };
+  const cfg = { configured: true, appId: "123456", appSlug: "holywisp-ci", pem: "KEY" };
+
+  const resNeeds = await postAuditCheckRun({
+    repo: "Fracital/holyWisp",
+    sha: "deadbeef",
+    verdict: "NEEDS_ATTENTION",
+    modelLabel: "ChatGPT 6.2 Sol (instant)",
+    summary: "Check OOB bounds",
+    ghAppConfig: cfg,
+    ghAppRequest,
+  });
+  assert.equal(resNeeds.ok, true);
+  assert.equal(resNeeds.conclusion, "neutral");
+  assert.equal(calls[0].endpoint, "repos/Fracital/holyWisp/check-runs");
+  assert.equal(calls[0].body.conclusion, "neutral");
+
+  const resOk = await postAuditCheckRun({
+    repo: "Fracital/holyWisp",
+    sha: "deadbeef",
+    verdict: "APPROVED",
+    modelLabel: "ChatGPT 6.2 Sol (instant)",
+    summary: "Clean",
+    ghAppConfig: cfg,
+    ghAppRequest,
+  });
+  assert.equal(resOk.conclusion, "success");
 });
