@@ -16,17 +16,34 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TOOLS_DIR = path.resolve(HERE, "..", "..", "tools");
 
-const { contactsFile, designatedSender, designatedSenderName, findContact, loadContacts,
-  parseRawMessage, readPromptSection, resolveGrant, sha256, stateDir, sendAgentMail } =
-  await import(path.join(TOOLS_DIR, "agent-mail.mjs"));
+const {
+  appendAuthorization,
+  buildMessage,
+  contactsFile,
+  designatedSender,
+  designatedSenderName,
+  dkimConfig,
+  findContact,
+  loadContacts,
+  parseRawMessage,
+  readPromptSection,
+  resolveGrant,
+  sha256,
+  stateDir,
+  sendAgentMail,
+  verifyDkim,
+} = await import(path.join(TOOLS_DIR, "agent-mail.mjs"));
 const {
   OUTPUT_CONTRACT,
   applyGreeting,
   assemblePrompt,
+  buildMemoRecord,
   composeOutboundBody,
   dedupeGrantPeriod,
+  fetchInboundMessages,
   fillCannedBlock,
   greetingFor,
+  readClosingCodeBlock,
   rejectionReason,
   replySubject,
   stripTrailingClosing,
@@ -103,7 +120,30 @@ function isDir(dir) {
 
 function inboxDirs(env) {
   if (env.AGENT_MAIL_INBOX_DIR) return [env.AGENT_MAIL_INBOX_DIR];
-  return [LOCAL_INBOX, EDGE_MAILBOX].filter(isDir);
+  const dirs = [path.join(stateDir(env), "inbox"), LOCAL_INBOX, EDGE_MAILBOX];
+  return [...new Set(dirs)].filter(isDir);
+}
+
+async function syncRemoteInbox(env) {
+  if (env.AGENT_MAIL_INBOX_DIR) return;
+  if (env.AGENT_MAIL_INBOX_SOURCE === "local") return;
+  try {
+    const messages = await fetchInboundMessages({ env });
+    if (!Array.isArray(messages) || messages.length === 0) return;
+    const localDir = path.join(stateDir(env), "inbox");
+    fs.mkdirSync(localDir, { recursive: true, mode: 0o700 });
+    for (const item of messages) {
+      if (!item || !item.name || typeof item.raw !== "string") continue;
+      const safeName = path.basename(item.name);
+      if (!/\.(eml|mail)$/i.test(safeName)) continue;
+      const target = path.join(localDir, safeName);
+      if (!fs.existsSync(target)) {
+        fs.writeFileSync(target, item.raw, { mode: 0o600 });
+      }
+    }
+  } catch {
+    // Keep serving any local messages when SSH to edge is temporarily unavailable.
+  }
 }
 
 function repliedMessageIds(env) {
@@ -114,12 +154,29 @@ function repliedMessageIds(env) {
   } catch {
     return replied;
   }
+  const addRecord = (record) => {
+    if (!record || typeof record !== "object") return;
+    if (record.messageId) replied.add(record.messageId);
+    if (record.inReplyTo) replied.add(record.inReplyTo);
+  };
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const record of parsed) addRecord(record);
+      return replied;
+    }
+    if (parsed && typeof parsed === "object") {
+      addRecord(parsed);
+      return replied;
+    }
+  } catch {
+    // Fall back to line-delimited JSONL for older state files.
+  }
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      const record = JSON.parse(trimmed);
-      if (record && record.messageId) replied.add(record.messageId);
+      addRecord(JSON.parse(trimmed));
     } catch {
       // a line that is not a record is not ours to read
     }
@@ -137,7 +194,8 @@ function summarize(body) {
   return `${first.slice(0, 137)}...`;
 }
 
-function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {}) {
+async function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {}) {
+  await syncRemoteInbox(env);
   const entries = [];
   for (const dir of inboxDirs(env)) {
     let names = [];
@@ -190,13 +248,14 @@ function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {}) {
   return { ok: true, count: out.length, messages: out.slice(0, Math.max(1, limit)) };
 }
 
-function findMessage(env, { path: p, message_id: messageId }) {
+async function findMessage(env, { path: p, message_id: messageId }) {
   if (p) {
     const full = path.resolve(p);
     if (!fs.existsSync(full)) throw new Error(`no such file: ${full}`);
     return full;
   }
   if (!messageId) throw new Error("give path or message_id");
+  await syncRemoteInbox(env);
   for (const dir of inboxDirs(env)) {
     let names = [];
     try {
@@ -219,7 +278,7 @@ function findMessage(env, { path: p, message_id: messageId }) {
 }
 
 async function replyTo(env, args) {
-  const file = findMessage(env, args);
+  const file = await findMessage(env, args);
   const message = parseRawMessage(fs.readFileSync(file, "utf8"), { id: file });
   const registry = loadContacts(contactsFile(env));
   const contact = findContact(registry, message.from);
@@ -286,11 +345,62 @@ async function replyTo(env, args) {
     return { ok: false, sent: false, failed_check: "greeting", error: `the model reply does not open with "${greeting}"`, nothing_sent: true };
   }
 
-  const outboundBody = composeOutboundBody(modelBody, registry.closing?.lines || [], "");
+  const codeBlock = readClosingCodeBlock(registry.closing);
+  const outboundBody = composeOutboundBody(modelBody, registry.closing?.lines || [], codeBlock);
+  const subject = replySubject(message.subject);
+  const useInternalSpool =
+    contact.noDirectSend === true &&
+    env.AGENT_MAIL_ALLOW_NO_DIRECT_SEND !== "1" &&
+    !env.AGENT_MAIL_SMTP_HOST;
+
+  if (useInternalSpool) {
+    const dkim = dkimConfig(env);
+    const built = buildMessage({
+      to: message.from,
+      subject,
+      body: outboundBody,
+      from: designated,
+      fromName: designatedSenderName(env),
+      inReplyTo: message.messageId || "",
+      references: message.messageId || "",
+      dkim,
+    });
+    const sentDir = path.join(stateDir(env), "sent");
+    fs.mkdirSync(sentDir, { recursive: true, mode: 0o700 });
+    const safeId = String(built.messageId || `internal-${Date.now()}`).replace(/[^a-zA-Z0-9._@-]/g, "_");
+    const sentFile = path.join(sentDir, `${safeId}.eml`);
+    fs.writeFileSync(sentFile, built.raw, { mode: 0o600 });
+    const { record } = buildMemoRecord({
+      message,
+      contact,
+      reply: { sent: true, messageId: built.messageId, to: message.from, from: designated },
+      mode: "internal-spool",
+      scopeTags: contact?.scopeTags || [],
+      source: "email",
+      recordedBy: "agent-mail-mcp",
+      grant,
+      scope: contact?.scope || grant,
+    });
+    appendAuthorization(record, stateDir(env));
+    return {
+      ok: true,
+      sent: true,
+      internal: true,
+      path: file,
+      prompt_sha256: promptHash,
+      composed_body: outboundBody,
+      outbound_message_id: built.messageId || "",
+      memo_id: record.id || "",
+      smtp_final_response: "250 2.0.0 internal spool delivered",
+      delivered_path: sentFile,
+      to: message.from,
+    };
+  }
+
   const sent = await sendAgentMail(
     {
       to: message.from,
-      subject: replySubject(message.subject),
+      subject,
       body: outboundBody,
       from: designated,
       fromName: designatedSenderName(env),
@@ -302,6 +412,18 @@ async function replyTo(env, args) {
   if (!sent?.ok) {
     return { ok: false, sent: false, failed_check: "transport", error: sent?.error || "the send failed", nothing_sent: true };
   }
+  const { record } = buildMemoRecord({
+    message,
+    contact,
+    reply: { sent: true, messageId: sent.messageId || "", to: message.from, from: designated },
+    mode: "live",
+    scopeTags: contact?.scopeTags || [],
+    source: "email",
+    recordedBy: "agent-mail-mcp",
+    grant,
+    scope: contact?.scope || grant,
+  });
+  appendAuthorization(record, stateDir(env));
   return {
     ok: true,
     sent: true,
@@ -309,7 +431,7 @@ async function replyTo(env, args) {
     prompt_sha256: promptHash,
     composed_body: outboundBody,
     outbound_message_id: sent.messageId || "",
-    memo_id: sent.memo?.id || "",
+    memo_id: record.id || sent.memo?.id || "",
     smtp_final_response: sent.finalResponse || sent.smtpFinal || "",
     delivered_path: sent.path || sent.sentPath || "",
     to: message.from,
