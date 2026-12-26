@@ -19148,7 +19148,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     threads:
       "radial-gradient(circle at 22% 28%, rgba(244,245,246,0.55) 0 1px, transparent 2px), radial-gradient(circle at 78% 72%, rgba(244,245,246,0.45) 0 1px, transparent 2px), repeating-linear-gradient(155deg, transparent 0 5px, rgba(244,245,246,0.52) 5px 6px, rgba(212,212,216,0.28) 6px 7.5px, transparent 7.5px 12px), #08080a",
     "tmobile-velvet":
-      "radial-gradient(ellipse 90% 90% at 96% 6%, rgba(92,0,46,0.75) 0%, rgba(26,0,18,0.6) 42%, transparent 66%), radial-gradient(circle 120% at 95% 6%, transparent 54%, #000 59%, #8c0047 64%, #e20074 66%, #4c0029 69%, #000 74%, #680036 77%, #b8005e 79%, #05000a 84%), #05000a",
+      "radial-gradient(ellipse 90% 90% at 96% 6%, rgba(56,0,34,0.55) 0%, rgba(16,0,12,0.5) 42%, transparent 66%), radial-gradient(circle 120% at 95% 6%, transparent 54%, #000 59%, #4c0029 64%, #76003c 66%, #2b0018 69%, #000 74%, #3d0021 77%, #5c0030 79%, #05000a 84%), #05000a",
     topography:
       "repeating-radial-gradient(ellipse at 45% 55%, transparent 0 4px, rgba(52,211,153,0.55) 4px 5px, transparent 5px 10px), #071714",
     waves:

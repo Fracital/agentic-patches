@@ -13,8 +13,8 @@ test("tmobile-card preset has obsidian/magenta/platinum tokens, recommendedBg, a
   const preset = themePresets.resolvePreset("tmobile-card");
   assert.equal(preset.name, "tmobile-card");
   assert.equal(preset.bg, "#05000a");
-  assert.equal(preset.accent, "#e20074");
-  assert.equal(preset.fg, "#f2f2f4");
+  assert.equal(preset.accent, "#d6006c");
+  assert.equal(preset.fg, "#ececef");
   assert.equal(preset.recommendedBg, "tmobile-velvet");
   assert.equal(preset.light, false);
   for (const surface of [preset.bg, preset.sidebar, preset.card, preset.composerBg]) {

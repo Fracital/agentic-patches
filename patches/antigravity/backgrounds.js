@@ -525,33 +525,33 @@
         float t = u_time * (0.45 + 0.85 * u_param.y);
         vec2 m = (u_mouse - 0.5) * u_pointer_strength;
 
-        // Brushed obsidian anodized-metal base with fine horizontal micro-grain.
+        // Fine brushed obsidian anodized-metal base.
         float grain = sin(uv.y * 540.0 + sin(uv.x * 16.0 + t * 0.2) * 1.3) * 0.5 + 0.5;
         float grain2 = sin(uv.y * 1120.0 - uv.x * 9.0) * 0.5 + 0.5;
-        float metal = (grain * 0.65 + grain2 * 0.35 - 0.5) * 0.028;
-        vec3 base = max(u_bg, vec3(0.02, 0.0, 0.032)) + vec3(metal * 0.9, metal * 0.35, metal * 0.75);
+        float metal = (grain * 0.65 + grain2 * 0.35 - 0.5) * 0.014;
+        vec3 base = max(u_bg, vec3(0.014, 0.0, 0.022)) + vec3(metal * 0.85, metal * 0.3, metal * 0.65);
 
-        // Breathing deep plum-aubergine aura in upper-right and upper-left corners.
+        // Subtle breathing deep plum aura in upper corners.
         vec2 trCenter = vec2(0.96, 0.04) + m * vec2(-0.08, 0.06);
         vec2 tlCenter = vec2(0.06, 0.08) + m * vec2(0.06, 0.05);
-        float trGlow = exp(-dot((uv - trCenter) * vec2(1.05, 1.45), (uv - trCenter) * vec2(1.05, 1.45)) * 2.4);
-        float tlGlow = exp(-dot((uv - tlCenter) * vec2(1.15, 1.5), (uv - tlCenter) * vec2(1.15, 1.5)) * 3.1);
+        float trGlow = exp(-dot((uv - trCenter) * vec2(1.05, 1.45), (uv - trCenter) * vec2(1.05, 1.45)) * 2.6);
+        float tlGlow = exp(-dot((uv - tlCenter) * vec2(1.15, 1.5), (uv - tlCenter) * vec2(1.15, 1.5)) * 3.4);
         float breathe = 0.88 + 0.12 * sin(t * 0.75);
-        vec3 plumDeep = mix(vec3(0.145, 0.0, 0.098), u_ribbon * 0.36, 0.35);
-        vec3 plumMid = mix(vec3(0.298, 0.0, 0.161), u_ribbon * 0.58, 0.45);
-        vec3 col = base + plumDeep * (trGlow * 1.15 + tlGlow * 0.9) * breathe;
+        vec3 plumDeep = mix(vec3(0.086, 0.0, 0.063), u_ribbon * 0.22, 0.28);
+        vec3 plumMid = mix(vec3(0.176, 0.0, 0.098), u_ribbon * 0.36, 0.36);
+        vec3 col = base + plumDeep * (trGlow * 0.58 + tlGlow * 0.42) * breathe;
 
         // Concentric sweeping arc coordinate from left-mid edge down to bottom-center.
         vec2 arcOrigin = vec2(0.95, 0.06) + m * vec2(-0.06, 0.05);
         vec2 d = (uv - arcOrigin) * vec2(0.86, 1.12);
         float r = length(d);
         float ang = atan(d.y, d.x);
-        float wave = 0.018 * sin(ang * 3.2 - t * 1.15) + 0.009 * cos(ang * 5.0 + t * 0.72);
+        float wave = 0.016 * sin(ang * 3.2 - t * 1.15) + 0.008 * cos(ang * 5.0 + t * 0.72);
         float rw = r + wave;
 
-        // Primary broad sweeping magenta velvet ribbon.
+        // Primary broad sweeping velvet ribbon.
         float pDist = rw - 0.88;
-        float pTrough = exp(-pow((pDist - 0.085) / 0.095, 2.0)) * 0.72 + exp(-pow((pDist + 0.115) / 0.095, 2.0)) * 0.75;
+        float pTrough = exp(-pow((pDist - 0.085) / 0.095, 2.0)) * 0.82 + exp(-pow((pDist + 0.115) / 0.095, 2.0)) * 0.85;
         float pFlank = exp(-pow(pDist / 0.105, 2.0));
         float pCore = exp(-pow((pDist - 0.005) / 0.046, 2.0));
         float pGlint = pow(0.5 + 0.5 * sin(ang * 2.4 - t * 1.35 + m.x * 2.4), 3.0);
@@ -567,27 +567,27 @@
         float uFold = exp(-pow(uDist / 0.16, 2.0)) * smoothstep(-0.3, 0.8, uv.x - uv.y * 0.45);
         float uCrest = exp(-pow((uDist - 0.015) / 0.06, 2.0)) * smoothstep(0.1, 0.9, uv.x);
 
-        // Carve deep obsidian shadow troughs, then layer plum flanks and luminous magenta silk crests.
-        col = mix(col, vec3(0.0, 0.0, 0.008), clamp(pTrough, 0.0, 0.88));
-        vec3 magentaBody = mix(vec3(0.56, 0.0, 0.29), u_ribbon * 1.15, 0.6);
-        vec3 magentaBright = mix(vec3(0.92, 0.08, 0.52), mix(u_ribbon, u_c2, 0.35), 0.55);
+        // Deep obsidian shadow troughs, velvet plum flanks, restrained wine-magenta crests.
+        col = mix(col, vec3(0.0, 0.0, 0.006), clamp(pTrough, 0.0, 0.92));
+        vec3 magentaBody = mix(vec3(0.43, 0.0, 0.22), u_ribbon * 0.48, 0.45);
+        vec3 magentaBright = mix(vec3(0.62, 0.0, 0.32), mix(u_ribbon, u_c2, 0.25) * 0.65, 0.42);
 
-        col += plumMid * (uFold * 0.55 * breathe) + magentaBody * (uCrest * 0.28 * (0.75 + 0.25 * sin(t * 0.9 + ang * 2.0)));
-        col += plumMid * (pFlank * 0.68) + magentaBody * (pCore * (0.85 + 0.35 * pGlint));
-        col += magentaBright * (pow(pCore, 2.0) * (0.38 + 0.42 * pGlint));
-        col += plumMid * (sFlank * 0.46) + magentaBody * (sCore * (0.62 + 0.38 * sGlint));
+        col += plumMid * (uFold * 0.26 * breathe) + magentaBody * (uCrest * 0.12 * (0.75 + 0.25 * sin(t * 0.9 + ang * 2.0)));
+        col += plumMid * (pFlank * 0.40) + magentaBody * (pCore * (0.48 + 0.22 * pGlint));
+        col += magentaBright * (pow(pCore, 2.0) * (0.14 + 0.20 * pGlint));
+        col += plumMid * (sFlank * 0.26) + magentaBody * (sCore * (0.32 + 0.18 * sGlint));
 
-        // Travelling brushed-platinum metallic card-tilt sheen across the whole surface.
+        // Whisper-soft travelling platinum card-tilt sheen.
         float sweepPos = 0.5 + 0.58 * sin(t * 0.55) + m.x * 0.35;
         float diag = uv.x * 0.72 + uv.y * 0.45;
         float sheenBand = exp(-pow((diag - sweepPos) / 0.16, 2.0));
-        vec3 platinum = vec3(0.92, 0.86, 0.91);
-        float sheenMask = 0.06 + 0.55 * (pCore + sCore * 0.6 + uCrest * 0.45);
-        col += platinum * (sheenBand * sheenMask * 0.36);
+        vec3 platinum = vec3(0.90, 0.84, 0.89);
+        float sheenMask = 0.04 + 0.48 * (pCore + sCore * 0.6 + uCrest * 0.45);
+        col += platinum * (sheenBand * sheenMask * 0.14);
 
-        // Soft top-center vignette keeps chat text sharp while preserving corner drama.
-        float vig = 1.0 - smoothstep(0.25, 1.05, length((uv - vec2(0.5, 0.45)) * vec2(1.05, 1.15)));
-        col *= 0.88 + 0.18 * vig;
+        // Stealth vignette keeps center obsidian and text effortless to read.
+        float vig = 1.0 - smoothstep(0.22, 1.05, length((uv - vec2(0.5, 0.45)) * vec2(1.05, 1.15)));
+        col *= 0.82 + 0.16 * vig;
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       }`,
     plasma: `${FRAG_HEADER}
@@ -1184,29 +1184,29 @@
 
         let grain = sin(uv.y * 540.0 + sin(uv.x * 16.0 + t * 0.2) * 1.3) * 0.5 + 0.5;
         let grain2 = sin(uv.y * 1120.0 - uv.x * 9.0) * 0.5 + 0.5;
-        let metal = (grain * 0.65 + grain2 * 0.35 - 0.5) * 0.028;
-        let base = max(u.bg.rgb, vec3<f32>(0.02, 0.0, 0.032)) + vec3<f32>(metal * 0.9, metal * 0.35, metal * 0.75);
+        let metal = (grain * 0.65 + grain2 * 0.35 - 0.5) * 0.014;
+        let base = max(u.bg.rgb, vec3<f32>(0.014, 0.0, 0.022)) + vec3<f32>(metal * 0.85, metal * 0.3, metal * 0.65);
 
         let trCenter = vec2<f32>(0.96, 0.04) + m * vec2<f32>(-0.08, 0.06);
         let tlCenter = vec2<f32>(0.06, 0.08) + m * vec2<f32>(0.06, 0.05);
         let trD = (uv - trCenter) * vec2<f32>(1.05, 1.45);
         let tlD = (uv - tlCenter) * vec2<f32>(1.15, 1.5);
-        let trGlow = exp(-dot(trD, trD) * 2.4);
-        let tlGlow = exp(-dot(tlD, tlD) * 3.1);
+        let trGlow = exp(-dot(trD, trD) * 2.6);
+        let tlGlow = exp(-dot(tlD, tlD) * 3.4);
         let breathe = 0.88 + 0.12 * sin(t * 0.75);
-        let plumDeep = mix(vec3<f32>(0.145, 0.0, 0.098), u.ribbon.rgb * 0.36, 0.35);
-        let plumMid = mix(vec3<f32>(0.298, 0.0, 0.161), u.ribbon.rgb * 0.58, 0.45);
-        var col = base + plumDeep * (trGlow * 1.15 + tlGlow * 0.9) * breathe;
+        let plumDeep = mix(vec3<f32>(0.086, 0.0, 0.063), u.ribbon.rgb * 0.22, 0.28);
+        let plumMid = mix(vec3<f32>(0.176, 0.0, 0.098), u.ribbon.rgb * 0.36, 0.36);
+        var col = base + plumDeep * (trGlow * 0.58 + tlGlow * 0.42) * breathe;
 
         let arcOrigin = vec2<f32>(0.95, 0.06) + m * vec2<f32>(-0.06, 0.05);
         let d = (uv - arcOrigin) * vec2<f32>(0.86, 1.12);
         let r = length(d);
         let ang = atan2(d.y, d.x);
-        let wave = 0.018 * sin(ang * 3.2 - t * 1.15) + 0.009 * cos(ang * 5.0 + t * 0.72);
+        let wave = 0.016 * sin(ang * 3.2 - t * 1.15) + 0.008 * cos(ang * 5.0 + t * 0.72);
         let rw = r + wave;
 
         let pDist = rw - 0.88;
-        let pTrough = exp(-pow((pDist - 0.085) / 0.095, 2.0)) * 0.72 + exp(-pow((pDist + 0.115) / 0.095, 2.0)) * 0.75;
+        let pTrough = exp(-pow((pDist - 0.085) / 0.095, 2.0)) * 0.82 + exp(-pow((pDist + 0.115) / 0.095, 2.0)) * 0.85;
         let pFlank = exp(-pow(pDist / 0.105, 2.0));
         let pCore = exp(-pow((pDist - 0.005) / 0.046, 2.0));
         let pGlint = pow(0.5 + 0.5 * sin(ang * 2.4 - t * 1.35 + m.x * 2.4), 3.0);
@@ -1220,24 +1220,24 @@
         let uFold = exp(-pow(uDist / 0.16, 2.0)) * smoothstep(-0.3, 0.8, uv.x - uv.y * 0.45);
         let uCrest = exp(-pow((uDist - 0.015) / 0.06, 2.0)) * smoothstep(0.1, 0.9, uv.x);
 
-        col = mix(col, vec3<f32>(0.0, 0.0, 0.008), clamp(pTrough, 0.0, 0.88));
-        let magentaBody = mix(vec3<f32>(0.56, 0.0, 0.29), u.ribbon.rgb * 1.15, 0.6);
-        let magentaBright = mix(vec3<f32>(0.92, 0.08, 0.52), mix(u.ribbon.rgb, u.c2.rgb, 0.35), 0.55);
+        col = mix(col, vec3<f32>(0.0, 0.0, 0.006), clamp(pTrough, 0.0, 0.92));
+        let magentaBody = mix(vec3<f32>(0.43, 0.0, 0.22), u.ribbon.rgb * 0.48, 0.45);
+        let magentaBright = mix(vec3<f32>(0.62, 0.0, 0.32), mix(u.ribbon.rgb, u.c2.rgb, 0.25) * 0.65, 0.42);
 
-        col = col + plumMid * (uFold * 0.55 * breathe) + magentaBody * (uCrest * 0.28 * (0.75 + 0.25 * sin(t * 0.9 + ang * 2.0)));
-        col = col + plumMid * (pFlank * 0.68) + magentaBody * (pCore * (0.85 + 0.35 * pGlint));
-        col = col + magentaBright * (pow(pCore, 2.0) * (0.38 + 0.42 * pGlint));
-        col = col + plumMid * (sFlank * 0.46) + magentaBody * (sCore * (0.62 + 0.38 * sGlint));
+        col = col + plumMid * (uFold * 0.26 * breathe) + magentaBody * (uCrest * 0.12 * (0.75 + 0.25 * sin(t * 0.9 + ang * 2.0)));
+        col = col + plumMid * (pFlank * 0.40) + magentaBody * (pCore * (0.48 + 0.22 * pGlint));
+        col = col + magentaBright * (pow(pCore, 2.0) * (0.14 + 0.20 * pGlint));
+        col = col + plumMid * (sFlank * 0.26) + magentaBody * (sCore * (0.32 + 0.18 * sGlint));
 
         let sweepPos = 0.5 + 0.58 * sin(t * 0.55) + m.x * 0.35;
         let diag = uv.x * 0.72 + uv.y * 0.45;
         let sheenBand = exp(-pow((diag - sweepPos) / 0.16, 2.0));
-        let platinum = vec3<f32>(0.92, 0.86, 0.91);
-        let sheenMask = 0.06 + 0.55 * (pCore + sCore * 0.6 + uCrest * 0.45);
-        col = col + platinum * (sheenBand * sheenMask * 0.36);
+        let platinum = vec3<f32>(0.90, 0.84, 0.89);
+        let sheenMask = 0.04 + 0.48 * (pCore + sCore * 0.6 + uCrest * 0.45);
+        col = col + platinum * (sheenBand * sheenMask * 0.14);
 
-        let vig = 1.0 - smoothstep(0.25, 1.05, length((uv - vec2<f32>(0.5, 0.45)) * vec2<f32>(1.05, 1.15)));
-        col = col * (0.88 + 0.18 * vig);
+        let vig = 1.0 - smoothstep(0.22, 1.05, length((uv - vec2<f32>(0.5, 0.45)) * vec2<f32>(1.05, 1.15)));
+        col = col * (0.82 + 0.16 * vig);
         return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
       }`,
     plasma: `${WGSL_HEADER}
