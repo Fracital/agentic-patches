@@ -2168,23 +2168,38 @@ function resolveMinimaxRegionEndpoints(region) {
   return { ...REGION_ENDPOINTS[resolveMinimaxRegion(region)] };
 }
 
+function getAgenticConfigRootDir() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
+  }
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "agentic-patches");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+}
+
 function getDefaultPersonaDirs() {
-  const home = process.env.HOME || os.homedir();
-  return [
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  const cfgRoot = getAgenticConfigRootDir();
+  const dirs = [
+    path.join(cfgRoot, "personas"),
     path.join(home, ".config", "agentic-patches", "personas"),
     path.join(home, "src", "estrohelp", "internal", "persona"),
     path.join(__dirname, "personas"),
   ];
+  return [...new Set(dirs)];
 }
 
 function getDefaultMinimaxAuthPath() {
-  const home = process.env.HOME || os.homedir();
-  return path.join(home, ".config", "agentic-patches", "minimax-auth.json");
+  return path.join(getAgenticConfigRootDir(), "minimax-auth.json");
 }
 
 function getDefaultMinimaxAccountsPath() {
-  const home = process.env.HOME || os.homedir();
-  return path.join(home, ".config", "agentic-patches", "minimax-accounts.json");
+  return path.join(getAgenticConfigRootDir(), "minimax-accounts.json");
 }
 
 function significantWords(text) {
@@ -6861,7 +6876,7 @@ async function handleMinimaxProxyRequest({
     );
     if (fetchImpl === fetch) {
       try {
-        writeJsonFileAtomic0600("/tmp/minimax-waf405-last.json", {
+        writeJsonFileAtomic0600(path.join(os.tmpdir(), "minimax-waf405-last.json"), {
           timestamp: new Date().toISOString(),
           modelId: resolvedModelId,
           accountId: accountId || "",

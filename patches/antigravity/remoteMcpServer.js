@@ -974,7 +974,10 @@ function createRemoteMcpManager(options = {}) {
         const { resolvedPath: cwd, allowedRoot } = resolveJailedPath(cwdInput, { mustExist: true });
         const hint = getProjectHintForWorkspaceTool(session, cwd, allowedRoot);
         const timeoutMs = Math.min(60000, Math.max(100, Number(args.timeoutMs) || 15000));
-        const res = await execFilePromise("/bin/bash", ["-lc", command], { cwd, timeout: timeoutMs });
+        const res =
+          process.platform === "win32"
+            ? await execFilePromise("powershell.exe", ["-NoProfile", "-Command", command], { cwd, timeout: timeoutMs })
+            : await execFilePromise("/bin/bash", ["-lc", command], { cwd, timeout: timeoutMs });
         const payload = {
           cwd,
           exitCode: res.exitCode,

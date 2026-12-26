@@ -6,9 +6,19 @@ const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 
-const DEFAULT_APPIMAGE_PATH = "/home/dev/Applications/Chat-On-Steroids-Linux-x64.original.AppImage";
-const DEFAULT_TARGET_DIR = "/home/dev/.local/share/antigravity-patch/cos-runtime";
-const DEFAULT_USER_DATA_DIR = "/home/dev/.config/chat-on-steroids";
+const IS_WIN = process.platform === "win32";
+const HOME_DIR = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(HOME_DIR, "AppData", "Local");
+const ROAMING_APP_DATA = process.env.APPDATA || path.join(HOME_DIR, "AppData", "Roaming");
+const DEFAULT_APPIMAGE_PATH = IS_WIN
+  ? path.join(LOCAL_APP_DATA, "Programs", "Chat On Steroids", "resources", "app.asar")
+  : "/home/dev/Applications/Chat-On-Steroids-Linux-x64.original.AppImage";
+const DEFAULT_TARGET_DIR = IS_WIN
+  ? path.join(LOCAL_APP_DATA, "antigravity-patch", "cos-runtime")
+  : "/home/dev/.local/share/antigravity-patch/cos-runtime";
+const DEFAULT_USER_DATA_DIR = IS_WIN
+  ? path.join(ROAMING_APP_DATA, "chat-on-steroids")
+  : "/home/dev/.config/chat-on-steroids";
 const DEFAULT_EXTRACTED_GLOB_PREFIX = "appimage_extracted_";
 
 const noop = () => {};
@@ -27,7 +37,11 @@ const embeddedState = {
   activeShim: null,
 };
 
-function findExtractedAppAsar(tmpDir = "/tmp") {
+function findExtractedAppAsar(tmpDir = os.tmpdir()) {
+  if (process.platform === "win32") {
+    const winAsar = path.join(LOCAL_APP_DATA, "Programs", "Chat On Steroids", "resources", "app.asar");
+    if (fs.existsSync(winAsar)) return winAsar;
+  }
   try {
     const entries = fs.readdirSync(tmpDir, { withFileTypes: true });
     for (const ent of entries) {

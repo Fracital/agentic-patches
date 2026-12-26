@@ -12,7 +12,8 @@ function upsertMcpServerInFile(filePath, serverName, entry) {
   const existed = fs.existsSync(filePath);
   if (existed) {
     try {
-      obj = JSON.parse(fs.readFileSync(filePath, "utf8")) || {};
+      const raw = fs.readFileSync(filePath, "utf8").trim();
+      obj = raw ? JSON.parse(raw) || {} : {};
     } catch {
       return { filePath, updated: false, reason: "invalid_json" };
     }
