@@ -12452,6 +12452,16 @@ class AccountProxyManager {
             pSettings.thinkingLevel = personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId) || "";
           }
           if ((isRawMinimax || persona) && parsedVariant.backend === "minimax") {
+            if (process.platform === "win32") {
+              const winGeminiSysRes = applySystemPromptOverridesToGeminiBody("gemini", reqBody, {
+                parsed: parsedReqObj,
+                storePath: this.systemPromptsPath,
+              });
+              if (winGeminiSysRes.changed) {
+                reqBody = winGeminiSysRes.body;
+                parsedReqObj = winGeminiSysRes.parsed;
+              }
+            }
             let minimaxPersona = persona;
             let effectiveUseMinimaxPrompt = pSettings.useMinimaxCodePrompt;
             if (!minimaxPersona && pSettings.useMinimaxCodePrompt !== false) {
