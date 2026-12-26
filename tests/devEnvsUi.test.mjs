@@ -59,8 +59,13 @@ function makeTempSshConfigPath() {
 }
 
 test("isValidHolywispSlug accepts valid slugs and rejects unsafe input", () => {
-  assert.equal(HOLYWISP_BIN, "/home/dev/.local/bin/holywisp");
-  assert.equal(HOLYWISP_SSH_CONFIG_PATH, "/home/dev/.ssh/config.d/20-holywisp-envs.conf");
+  const expectedHolywispBin =
+    process.platform === "win32"
+      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agentic-patches", "bin", "holywisp.exe")
+      : path.join(os.homedir(), ".local", "bin", "holywisp");
+  const expectedSshConfig = path.join(os.homedir(), ".ssh", "config.d", "20-holywisp-envs.conf");
+  assert.equal(HOLYWISP_BIN, expectedHolywispBin);
+  assert.equal(HOLYWISP_SSH_CONFIG_PATH, expectedSshConfig);
   assert.equal(String(HOLYWISP_SLUG_RE), "/^[a-zA-Z0-9._-]+$/");
 
   for (const valid of ["infra", "wisp.baby", "agentic-patches", "holyWisp", "env_01", "v1.2-rc3"]) {
