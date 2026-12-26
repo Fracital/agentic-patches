@@ -519,6 +519,7 @@
         gl_FragColor = vec4(col, 1.0);
       }`,
     "tmobile-velvet": `${FRAG_HEADER}
+      float sq(float x) { return x * x; }
       void main() {
         // Flip y to top-down so sweeping ribbons match the T-Mobile Visa Signature card layout.
         vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
@@ -551,21 +552,21 @@
 
         // Primary broad sweeping velvet ribbon.
         float pDist = rw - 0.88;
-        float pTrough = exp(-pow((pDist - 0.085) / 0.095, 2.0)) * 0.82 + exp(-pow((pDist + 0.115) / 0.095, 2.0)) * 0.85;
-        float pFlank = exp(-pow(pDist / 0.105, 2.0));
-        float pCore = exp(-pow((pDist - 0.005) / 0.046, 2.0));
-        float pGlint = pow(0.5 + 0.5 * sin(ang * 2.4 - t * 1.35 + m.x * 2.4), 3.0);
+        float pTrough = exp(-sq((pDist - 0.085) / 0.095)) * 0.82 + exp(-sq((pDist + 0.115) / 0.095)) * 0.85;
+        float pFlank = exp(-sq(pDist / 0.105));
+        float pCore = exp(-sq((pDist - 0.005) / 0.046));
+        float pGlint = pow(max(0.0, 0.5 + 0.5 * sin(ang * 2.4 - t * 1.35 + m.x * 2.4)), 3.0);
 
         // Secondary sleek parallel ribbon tucked toward bottom-left.
         float sDist = rw - 1.07;
-        float sFlank = exp(-pow(sDist / 0.052, 2.0));
-        float sCore = exp(-pow(sDist / 0.022, 2.0));
-        float sGlint = pow(0.5 + 0.5 * sin(ang * 3.0 + t * 1.05 - m.y * 2.0), 3.0);
+        float sFlank = exp(-sq(sDist / 0.052));
+        float sCore = exp(-sq(sDist / 0.022));
+        float sGlint = pow(max(0.0, 0.5 + 0.5 * sin(ang * 3.0 + t * 1.05 - m.y * 2.0)), 3.0);
 
         // Upper-right counter-sweep velvet fold.
         float uDist = rw - 0.43;
-        float uFold = exp(-pow(uDist / 0.16, 2.0)) * smoothstep(-0.3, 0.8, uv.x - uv.y * 0.45);
-        float uCrest = exp(-pow((uDist - 0.015) / 0.06, 2.0)) * smoothstep(0.1, 0.9, uv.x);
+        float uFold = exp(-sq(uDist / 0.16)) * smoothstep(-0.3, 0.8, uv.x - uv.y * 0.45);
+        float uCrest = exp(-sq((uDist - 0.015) / 0.06)) * smoothstep(0.1, 0.9, uv.x);
 
         // Deep obsidian shadow troughs, velvet plum flanks, restrained wine-magenta crests.
         col = mix(col, vec3(0.0, 0.0, 0.006), clamp(pTrough, 0.0, 0.92));
@@ -574,13 +575,13 @@
 
         col += plumMid * (uFold * 0.26 * breathe) + magentaBody * (uCrest * 0.12 * (0.75 + 0.25 * sin(t * 0.9 + ang * 2.0)));
         col += plumMid * (pFlank * 0.40) + magentaBody * (pCore * (0.48 + 0.22 * pGlint));
-        col += magentaBright * (pow(pCore, 2.0) * (0.14 + 0.20 * pGlint));
+        col += magentaBright * (pow(max(0.0, pCore), 2.0) * (0.14 + 0.20 * pGlint));
         col += plumMid * (sFlank * 0.26) + magentaBody * (sCore * (0.32 + 0.18 * sGlint));
 
         // Whisper-soft travelling platinum card-tilt sheen.
         float sweepPos = 0.5 + 0.58 * sin(t * 0.55) + m.x * 0.35;
         float diag = uv.x * 0.72 + uv.y * 0.45;
-        float sheenBand = exp(-pow((diag - sweepPos) / 0.16, 2.0));
+        float sheenBand = exp(-sq((diag - sweepPos) / 0.16));
         vec3 platinum = vec3(0.90, 0.84, 0.89);
         float sheenMask = 0.04 + 0.48 * (pCore + sCore * 0.6 + uCrest * 0.45);
         col += platinum * (sheenBand * sheenMask * 0.14);
@@ -1176,6 +1177,7 @@
         return vec4<f32>(col, 1.0);
       }`,
     "tmobile-velvet": `${WGSL_HEADER}
+      fn sq(x: f32) -> f32 { return x * x; }
       @fragment
       fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let uv = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
@@ -1206,19 +1208,19 @@
         let rw = r + wave;
 
         let pDist = rw - 0.88;
-        let pTrough = exp(-pow((pDist - 0.085) / 0.095, 2.0)) * 0.82 + exp(-pow((pDist + 0.115) / 0.095, 2.0)) * 0.85;
-        let pFlank = exp(-pow(pDist / 0.105, 2.0));
-        let pCore = exp(-pow((pDist - 0.005) / 0.046, 2.0));
-        let pGlint = pow(0.5 + 0.5 * sin(ang * 2.4 - t * 1.35 + m.x * 2.4), 3.0);
+        let pTrough = exp(-sq((pDist - 0.085) / 0.095)) * 0.82 + exp(-sq((pDist + 0.115) / 0.095)) * 0.85;
+        let pFlank = exp(-sq(pDist / 0.105));
+        let pCore = exp(-sq((pDist - 0.005) / 0.046));
+        let pGlint = pow(max(0.0, 0.5 + 0.5 * sin(ang * 2.4 - t * 1.35 + m.x * 2.4)), 3.0);
 
         let sDist = rw - 1.07;
-        let sFlank = exp(-pow(sDist / 0.052, 2.0));
-        let sCore = exp(-pow(sDist / 0.022, 2.0));
-        let sGlint = pow(0.5 + 0.5 * sin(ang * 3.0 + t * 1.05 - m.y * 2.0), 3.0);
+        let sFlank = exp(-sq(sDist / 0.052));
+        let sCore = exp(-sq(sDist / 0.022));
+        let sGlint = pow(max(0.0, 0.5 + 0.5 * sin(ang * 3.0 + t * 1.05 - m.y * 2.0)), 3.0);
 
         let uDist = rw - 0.43;
-        let uFold = exp(-pow(uDist / 0.16, 2.0)) * smoothstep(-0.3, 0.8, uv.x - uv.y * 0.45);
-        let uCrest = exp(-pow((uDist - 0.015) / 0.06, 2.0)) * smoothstep(0.1, 0.9, uv.x);
+        let uFold = exp(-sq(uDist / 0.16)) * smoothstep(-0.3, 0.8, uv.x - uv.y * 0.45);
+        let uCrest = exp(-sq((uDist - 0.015) / 0.06)) * smoothstep(0.1, 0.9, uv.x);
 
         col = mix(col, vec3<f32>(0.0, 0.0, 0.006), clamp(pTrough, 0.0, 0.92));
         let magentaBody = mix(vec3<f32>(0.43, 0.0, 0.22), u.ribbon.rgb * 0.48, 0.45);
@@ -1226,12 +1228,12 @@
 
         col = col + plumMid * (uFold * 0.26 * breathe) + magentaBody * (uCrest * 0.12 * (0.75 + 0.25 * sin(t * 0.9 + ang * 2.0)));
         col = col + plumMid * (pFlank * 0.40) + magentaBody * (pCore * (0.48 + 0.22 * pGlint));
-        col = col + magentaBright * (pow(pCore, 2.0) * (0.14 + 0.20 * pGlint));
+        col = col + magentaBright * (pow(max(0.0, pCore), 2.0) * (0.14 + 0.20 * pGlint));
         col = col + plumMid * (sFlank * 0.26) + magentaBody * (sCore * (0.32 + 0.18 * sGlint));
 
         let sweepPos = 0.5 + 0.58 * sin(t * 0.55) + m.x * 0.35;
         let diag = uv.x * 0.72 + uv.y * 0.45;
-        let sheenBand = exp(-pow((diag - sweepPos) / 0.16, 2.0));
+        let sheenBand = exp(-sq((diag - sweepPos) / 0.16));
         let platinum = vec3<f32>(0.90, 0.84, 0.89);
         let sheenMask = 0.04 + 0.48 * (pCore + sCore * 0.6 + uCrest * 0.45);
         col = col + platinum * (sheenBand * sheenMask * 0.14);
@@ -2220,11 +2222,13 @@
         }
         glStaticUniformsDirty = true;
         if (wgpuDevice && wgpuCtx) {
-          if (!(await ensureWebGPUPipeline(shaderKey))) {
+          const targetShader = shaderKey;
+          if (!(await ensureWebGPUPipeline(targetShader))) {
             dispose();
             self.postMessage({ type: "need-webgl-canvas" });
             return;
           }
+          if (shaderKey !== targetShader) return;
         } else if (gl && shaderKey !== glActiveShaderId) {
           if (!ensureWebGLProgram(shaderKey)) {
             dispose();

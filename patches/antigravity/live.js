@@ -18272,6 +18272,7 @@ const OPENCODE_LOGO_SVG =
   const AGY_THEME_PRESETS = [
     { name: "abstract", label: "Abstract", background: "#08080a", accent: "#f4f5f6", fg: "#f4f5f6", light: false },
     { name: "default", label: "Default", background: "#141418", accent: "#f4f5f6", fg: "#f3f3f7", light: false, native: true },
+    { name: "tmobile-card", label: "T-Mobile Card", background: "#05000a", accent: "#d6006c", ribbon: "#7a003f", fg: "#ececef", light: false },
     { name: "pink", label: "Hot Pink", background: "#d9468f", accent: "#ff2e93", ribbon: "#ffffff", fg: "#ffffff", light: false },
     { name: "dark", label: "Dark", background: "#000000", accent: "#ffffff", fg: "#f2f2f2", light: false },
     { name: "light", label: "Light", background: "#f5f5f4", accent: "#111111", fg: "#111111", light: true },
@@ -18890,14 +18891,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         try {
           window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(ap.theme));
         } catch {}
-        applyCustomTheme(ap.theme, { syncNative: true, syncBg: false });
+        applyCustomTheme(ap.theme, { syncNative: true, syncBg: !ap.background, persistBg: false });
       }
       if (ap.background && typeof ap.background === "object") {
         try {
           window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(ap.background));
         } catch {}
-        if (typeof window.__agyBackgrounds?.apply === "function") {
-          window.__agyBackgrounds.apply(ap.background);
+        if (typeof window.__agyBackgrounds?.hydrateConfig === "function") {
+          window.__agyBackgrounds.hydrateConfig(ap.background, { force: true });
+        } else if (typeof window.__agyBackgrounds?.setConfig === "function") {
+          window.__agyBackgrounds.setConfig(ap.background, { persist: false, source: "hydrate", force: true });
         } else {
           syncCustomThemeModState({ syncNative: false, persistBg: false });
         }
@@ -19765,13 +19768,26 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (preset.recommendedBg) {
           const bgEngine = window.__agyBackgrounds;
           if (bgEngine && typeof bgEngine.setConfig === "function") {
-            bgEngine.setConfig({
+            const nextBg = bgEngine.setConfig({
               id: preset.recommendedBg,
               bgColor: t.bg || t.background,
               ribbonColor: preset.ribbon || t.accent,
               accent: t.accent,
               panelGlass: true,
             });
+            publishLocalAppearance({ background: nextBg || bgEngine.getConfig?.() });
+          }
+        } else {
+          const bgEngine = window.__agyBackgrounds;
+          const curBg = bgEngine && typeof bgEngine.getConfig === "function" ? bgEngine.getConfig() : null;
+          if (curBg && curBg.id === "tmobile-velvet") {
+            const nextBg = bgEngine.setConfig({
+              id: "aurora",
+              bgColor: t.bg || t.background,
+              ribbonColor: preset.ribbon || t.accent,
+              accent: t.accent,
+            });
+            publishLocalAppearance({ background: nextBg || bgEngine.getConfig?.() });
           }
         }
         renderAppearancePanel(panel);
