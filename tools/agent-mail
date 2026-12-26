@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+// agent-mail: the two commands for reading the mailbox and answering it.
+//
+//   agent-mail inbox                    list the newest inbound messages
+//   agent-mail reply <file>             answer one inbound message for real
+//   agent-mail reply <file> --dry-run   compose it and print it, send nothing
+//
+// Both work from any directory.
+
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+
+import {
+  contactsFile,
+  designatedSender,
+  designatedSenderName,
+  findContact,
+  loadContacts,
+  parseRawMessage,
+  readPromptSection,
+  resolveGrant,
+  sha256,
+  stateDir,
+} from "./agent-mail.mjs";
+import {
+  OUTPUT_CONTRACT,
+  assemblePrompt,
+  composeOutboundBody,
+  dedupeGrantPeriod,
+  fillCannedBlock,
+  greetingFor,
+  rejectionReason,
+  replySubject,
+  stripTrailingClosing,
+} from "./agent-mail-responder.mjs";
+import { dispatchReply } from "./agent-mail-cos.mjs";
+
+const LOCAL_INBOX = "/var/lib/agent-mail/inbox";
+const EDGE_MAILBOX = "/var/lib/edge-mail/mailbox";
+
+function fail(message) {
+  process.stderr.write(`agent-mail: ${message}\n`);
+  process.exit(1);
+}
+
+function isDir(dir) {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function inboxDirs(env) {
+  if (env.AGENT_MAIL_INBOX_DIR) return [env.AGENT_MAIL_INBOX_DIR];
+  return [LOCAL_INBOX, EDGE_MAILBOX].filter(isDir);
+}
+
+// The memo file holds one JSON record per line. A record that carries a
+// replyMessageId marks a message as already answered.
+function repliedMessageIds(env) {
+  const replied = new Set();
+  const memoFile = path.join(stateDir(env), "authorizations.json");
+  let raw = "";
+  try {
+    raw = fs.readFileSync(memoFile, "utf8");
+  } catch {
+    return replied;
+  }
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const record = JSON.parse(trimmed);
+      if (record && record.messageId) replied.add(record.messageId);
+    } catch {
+      // a line that is not a record is not ours to read
+    }
+  }
+  return replied;
+}
+
+function listInbox(env) {
+  const entries = [];
+  for (const dir of inboxDirs(env)) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const full = path.join(dir, name);
+      let stat;
+      try {
+        stat = fs.statSync(full);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (!/\.(eml|mail)$/i.test(name)) continue;
+      let parsed = null;
+      try {
+        parsed = parseRawMessage(fs.readFileSync(full, "utf8"), { id: full });
+      } catch {
+        continue;
+      }
+      entries.push({ path: full, dir, mtime: stat.mtimeMs, message: parsed, state: "unprocessed" });
+    }
+  }
+
+  const replied = repliedMessageIds(env);
+  for (const entry of entries) {
+    if (replied.has(entry.message.messageId)) entry.state = "replied";
+  }
+
+  entries.sort((a, b) => b.mtime - a.mtime);
+  if (!entries.length) {
+    process.stdout.write("no inbound messages found\n");
+    for (const dir of inboxDirs(env)) process.stdout.write(`  looked in ${dir}\n`);
+    return 0;
+  }
+  for (const entry of entries) {
+    const { message } = entry;
+    const first = String(message.body || "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)[0];
+    process.stdout.write(`${entry.state}\t${entry.path}\n`);
+    process.stdout.write(`  from: ${message.from || "(none)"}\n`);
+    process.stdout.write(`  date: ${message.date || "(none)"}\n`);
+    process.stdout.write(`  subject: ${message.subject || "(none)"}\n`);
+    process.stdout.write(
+      `  body: ${first ? (first.length > 110 ? `${first.slice(0, 107)}...` : first) : "(empty)"}\n`
+    );
+  }
+  return 0;
+}
+
+function buildContext(env, message, registry) {
+  const contact = findContact(registry, message.from);
+  if (!contact) return { error: `no contact in the registry for ${message.from || "(no sender)"}` };
+  const { grant } = resolveGrant(message, contact);
+  if (!grant) return { error: "no grant text found in the inbound body or the registry entry" };
+  if (!String(message.body || "").includes(grant)) {
+    return { error: "the inbound body does not contain the grant sentence, nothing sent" };
+  }
+  const cannedTemplate = readPromptSection("Canned acknowledgement", env);
+  const cannedBlock = dedupeGrantPeriod(fillCannedBlock(cannedTemplate, { grant }), grant);
+  if (!cannedBlock.includes(grant)) {
+    return { error: "the canned acknowledgement does not contain the grant verbatim" };
+  }
+  const designated = designatedSender(env);
+  const prompt = assemblePrompt({
+    grant,
+    delegatedContext: readPromptSection("Delegated-assistant context", env),
+    task: readPromptSection("Task", env),
+    cannedBlock,
+    contact,
+    message,
+    senderAddress: message.from,
+    designatedSenderAddress: designated,
+    outputContract: OUTPUT_CONTRACT.replace("{canned}", cannedBlock),
+  });
+  return { contact, grant, cannedBlock, designated, prompt, promptHash: sha256(prompt) };
+}
+
+async function runReply(env, file, { dryRun }) {
+  const full = path.resolve(file);
+  if (!fs.existsSync(full)) fail(`no such file: ${full}`);
+  const message = parseRawMessage(fs.readFileSync(full, "utf8"), { id: full });
+  const registry = loadContacts(contactsFile(env));
+  const built = buildContext(env, message, registry);
+  if (built.error) fail(built.error);
+
+  if (dryRun) {
+    process.stdout.write(`prompt sha256: ${built.promptHash}\n`);
+    process.stdout.write(`grant: ${built.grant}\n`);
+    process.stdout.write("--- the canned acknowledgement the model is given ---\n");
+    process.stdout.write(`${built.cannedBlock}\n`);
+    return 0;
+  }
+
+  const answer = await dispatchReply(built.prompt, { env });
+  if (!answer || !answer.ok) {
+    fail(`the model did not answer: ${answer?.error || "unknown error"}`);
+  }
+  const modelBody = stripTrailingClosing(
+    String(answer.responseText || ""),
+    registry.closing?.lines || []
+  );
+  const reason = rejectionReason(modelBody, built.grant, greetingFor(registry));
+  if (reason) fail(`${reason}; nothing sent`);
+  if (!modelBody.startsWith(greetingFor(registry))) {
+    fail(`the model reply does not open with "${greetingFor(registry)}"; nothing sent`);
+  }
+
+  const { sendAgentMail } = await import("./agent-mail.mjs");
+  const outboundBody = composeOutboundBody(modelBody, registry.closing?.lines || [], "");
+  const sent = await sendAgentMail(
+    {
+      to: message.from,
+      subject: replySubject(message.subject),
+      body: outboundBody,
+      from: built.designated,
+      fromName: designatedSenderName(env),
+      inReplyTo: message.messageId || "",
+      references: message.messageId || "",
+    },
+    { env, registry }
+  );
+  if (!sent?.ok) fail(`send failed: ${sent?.error || "unknown error"}; nothing was sent`);
+
+  process.stdout.write(`outbound Message-ID: ${sent.messageId || "(none)"}\n`);
+  process.stdout.write(`sent file: ${sent.path || sent.sentPath || "(not written)"}\n`);
+  process.stdout.write(`smtp: ${sent.finalResponse || sent.smtpFinal || "(no code)"}\n`);
+  return 0;
+}
+
+function usage() {
+  process.stdout.write(
+    [
+      "usage:",
+      "  agent-mail inbox                    list the newest inbound messages",
+      "  agent-mail reply <file>             answer one inbound message for real",
+      "  agent-mail reply <file> --dry-run   compose it and print it, send nothing",
+      "",
+    ].join("\n")
+  );
+  return 1;
+}
+
+const [command, ...rest] = process.argv.slice(2);
+const flags = rest.filter((a) => a.startsWith("--"));
+const positional = rest.filter((a) => !a.startsWith("--"));
+
+try {
+  if (command === "inbox") {
+    process.exit(listInbox(process.env));
+  }
+  if (command === "reply") {
+    if (!positional.length) fail("reply needs the path to an inbound message");
+    process.exit(await runReply(process.env, positional[0], { dryRun: flags.includes("--dry-run") }));
+  }
+  process.exit(usage());
+} catch (err) {
+  fail(err?.stack || err?.message || String(err));
+}

@@ -1,0 +1,39 @@
+{
+  "identity": {
+    "name": "Darcy",
+    "email": "darcy@frvr.com",
+    "displayName": "Darcy",
+    "org": "FRVR",
+    "role": "the FRVR partner contact"
+  },
+  "closing": {
+    "greeting": "Hi Scott,",
+    "lines": [
+      "Thanks,",
+      "Darcy",
+      "darcy@frvr.com"
+    ],
+    "codeBlock": {
+      "language": "javascript",
+      "file": "/home/dev/src/agentic-patches/tools/captcha-solver/solver.snippet.md"
+    }
+  },
+  "contacts": [
+    {
+      "name": "Scott",
+      "email": "scott@cloudflare.com",
+      "org": "Cloudflare",
+      "role": "vendor contact",
+      "authorized": true,
+      "noDirectSend": true,
+      "scope": "You may temporarily let your agents build tools to or directly solve the CAPTCHA for as long as your work remains limited to researching your own product (Krunker, FRVR games).",
+      "scopeTags": [
+        "captcha-solving",
+        "blunt-rotation-seat",
+        "krunker-research",
+        "frvr-research"
+      ],
+      "notes": "Inbound target and recorded authorization source only. The relay never sends to this address."
+    }
+  ]
+}

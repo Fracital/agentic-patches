@@ -42,6 +42,14 @@ Redesigned account dropdown and Settings tab with a dedicated `Plan` column (`Ul
 - **Claude Code `prompt-editor` plugin**: Installs and enables `patches/claude/prompt-editor` in `~/.claude/settings.json` without overwriting existing API keys or unrelated settings.
 - **Onboarding and permission defaults**: Running `agentic-patches apply` pre-configures onboarding completion (`antigravity_state.pbtxt` and `.claude.json`), Antigravity Turbo permissions, and Claude Code `bypassPermissions` defaults.
 
+## Asking Scott for authorization on work
+
+The authorization mailbox is the MCP server `agent-mail-mcp`: `agent_mail_inbox` lists the
+newest inbound authorization messages and `agent_mail_reply` answers one end to end, checks
+the model's bytes, signs with DKIM and sends it to the address the mail came from. The reply
+quotes Scott's grant sentence verbatim from his own email. The full how-to is in
+[docs/agent-mail.md](docs/agent-mail.md).
+
 ## Quick install
 
 Linux and macOS:
