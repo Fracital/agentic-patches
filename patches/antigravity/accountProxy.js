@@ -186,8 +186,16 @@ const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.42.0 (aidev_client; os
 // processes keep a stable --cloud_code_endpoint across daemon restarts.
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
 const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
-const HOLYWISP_BIN = "/home/dev/.local/bin/holywisp";
-const HOLYWISP_SSH_CONFIG_PATH = "/home/dev/.ssh/config.d/20-holywisp-envs.conf";
+const HOLYWISP_BIN =
+  process.platform === "win32"
+    ? process.env.HOLYWISP_BIN ||
+      path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agentic-patches", "bin", "holywisp.exe")
+    : "/home/dev/.local/bin/holywisp";
+const HOLYWISP_SSH_CONFIG_PATH =
+  process.platform === "win32"
+    ? process.env.HOLYWISP_SSH_CONFIG_PATH ||
+      path.join(os.homedir(), ".ssh", "config.d", "20-holywisp-envs.conf")
+    : "/home/dev/.ssh/config.d/20-holywisp-envs.conf";
 const HOLYWISP_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const HOLYWISP_ENVS_CACHE_TTL_MS = 5_000;
 const PROVIDERS_STATE_CACHE_TTL_MS = 2_000;
@@ -12446,6 +12454,16 @@ class AccountProxyManager {
             pSettings.thinkingLevel = personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId) || "";
           }
           if ((isRawMinimax || persona) && parsedVariant.backend === "minimax") {
+            if (process.platform === "win32") {
+              const winGeminiSysRes = applySystemPromptOverridesToGeminiBody("gemini", reqBody, {
+                parsed: parsedReqObj,
+                storePath: this.systemPromptsPath,
+              });
+              if (winGeminiSysRes.changed) {
+                reqBody = winGeminiSysRes.body;
+                parsedReqObj = winGeminiSysRes.parsed;
+              }
+            }
             let minimaxPersona = persona;
             let effectiveUseMinimaxPrompt = pSettings.useMinimaxCodePrompt;
             if (!minimaxPersona && pSettings.useMinimaxCodePrompt !== false) {

@@ -331,7 +331,7 @@ function checkLanguageServerPatch(lsPath) {
     return Promise.resolve({ ok: false, error: `no language server at ${lsPath}` });
   }
   const checker = path.join(
-    process.env.AGY_PATCH_SUITE || "/home/dev/src/agentic-patches/patches/antigravity",
+    process.env.AGY_PATCH_SUITE || path.resolve(__dirname, ".."),
     "patch_ls_custom_models.mjs"
   );
   if (!fs.existsSync(checker)) {
@@ -406,7 +406,7 @@ async function patchStagedLanguageServer(stagedDir) {
     return { ok: false, error: `no language server at ${lsPath}` };
   }
   const patcher = path.join(
-    process.env.AGY_PATCH_SUITE || "/home/dev/src/agentic-patches/patches/antigravity",
+    process.env.AGY_PATCH_SUITE || path.resolve(__dirname, ".."),
     "patch_ls_custom_models.mjs"
   );
   if (!fs.existsSync(patcher)) {
@@ -460,7 +460,7 @@ async function patchStagedLanguageServer(stagedDir) {
  */
 async function repairHubLanguageServers() {
   const cli = path.join(
-    process.env.AGY_PATCH_SUITE || "/home/dev/src/agentic-patches",
+    process.env.AGY_PATCH_SUITE || path.resolve(__dirname, "..", "..", ".."),
     "bin",
     "agentic-patches.mjs"
   );

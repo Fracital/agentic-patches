@@ -256,7 +256,10 @@ function ensureBlobWorkerCspForSession(electronSession) {
     // (scripts, stylesheets, images, XHR/fetch), avoiding main-process IPC on every local asset.
     electronSession.webRequest.onHeadersReceived(
       {
-        urls: ["http://127.0.0.1/*", "http://localhost/*"],
+        urls:
+          process.platform === "win32"
+            ? ["http://127.0.0.1/*", "http://localhost/*", "https://127.0.0.1/*", "https://localhost/*"]
+            : ["http://127.0.0.1/*", "http://localhost/*"],
         types: ["mainFrame", "subFrame"],
       },
       (details, callback) => {

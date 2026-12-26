@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -107,7 +108,7 @@ test("saveAgenticConfig normalizes and persists festive toggles", () => {
 
 test("live.js uses clickable PFP (no Upload PFP button or Default caption) and toggles native chat-bar holiday hat", () => {
   const liveSrc = fs.readFileSync(
-    path.resolve(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/live.js"),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/live.js"),
     "utf8"
   );
   assert.ok(liveSrc.includes('data-agy-appearance-identity", "1"'));

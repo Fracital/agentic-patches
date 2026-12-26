@@ -19294,6 +19294,20 @@ html.agy-custom-theme-active .agy-btn-primary {
       try {
         await window.agyAccountBridge.saveConfig({ identity: patch });
         await refreshConfigAndIdentity();
+        if (
+          typeof patch?.avatarDataUrl === "string" &&
+          patch.avatarDataUrl.startsWith("data:image/") &&
+          !latestIdentity?.hasCustomAvatar
+        ) {
+          latestIdentity = {
+            ...latestIdentity,
+            avatarDataUrl: patch.avatarDataUrl,
+            hasCustomAvatar: true,
+          };
+          panel.__agyIdentityNoticeMsg = "Restart Antigravity once so the updated backend persists custom PFPs.";
+        } else {
+          panel.__agyIdentityNoticeMsg = "";
+        }
         const bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
         if (bar) updateSidebarProfileBarContent(bar);
         try {
@@ -19349,15 +19363,26 @@ html.agy-custom-theme-active .agy-btn-primary {
     const identityRow = document.createElement("div");
     identityRow.className = "agy-ap-identity-row";
 
-    const idFileInput = document.createElement("input");
-    idFileInput.type = "file";
-    idFileInput.accept = "image/png,image/jpeg,image/webp,image/gif";
-    idFileInput.style.display = "none";
-    idFileInput.addEventListener("change", () => {
+    const AVATAR_FILE_INPUT_ID = "agy-identity-avatar-file-input";
+    let idFileInput = document.getElementById(AVATAR_FILE_INPUT_ID);
+    if (!idFileInput) {
+      idFileInput = document.createElement("input");
+      idFileInput.id = AVATAR_FILE_INPUT_ID;
+      idFileInput.type = "file";
+      idFileInput.accept = "image/*";
+      idFileInput.style.position = "fixed";
+      idFileInput.style.left = "-9999px";
+      idFileInput.style.top = "-9999px";
+      idFileInput.style.width = "1px";
+      idFileInput.style.height = "1px";
+      idFileInput.style.opacity = "0";
+      document.body.appendChild(idFileInput);
+    }
+    idFileInput.onchange = () => {
       const file = idFileInput.files && idFileInput.files[0];
       idFileInput.value = "";
       handleAvatarFile(file);
-    });
+    };
 
     const idAvatarBtn = document.createElement("button");
     idAvatarBtn.type = "button";
@@ -19523,8 +19548,15 @@ html.agy-custom-theme-active .agy-btn-primary {
     idFields.appendChild(idMaskRow);
 
     identityRow.appendChild(idFields);
-    identityRow.appendChild(idFileInput);
     identitySection.appendChild(identityRow);
+    if (panel.__agyIdentityNoticeMsg) {
+      const noticeEl = document.createElement("div");
+      noticeEl.style.fontSize = "11px";
+      noticeEl.style.opacity = "0.8";
+      noticeEl.style.marginTop = "4px";
+      noticeEl.textContent = panel.__agyIdentityNoticeMsg;
+      identitySection.appendChild(noticeEl);
+    }
     panel.appendChild(identitySection);
 
     // 0c. Festive Effects (Holiday Snow, Composer Frost, Christmas Hat)

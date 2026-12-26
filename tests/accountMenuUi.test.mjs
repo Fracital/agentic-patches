@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 
-const LIVE_JS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.js");
-const LIVE_CSS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css");
+const LIVE_JS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/live.js");
+const LIVE_CSS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/live.css");
 
 function loadAccountMetaHelpers({ latestStatus = null, latestUsage = null, latestConfig = null, isProfileActive = (p) => Boolean(p?.active) } = {}) {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
@@ -1043,13 +1044,13 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(src, /data-testid", "agy-model-selector-kali"/);
   assert.match(src, /buildOptionRow\(targetId, persona\.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel(?:, true)?\)/);
   assert.match(src, /function closeAllModelFlyouts\(/);
-  const tabStripSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/tabStrip.js"), "utf8");
-  const bgSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/backgrounds.js"), "utf8");
+  const tabStripSrc = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/tabStrip.js"), "utf8");
+  const bgSrc = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/backgrounds.js"), "utf8");
   assert.match(tabStripSrc, /function applyActiveTabOptimistic\(/);
   assert.match(tabStripSrc, /function onDocumentSidebarClick\(/);
   assert.match(tabStripSrc, /let tabDragActive = false;/);
   assert.match(tabStripSrc, /if \(tabDragActive \|\| inlineRenameConvId\)\s*\{\s*scheduleRefresh\(\);\s*return;\s*\}/);
-  const cssSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css"), "utf8");
+  const cssSrc = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/live.css"), "utf8");
   assert.match(tabStripSrc, /addEventListener\("dragstart", \(ev\) => ev\.preventDefault\(\)\)/);
   assert.match(tabStripSrc, /window\.addEventListener\("pointermove", onPointerMove, true\)/);
   assert.match(tabStripSrc, /Math\.abs\(rects\[1\]\.top - rects\[0\]\.top\) > Math\.abs\(rects\[1\]\.left - rects\[0\]\.left\)/);
@@ -1090,7 +1091,7 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
 });
 
 test("bindTabDragHandlers drags horizontally and reorders tabOrder even when state.position is left", () => {
-  const tabStripSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/tabStrip.js"), "utf8");
+  const tabStripSrc = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/tabStrip.js"), "utf8");
   const start = tabStripSrc.indexOf("function bindTabDragHandlers(tabEl, tab)");
   const end = tabStripSrc.indexOf("\n    function createTabElement(", start);
   assert.ok(start > 0 && end > start);

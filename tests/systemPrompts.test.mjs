@@ -84,7 +84,7 @@ test("store persists with mode 0600 and supports setLine, disableLine, appendLin
     assert.equal(unchanged, builtin);
     assert.equal(fs.existsSync(storePath), true);
     const stat = fs.statSync(storePath);
-    assert.equal(stat.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(stat.mode & 0o777, 0o600);
 
     const store = loadSystemPromptsStore(storePath);
     assert.deepEqual(store.providers.gemini.builtinLines, ["Line zero", "Line one", "Line two", "Line three"]);

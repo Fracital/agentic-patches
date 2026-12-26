@@ -28,7 +28,8 @@ function upsertMcpServerInFile(filePath, serverName, entry) {
   let obj = {};
   if (fs.existsSync(filePath)) {
     try {
-      obj = JSON.parse(fs.readFileSync(filePath, "utf8")) || {};
+      const raw = fs.readFileSync(filePath, "utf8");
+      obj = (process.platform === "win32" ? (raw.trim() ? JSON.parse(raw) : {}) : JSON.parse(raw)) || {};
     } catch {
       return { filePath, updated: false, reason: "invalid_json" };
     }
@@ -154,6 +155,14 @@ export function installHostDiagBridgeService(opts = {}) {
 }
 
 export function uninstallHostDiagBridgeService(opts = {}) {
+  if (process.platform !== "linux") {
+    return {
+      uninstalled: false,
+      skipped: true,
+      reason: `systemd user service is Linux-only (current platform: ${process.platform})`,
+      serviceName: HOST_DIAG_SERVICE_NAME,
+    };
+  }
   const homeDir = opts.homeDir || os.homedir();
   const unitPath = path.join(homeDir, ".config", "systemd", "user", HOST_DIAG_SERVICE_NAME);
   try {
@@ -176,6 +185,16 @@ export function uninstallHostDiagBridgeService(opts = {}) {
 }
 
 export function getHostDiagBridgeServiceStatus(opts = {}) {
+  if (process.platform !== "linux") {
+    return {
+      serviceName: HOST_DIAG_SERVICE_NAME,
+      exists: false,
+      active: "unsupported",
+      enabled: "unsupported",
+      skipped: true,
+      reason: `systemd user service is Linux-only (current platform: ${process.platform})`,
+    };
+  }
   const homeDir = opts.homeDir || os.homedir();
   const unitPath = path.join(homeDir, ".config", "systemd", "user", HOST_DIAG_SERVICE_NAME);
   const exists = fs.existsSync(unitPath);

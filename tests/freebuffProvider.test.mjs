@@ -1178,7 +1178,7 @@ test("Freebuff pollBrowserLogin syncs fresh OAuth credentials to CLI store and s
     assert.equal(written.default.authToken, "tok-oauth-synced");
     assert.equal(written.default.email, "synced@example.com");
     assert.equal(written.default.fingerprintHash, "fp-hash-sync");
-    assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
 
     // Separate manager with a dead token and no CLI credentials must refuse to write dead token to CLI store.
     const deadDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-dead-sync-"));
@@ -1326,7 +1326,7 @@ test("Freebuff removeAccount clears matching CLI credentials so removed accounts
     const savedCreds1 = JSON.parse(fs.readFileSync(credPath, "utf8"));
     assert.equal(savedCreds1.default, undefined);
     assert.deepEqual(savedCreds1.otherProfile, { keep: true });
-    assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
 
     // Reloading a fresh manager instance must still see an empty account list.
     const reloaded1 = freebuff.createFreebuffProviderManager({

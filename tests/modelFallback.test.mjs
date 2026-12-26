@@ -219,7 +219,7 @@ test("refusal on first candidate preserves partial output, persists artifact, an
     assert.ok(firstAttempt.artifactPath && fs.existsSync(firstAttempt.artifactPath));
 
     const stat = fs.statSync(firstAttempt.artifactPath);
-    assert.equal(stat.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(stat.mode & 0o777, 0o600);
     const savedArtifact = JSON.parse(fs.readFileSync(firstAttempt.artifactPath, "utf8"));
     assert.equal(savedArtifact.signal, "SAFETY");
     assert.ok(savedArtifact.partialText.includes("port 443 serves TLS 1.3"));

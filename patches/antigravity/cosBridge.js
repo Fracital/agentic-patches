@@ -8,16 +8,26 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 
-const DEFAULT_COS_APP_PATH = "/home/dev/Applications/Chat-On-Steroids-Linux-x64.AppImage";
-const DEFAULT_NODE_BIN = "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node";
-const DEFAULT_VIBEOS_MCP_PATH = "/home/dev/src/agentic-patches/patches/vibeos-mcp/server.mjs";
+const IS_WIN = process.platform === "win32";
+const WIN_LOCAL_APP = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+const DEFAULT_COS_APP_PATH = IS_WIN
+  ? path.join(WIN_LOCAL_APP, "Programs", "Chat On Steroids", "Chat On Steroids.exe")
+  : "/home/dev/Applications/Chat-On-Steroids-Linux-x64.AppImage";
+const DEFAULT_NODE_BIN = IS_WIN
+  ? (process.execPath && /node\.exe$/i.test(process.execPath) ? process.execPath : "node")
+  : "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node";
+const DEFAULT_VIBEOS_MCP_PATH = IS_WIN
+  ? path.resolve(__dirname, "..", "vibeos-mcp", "server.mjs")
+  : "/home/dev/src/agentic-patches/patches/vibeos-mcp/server.mjs";
 const DEFAULT_HOLYWISP_MCP_URL = "http://127.0.0.1:8799/mcp";
 const DEFAULT_DISPLAY = ":10.0";
 
 const HOLYWISP_PLUGIN_ID = "a6b2c5fa-7d9c-4191-9950-02caf1f1b26a";
 const HOLYWISP_PLUGIN_NAME = "holyWisp";
 const HOLYWISP_PLUGIN_CATALOG_ID = "holywisp";
-const POWERMOUSE_ROOT_PATH = "/home/dev/src/powermouse";
+const POWERMOUSE_ROOT_PATH = IS_WIN
+  ? process.env.POWERMOUSE_ROOT_PATH || path.join(process.env.USERPROFILE || os.homedir(), "Documents", "powermouse")
+  : "/home/dev/src/powermouse";
 const POWERMOUSE_ROOT_NAME = "powermouse";
 
 const SECRET_KEY_RE = /token|secret|key|cookie|auth|pass/i;
@@ -36,7 +46,10 @@ function getCosConfigDir(opts = {}) {
   if (process.env.CHAT_ON_STEROIDS_CONFIG_DIR) {
     return path.resolve(process.env.CHAT_ON_STEROIDS_CONFIG_DIR);
   }
-  const home = (opts && opts.homeDir) || process.env.HOME || os.homedir();
+  const home = (opts && opts.homeDir) || process.env.HOME || process.env.USERPROFILE || os.homedir();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "chat-on-steroids");
+  }
   return path.join(home, ".config", "chat-on-steroids");
 }
 
@@ -290,8 +303,11 @@ function fetchToolsViaStdio(opts = {}) {
       return;
     }
     let settled = false;
+    const childEnv = IS_WIN
+      ? { ...process.env }
+      : { ...process.env, DISPLAY: process.env.DISPLAY || DEFAULT_DISPLAY };
     const child = spawn(nodeBin, [serverScript, "--federated"], {
-      env: { ...process.env, DISPLAY: process.env.DISPLAY || DEFAULT_DISPLAY },
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     const rl = readline.createInterface({ input: child.stdout, terminal: false });
@@ -618,17 +634,21 @@ async function launchCos(opts = {}) {
     throw err;
   }
 
-  const display = opts.display || process.env.DISPLAY || DEFAULT_DISPLAY;
-  const env = { ...process.env, DISPLAY: display, GTK_USE_PORTAL: "0" };
-  const home = opts.homeDir || process.env.HOME || os.homedir();
-  if (!env.XAUTHORITY) {
-    const xauth = path.join(home, ".Xauthority");
-    if (fs.existsSync(xauth)) env.XAUTHORITY = xauth;
-  }
-  if (typeof process.getuid === "function") {
-    const userBus = `/run/user/${process.getuid()}/bus`;
-    if (fs.existsSync(userBus)) {
-      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${userBus}`;
+  const env = { ...process.env };
+  if (!IS_WIN) {
+    const display = opts.display || process.env.DISPLAY || DEFAULT_DISPLAY;
+    env.DISPLAY = display;
+    env.GTK_USE_PORTAL = "0";
+    const home = opts.homeDir || process.env.HOME || os.homedir();
+    if (!env.XAUTHORITY) {
+      const xauth = path.join(home, ".Xauthority");
+      if (fs.existsSync(xauth)) env.XAUTHORITY = xauth;
+    }
+    if (typeof process.getuid === "function") {
+      const userBus = `/run/user/${process.getuid()}/bus`;
+      if (fs.existsSync(userBus)) {
+        env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${userBus}`;
+      }
     }
   }
 
@@ -682,6 +702,23 @@ async function launchCos(opts = {}) {
 }
 
 function findCosPidsViaPgrep() {
+  if (process.platform === "win32") {
+    try {
+      const out = execFileSync("tasklist", ["/FI", "IMAGENAME eq Chat On Steroids.exe", "/FO", "CSV", "/NH"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      return out
+        .split(/\r?\n/)
+        .map((line) => {
+          const cols = line.split('","');
+          return cols.length >= 2 ? Number(cols[1].replace(/"/g, "").trim()) : NaN;
+        })
+        .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
+    } catch {
+      return [];
+    }
+  }
   try {
     const out = execFileSync("pgrep", ["-f", "Chat-On-Steroids-Linux-x64\\.AppImage"], {
       encoding: "utf8",

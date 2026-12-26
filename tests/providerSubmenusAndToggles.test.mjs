@@ -1,4 +1,5 @@
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,7 +8,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROXY_PATH = path.join(REPO_ROOT, "patches/antigravity/accountProxy.js");
 const LIVE_PATH = path.join(REPO_ROOT, "patches/antigravity/live.js");
 const LIVE_SRC = fs.readFileSync(LIVE_PATH, "utf8");

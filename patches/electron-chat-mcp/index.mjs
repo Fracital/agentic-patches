@@ -13,7 +13,8 @@ function syncUnifiedMcpEntryInFile(filePath, serverName, entry, removeLegacyName
   let obj = {};
   if (fs.existsSync(filePath)) {
     try {
-      obj = JSON.parse(fs.readFileSync(filePath, "utf8")) || {};
+      const raw = fs.readFileSync(filePath, "utf8");
+      obj = (process.platform === "win32" ? (raw.trim() ? JSON.parse(raw) : {}) : JSON.parse(raw)) || {};
     } catch {
       return { filePath, updated: false, removed: [], reason: "invalid_json" };
     }

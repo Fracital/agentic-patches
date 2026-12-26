@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
@@ -93,7 +95,11 @@ test("createCosElectronShim forces headless BrowserWindow, stubs app lifecycle a
 
   assert.equal(shim.app.requestSingleInstanceLock(), true);
   assert.equal(shim.app.getName(), "chat-on-steroids");
-  assert.equal(shim.app.getPath("userData"), "/home/dev/.config/chat-on-steroids");
+  const expectedUserData =
+    process.platform === "win32"
+      ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "chat-on-steroids")
+      : "/home/dev/.config/chat-on-steroids";
+  assert.equal(shim.app.getPath("userData"), expectedUserData);
   assert.equal(shim.app.getPath("temp"), "/real/temp");
 
   shim.app.quit();

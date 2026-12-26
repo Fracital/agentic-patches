@@ -105,7 +105,7 @@ test("OpenCode native GUI overlay installs idempotently, backs up config, and re
   assert.ok(fs.existsSync(first.pluginDir));
   assert.ok(fs.existsSync(first.statePath));
   assert.equal(fs.readFileSync(`${configPath}.agentic-patches-opencode.bak`, "utf8"), original);
-  assert.equal(fs.statSync(`${configPath}.agentic-patches-opencode.bak`).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(`${configPath}.agentic-patches-opencode.bak`).mode & 0o777, 0o600);
   assert.deepEqual(scanJsonc(fs.readFileSync(configPath, "utf8")).value.plugins, ["existing-plugin", first.pluginDir]);
 
   const second = applyOpenCodePatches(opts);

@@ -125,7 +125,7 @@ test("config persistence (0600), state shape, and token rotation", async () => {
   const fx = setupFixture();
   try {
     const mode = fs.statSync(fx.configPath).mode & 0o777;
-    assert.equal(mode, 0o600);
+    if (process.platform !== "win32") assert.equal(mode, 0o600);
 
     const st = fx.manager.getState();
     assert.equal(st.mcpPath, "/mcp");
@@ -143,7 +143,7 @@ test("config persistence (0600), state shape, and token rotation", async () => {
     fx.manager.rotateToken();
     const full2 = fx.manager.getFullToken();
     assert.notEqual(full2.token, full1.token);
-    assert.equal(fs.statSync(fx.configPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(fx.configPath).mode & 0o777, 0o600);
   } finally {
     fs.rmSync(fx.tmp, { recursive: true, force: true });
   }

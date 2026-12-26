@@ -163,7 +163,7 @@ test("patchLanguageServerCustomModels checks, patches, is idempotent, verifies, 
     assert.equal(patchedRes.status, "patched");
     assert.equal(fs.existsSync(`${lsPath}.orig`), true);
     assert.equal(fs.readFileSync(`${lsPath}.orig`).equals(original), true);
-    assert.equal(fs.statSync(lsPath).mode & 0o777, 0o755);
+    if (process.platform !== "win32") assert.equal(fs.statSync(lsPath).mode & 0o777, 0o755);
 
     const onDisk = fs.readFileSync(lsPath);
     assert.deepEqual(

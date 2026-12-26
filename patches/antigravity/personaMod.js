@@ -2168,7 +2168,33 @@ function resolveMinimaxRegionEndpoints(region) {
   return { ...REGION_ENDPOINTS[resolveMinimaxRegion(region)] };
 }
 
+function getWin32ConfigRootDir() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
+  }
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches");
+}
+
+function getWin32StickerManifestPath() {
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  const patchDir = process.env.AGY_PATCH_DIR
+    ? path.resolve(process.env.AGY_PATCH_DIR)
+    : path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
+  return path.join(patchDir, "stickers", "stickers.json");
+}
+
 function getDefaultPersonaDirs() {
+  if (process.platform === "win32") {
+    const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+    const dirs = [
+      path.join(getWin32ConfigRootDir(), "personas"),
+      path.join(home, ".config", "agentic-patches", "personas"),
+      path.join(home, "src", "estrohelp", "internal", "persona"),
+      path.join(__dirname, "personas"),
+    ];
+    return [...new Set(dirs)];
+  }
   const home = process.env.HOME || os.homedir();
   return [
     path.join(home, ".config", "agentic-patches", "personas"),
@@ -2178,11 +2204,17 @@ function getDefaultPersonaDirs() {
 }
 
 function getDefaultMinimaxAuthPath() {
+  if (process.platform === "win32") {
+    return path.join(getWin32ConfigRootDir(), "minimax-auth.json");
+  }
   const home = process.env.HOME || os.homedir();
   return path.join(home, ".config", "agentic-patches", "minimax-auth.json");
 }
 
 function getDefaultMinimaxAccountsPath() {
+  if (process.platform === "win32") {
+    return path.join(getWin32ConfigRootDir(), "minimax-accounts.json");
+  }
   const home = process.env.HOME || os.homedir();
   return path.join(home, ".config", "agentic-patches", "minimax-accounts.json");
 }
@@ -2333,7 +2365,10 @@ function loadPersonas(dirs) {
         reasoning: Boolean(raw.reasoning),
         levels: Array.isArray(raw.levels) ? raw.levels.filter((x) => typeof x === "string") : [],
         thinking_off: Boolean(raw.thinking_off),
-        system,
+        system:
+          process.platform === "win32" && typeof system === "string" && system.includes("/home/dev/NekoWaifu-gif/stickers.json")
+            ? system.replace(/\/home\/dev\/NekoWaifu-gif\/stickers\.json/g, getWin32StickerManifestPath())
+            : system,
         primer: raw.primer && typeof raw.primer === "object" ? raw.primer : null,
         primers: Array.isArray(raw.primers) ? raw.primers : [],
         sourcePath: fullPath,
@@ -6861,7 +6896,9 @@ async function handleMinimaxProxyRequest({
     );
     if (fetchImpl === fetch) {
       try {
-        writeJsonFileAtomic0600("/tmp/minimax-waf405-last.json", {
+        writeJsonFileAtomic0600(
+          process.platform === "win32" ? path.join(os.tmpdir(), "minimax-waf405-last.json") : "/tmp/minimax-waf405-last.json",
+          {
           timestamp: new Date().toISOString(),
           modelId: resolvedModelId,
           accountId: accountId || "",

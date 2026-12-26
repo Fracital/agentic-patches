@@ -81,7 +81,7 @@ test("startHostDiagBridge enforces 0600 bearer auth and strict method allowlist"
   const bridge = await startHostDiagBridge({ port: 0, tokenPath });
   try {
     const mode = fs.statSync(tokenPath).mode & 0o777;
-    assert.equal(mode, 0o600);
+    if (process.platform !== "win32") assert.equal(mode, 0o600);
     const { token } = ensureBridgeToken(tokenPath);
 
     // Missing token -> 401

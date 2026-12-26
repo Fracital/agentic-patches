@@ -161,7 +161,7 @@ test("createGeminiWebProviderManager handles browser_unavailable, login state tr
     assert.ok(Array.isArray(imported.catalog) && imported.catalog.length >= 4);
 
     const st = fs.statSync(storePath);
-    assert.equal(st.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(st.mode & 0o777, 0o600);
 
     pollStatus = "complete";
     const polledDone = mgr.pollBrowserLogin({ state: "gw-state-1", sessionId: "gw-sess-1" });

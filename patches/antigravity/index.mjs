@@ -71,9 +71,33 @@ function copyFileAtomic(src, dst, mode = 0o644) {
 
 /** Ensure agy-agents and Linux agy-chrome-cdp CLI symlinks resolve cleanly across ~/.local/bin, ~/bin, and patchDir. */
 export function ensureCliSymlinks(patchDir = getAntigravityPatchDir()) {
-  const home = process.env.HOME || os.homedir();
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
   const homeBinDir = path.join(home, "bin");
   const linked = [];
+
+  if (process.platform === "win32") {
+    const target = path.join(SRC_DIR, "agy-agents.mjs");
+    if (fs.existsSync(target)) {
+      const localApp = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+      const wrapperContent = `@echo off\r\nnode "${target}" %*\r\n`;
+      const cmdTargets = [
+        path.join(localApp, "agentic-patches", "bin", "agy-agents.cmd"),
+        path.join(patchDir, "agy-agents.cmd"),
+      ];
+      for (const cmdPath of cmdTargets) {
+        try {
+          fs.mkdirSync(path.dirname(cmdPath), { recursive: true });
+          let prev = null;
+          try { prev = fs.readFileSync(cmdPath, "utf8"); } catch {}
+          if (prev !== wrapperContent) {
+            fs.writeFileSync(cmdPath, wrapperContent, "ascii");
+          }
+          linked.push(cmdPath);
+        } catch {}
+      }
+    }
+    return linked;
+  }
 
   const linkOne = (target, linkPaths) => {
     if (!fs.existsSync(target)) return;
@@ -125,10 +149,11 @@ function discoverHubServerLanguageServers() {
   const hubBinDir = path.join(home, ".antigravity-hub-server", "bin");
   if (!fs.existsSync(hubBinDir)) return [];
   const found = [];
+  const lsName = process.platform === "win32" ? "language_server.exe" : "language_server";
   try {
     for (const ent of fs.readdirSync(hubBinDir, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue;
-      const lsPath = path.join(hubBinDir, ent.name, "language_server");
+      const lsPath = path.join(hubBinDir, ent.name, lsName);
       if (fs.existsSync(lsPath)) found.push(lsPath);
     }
   } catch {}
@@ -311,7 +336,8 @@ export function registerKaliMcp(opts = {}) {
   let obj = {};
   if (fs.existsSync(filePath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const rawText = fs.readFileSync(filePath, "utf8");
+      const parsed = process.platform === "win32" ? (rawText.trim() ? JSON.parse(rawText) : {}) : JSON.parse(rawText);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         obj = parsed;
       } else {
@@ -361,7 +387,11 @@ export function applyAntigravityPatches(opts = {}) {
         {
           asarPath: path.resolve(opts.asarPath),
           resourcesDir: path.dirname(path.resolve(opts.asarPath)),
-          languageServerPath: path.join(path.dirname(path.resolve(opts.asarPath)), "bin", "language_server"),
+          languageServerPath: path.join(
+            path.dirname(path.resolve(opts.asarPath)),
+            "bin",
+            process.platform === "win32" ? "language_server.exe" : "language_server"
+          ),
         },
       ]
     : discoverAntigravityInstallations();

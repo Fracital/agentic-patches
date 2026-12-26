@@ -359,17 +359,27 @@ function execFilePromise(bin, args, opts = {}) {
 }
 
 function createRemoteMcpManager(options = {}) {
+  const isWin = process.platform === "win32";
+  const home = os.homedir();
+  const winAppData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  const winLocalAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const configPath =
     options.configPath ||
-    path.join(os.homedir(), ".config", "antigravity-patch", "remote-mcp.json");
+    (isWin
+      ? path.join(winAppData, "antigravity-patch", "remote-mcp.json")
+      : path.join(home, ".config", "antigravity-patch", "remote-mcp.json"));
   const stickersManifestPath = options.stickersManifestPath || defaultStickersManifestPath();
   const stickerDirs = Array.isArray(options.stickerDirs) && options.stickerDirs.length > 0
     ? options.stickerDirs
     : defaultStickerDirs();
-  const agyAgentsBin = options.agyAgentsBin || "/home/dev/.local/bin/agy-agents";
+  const agyAgentsBin =
+    options.agyAgentsBin ||
+    (isWin
+      ? path.join(winLocalAppData, "agentic-patches", "bin", "agy-agents.cmd")
+      : path.join(home, ".local", "bin", "agy-agents"));
   const defaultAllowedRoots = Array.isArray(options.defaultAllowedRoots) && options.defaultAllowedRoots.length > 0
     ? options.defaultAllowedRoots
-    : ["/home/dev/src"];
+    : [isWin ? path.join(process.env.USERPROFILE || home, "Documents") : path.join(home, "src")];
   const globalClaudeMdPath = options.globalClaudeMdPath || DEFAULT_GLOBAL_CLAUDE_MD;
 
   const config = {
@@ -974,7 +984,10 @@ function createRemoteMcpManager(options = {}) {
         const { resolvedPath: cwd, allowedRoot } = resolveJailedPath(cwdInput, { mustExist: true });
         const hint = getProjectHintForWorkspaceTool(session, cwd, allowedRoot);
         const timeoutMs = Math.min(60000, Math.max(100, Number(args.timeoutMs) || 15000));
-        const res = await execFilePromise("/bin/bash", ["-lc", command], { cwd, timeout: timeoutMs });
+        const res =
+          process.platform === "win32"
+            ? await execFilePromise("powershell.exe", ["-NoProfile", "-Command", command], { cwd, timeout: timeoutMs })
+            : await execFilePromise("/bin/bash", ["-lc", command], { cwd, timeout: timeoutMs });
         const payload = {
           cwd,
           exitCode: res.exitCode,

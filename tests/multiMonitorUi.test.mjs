@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const UI_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/multiMonitorUi.js");
+const UI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/multiMonitorUi.js");
 const ui = require(UI_PATH);
 
 function createMockElement(tagName, namespaceURI = null) {

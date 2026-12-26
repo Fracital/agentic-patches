@@ -21,6 +21,12 @@ function homeDir() {
 
 function patchDir() {
   if (process.env.AGY_PATCH_DIR) return path.resolve(process.env.AGY_PATCH_DIR);
+  if (process.platform === "win32") {
+    return path.join(
+      process.env.LOCALAPPDATA || path.join(homeDir(), "AppData", "Local"),
+      "antigravity-patch"
+    );
+  }
   return path.join(
     process.env.XDG_DATA_HOME || path.join(homeDir(), ".local", "share"),
     "antigravity-patch"
@@ -36,6 +42,12 @@ function daemonDir() {
 
 function hostStateDir() {
   if (process.env.AGY_HOST_STATE) return path.resolve(process.env.AGY_HOST_STATE);
+  if (process.platform === "win32") {
+    return path.join(
+      process.env.LOCALAPPDATA || path.join(homeDir(), "AppData", "Local"),
+      "agy-host"
+    );
+  }
   return path.join(
     process.env.XDG_STATE_HOME || path.join(homeDir(), ".local", "state"),
     "agy-host"

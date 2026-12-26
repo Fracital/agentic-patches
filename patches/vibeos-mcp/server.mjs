@@ -163,7 +163,11 @@ class StdioMcpUpstream {
       this.rl = null;
     }
     if (this.child) {
+      try { this.child.stdin?.destroy?.(); } catch {}
+      try { this.child.stdout?.destroy?.(); } catch {}
+      try { this.child.stderr?.destroy?.(); } catch {}
       try { this.child.kill("SIGTERM"); } catch {}
+      try { this.child.unref?.(); } catch {}
       this.child = null;
     }
   }
@@ -2874,6 +2878,7 @@ export function createHttpServer(options = {}) {
             clearInterval(keepalive);
           }
         }, 25000);
+        if (typeof keepalive.unref === "function") keepalive.unref();
         req.on("close", () => clearInterval(keepalive));
         return undefined;
       }
@@ -2984,6 +2989,7 @@ export function createHttpServer(options = {}) {
       if (server) {
         const srv = server;
         server = null;
+        if (typeof srv.closeAllConnections === "function") srv.closeAllConnections();
         await new Promise((resolve) => srv.close(() => resolve()));
       }
       return this.getState();

@@ -166,7 +166,7 @@ test("Claude remote pool sync merges incomplete profiles and preserves conflicti
     assert.equal(merged.email, "partial@example.com");
     assert.equal(merged.oauth.accessToken, "sk-ant-oat-partial-refreshed");
     assert.equal(merged.cookies[0].value, "sk-ant-sid-partial");
-    assert.equal(fs.statSync(mgr.getProfileSessionPath("partial")).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(mgr.getProfileSessionPath("partial")).mode & 0o777, 0o600);
 
     mgr.extractRemoteBundle({ profiles: { partial: remote({
       name: "partial", sessionKey: "sk-ant-sid-rotated-partial",

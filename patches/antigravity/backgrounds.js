@@ -694,7 +694,7 @@
           float rnd = hash21(id + fl * 31.7);
           if (rnd > 0.86) {
             float tw = 0.6 + 0.4 * sin(u_time * (2.0 + rnd * 4.0) + rnd * 20.0);
-            float star = smoothstep(0.18, 0.0, length(f)) * tw;
+            float star = (1.0 - smoothstep(0.0, 0.18, length(f))) * tw;
             col = mix(col, mix(u_ribbon, vec3(1.0), 0.5), clamp(star * (0.9 / fl), 0.0, 1.0));
           }
         }
@@ -724,7 +724,7 @@
         pl += 0.18 * u_pointer_strength * exp(-length(uv - u_mouse) * 4.2);
         float scan = 0.85 + 0.15 * sin(uv.y * u_res.y * 1.1);
         vec3 col = mix(u_bg, mix(u_c3, u_ribbon, clamp(pl, 0.0, 1.0)), 0.8) * scan;
-        float vig = smoothstep(1.35, 0.45, length(p));
+        float vig = 1.0 - smoothstep(0.45, 1.35, length(p));
         gl_FragColor = vec4(col * vig, 1.0);
       }`,
     topography: `${FRAG_HEADER}
@@ -733,7 +733,7 @@
         float h = fbm(uv + vec2(u_time * (u_param.y * 0.35), -u_time * (u_param.y * 0.22)));
         h += 0.32 * u_pointer_strength * exp(-length(v_uv - u_mouse) * 4.0);
         float lines = abs(fract(h * 14.0) - 0.5);
-        float contour = smoothstep(0.08, 0.015, lines);
+        float contour = 1.0 - smoothstep(0.015, 0.08, lines);
         vec3 col = mix(u_bg, mix(u_c3, u_ribbon, clamp(h, 0.0, 1.0)), contour * 0.85);
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -875,7 +875,7 @@
         float dust = 0.0;
         if (sr > 0.945) {
           float tw = 0.45 + 0.55 * sin(u_time * (0.9 + sr * 2.0) + sr * 40.0);
-          dust = smoothstep(0.14, 0.0, length(sf)) * tw * 0.28;
+          dust = (1.0 - smoothstep(0.0, 0.14, length(sf))) * tw * 0.28;
         }
 
         // Alpha-over compositing preserves vivid contrast for any bgColor + ribbonColor pair.
@@ -892,7 +892,7 @@
           float y = 0.16 + fi * 0.135;
           y += 0.055 * sin(uv.x * (5.0 * u_param.x) + u_time * (u_param.y + fi * 0.08) + fi * 1.1);
           y += (0.045 * u_pointer_strength) * exp(-abs(uv.x - u_mouse.x) * 4.0) * (u_mouse.y - 0.5);
-          float line = smoothstep(0.014, 0.002, abs(uv.y - y));
+          float line = 1.0 - smoothstep(0.002, 0.014, abs(uv.y - y));
           col = mix(col, mix(u_c3, u_ribbon, fi / 5.0), clamp(line * 0.8, 0.0, 1.0));
         }
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -1062,7 +1062,7 @@
         var dust = 0.0;
         if (sr > 0.945) {
           let tw = 0.45 + 0.55 * sin(u.time * (0.9 + sr * 2.0) + sr * 40.0);
-          dust = smoothstep(0.14, 0.0, length(sf)) * tw * 0.28;
+          dust = (1.0 - smoothstep(0.0, 0.14, length(sf))) * tw * 0.28;
         }
 
         var col = u.bg.rgb * (1.0 - alphaSum) + accum;
@@ -1351,7 +1351,7 @@
           let rnd = hash21(id + vec2<f32>(fl * 31.7));
           if (rnd > 0.86) {
             let tw = 0.6 + 0.4 * sin(u.time * (2.0 + rnd * 4.0) + rnd * 20.0);
-            let star = smoothstep(0.18, 0.0, length(f)) * tw;
+            let star = (1.0 - smoothstep(0.0, 0.18, length(f))) * tw;
             col = mix(col, mix(u.ribbon.rgb, vec3<f32>(1.0), 0.5), clamp(star * (0.9 / fl), 0.0, 1.0));
           }
         }
@@ -1383,7 +1383,7 @@
         pl = pl + 0.18 * u.pointerStrength * exp(-length(uv - u.mouse) * 4.2);
         let scan = 0.85 + 0.15 * sin(uv.y * u.res.y * 1.1);
         let col = mix(u.bg.rgb, mix(u.c3.rgb, u.ribbon.rgb, clamp(pl, 0.0, 1.0)), 0.8) * scan;
-        let vig = smoothstep(1.35, 0.45, length(p));
+        let vig = 1.0 - smoothstep(0.45, 1.35, length(p));
         return vec4<f32>(col * vig, 1.0);
       }`,
     topography: `${WGSL_HEADER}
@@ -1393,7 +1393,7 @@
         var h = fbm(uv + vec2<f32>(u.time * (u.param.y * 0.35), -u.time * (u.param.y * 0.22)));
         h = h + 0.32 * u.pointerStrength * exp(-length(in.uv - u.mouse) * 4.0);
         let lines = abs(fract(h * 14.0) - 0.5);
-        let contour = smoothstep(0.08, 0.015, lines);
+        let contour = 1.0 - smoothstep(0.015, 0.08, lines);
         let col = mix(u.bg.rgb, mix(u.c3.rgb, u.ribbon.rgb, clamp(h, 0.0, 1.0)), contour * 0.85);
         return vec4<f32>(col, 1.0);
       }`,
@@ -1407,7 +1407,7 @@
           var y = 0.16 + fi * 0.135;
           y = y + 0.055 * sin(uv.x * (5.0 * u.param.x) + u.time * (u.param.y + fi * 0.08) + fi * 1.1);
           y = y + (0.045 * u.pointerStrength) * exp(-abs(uv.x - u.mouse.x) * 4.0) * (u.mouse.y - 0.5);
-          let line = smoothstep(0.014, 0.002, abs(uv.y - y));
+          let line = 1.0 - smoothstep(0.002, 0.014, abs(uv.y - y));
           col = mix(col, mix(u.c3.rgb, u.ribbon.rgb, fi / 5.0), clamp(line * 0.8, 0.0, 1.0));
         }
         return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
@@ -1613,14 +1613,27 @@
       return true;
     }
 
-    function ensureWebGPUPipeline(key) {
+    async function ensureWebGPUPipeline(key) {
       if (!wgpuDevice || !wgpuBindGroupLayout) return null;
       const cached = wgpuPipelines.get(key);
       if (cached) return cached;
       const code = wgslShaders[key];
       if (!code) return null;
       try {
+        const hasErrorScope =
+          typeof wgpuDevice.pushErrorScope === "function" &&
+          typeof wgpuDevice.popErrorScope === "function";
+        if (hasErrorScope) wgpuDevice.pushErrorScope("validation");
         const mod = wgpuDevice.createShaderModule({ code });
+        if (typeof mod.getCompilationInfo === "function") {
+          const info = await mod.getCompilationInfo();
+          if (Array.isArray(info?.messages) && info.messages.some((m) => m?.type === "error")) {
+            if (hasErrorScope) {
+              try { await wgpuDevice.popErrorScope(); } catch {}
+            }
+            return null;
+          }
+        }
         const layout = wgpuDevice.createPipelineLayout({ bindGroupLayouts: [wgpuBindGroupLayout] });
         const pipeline = wgpuDevice.createRenderPipeline({
           layout,
@@ -1632,6 +1645,10 @@
           },
           primitive: { topology: "triangle-list" },
         });
+        if (hasErrorScope) {
+          const valErr = await wgpuDevice.popErrorScope();
+          if (valErr) return null;
+        }
         wgpuPipelines.set(key, pipeline);
         return pipeline;
       } catch {
@@ -1680,7 +1697,7 @@
         wgpuBindGroup = bg;
         wgpuPipelines = new Map();
 
-        if (!ensureWebGPUPipeline(shaderKey)) {
+        if (!(await ensureWebGPUPipeline(shaderKey)) || epoch !== initEpoch) {
           wgpuDevice = null;
           wgpuCtx = null;
           return false;
@@ -1899,7 +1916,7 @@
 
     function renderWebGPU() {
       if (!wgpuDevice || !wgpuCtx || !canvas) return;
-      const pipeline = ensureWebGPUPipeline(shaderKey);
+      const pipeline = wgpuPipelines.get(shaderKey);
       if (!pipeline) return;
       const rib = palette.ribbon || palette.main;
       const d = wgpuUniformData;
@@ -2203,7 +2220,7 @@
         }
         glStaticUniformsDirty = true;
         if (wgpuDevice && wgpuCtx) {
-          if (!ensureWebGPUPipeline(shaderKey)) {
+          if (!(await ensureWebGPUPipeline(shaderKey))) {
             dispose();
             self.postMessage({ type: "need-webgl-canvas" });
             return;
@@ -3279,9 +3296,26 @@
       const msg = ev.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "alive") {
-        // Worker booted cleanly (not blocked by CSP); give GPU init plenty of time.
+        // Worker booted cleanly (not blocked by CSP); arm a secondary GPU-init timeout so
+        // a stalled WebGPU/D3D12 adapter on Windows still falls back cleanly instead of hanging.
         clearWorkerReadyTimer();
         localAlive = true;
+        workerReadyTimer = setTimeout(() => {
+          workerReadyTimer = null;
+          if (!isStillRelevant() || committed) return;
+          cancelPendingWorker();
+          if (!modEnabled || config.id === "none") return;
+          const currentOpt = getOption(config.id);
+          if (currentOpt.shader === "wallpaper") return;
+          if (!disableWebGPU && startWorkerRenderer(currentOpt, { disableWebGPU: true, gen: myGen })) {
+            return;
+          }
+          if (!force2DFallback && startWorkerRenderer(currentOpt, { force2DFallback: true, disableWebGPU: true, gen: myGen })) {
+            return;
+          }
+          applyMainThreadRenderer(currentOpt, myGen);
+          syncLoopState();
+        }, 4000);
         return;
       }
       if (msg.type === "ready" || msg.type === "status" || msg.type === "backend") {

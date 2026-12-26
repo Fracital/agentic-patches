@@ -75,7 +75,11 @@ function startStubService() {
       resolve({
         port,
         baseUrl: `http://127.0.0.1:${port}/v1`,
-        close: () => new Promise((done) => server.close(done)),
+        close: () =>
+          new Promise((done) => {
+            server.closeAllConnections?.();
+            server.close(done);
+          }),
       });
     });
   });
@@ -180,6 +184,7 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
     process.env.VIBEOS_TOKEN = "test-token";
 
     const server = createHttpServer({ port: 0, token: "owner-token", upstreams: [] });
+    try {
     await server.start();
     const { port } = server.getState();
     const base = `http://127.0.0.1:${port}`;
@@ -219,8 +224,9 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
     assert.ok(resource.resource.endsWith("/mcp"));
     const as = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
     assert.ok(as.authorization_endpoint.endsWith("/oauth/authorize"));
-
-    await server.stop();
+    } finally {
+      await server.stop();
+    }
   } finally {
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
     else process.env.VIBEOS_BASE_URL = previousBase;
@@ -245,6 +251,7 @@ test("vibeos-mcp completes full ChatGPT OAuth 2.1 PKCE S256 flow and connector c
     assert.equal(connectorCfg.connector.mcpServers.vibeos.url, `${publicUrl}/mcp`);
 
     const server = createHttpServer({ port: 0, token: "owner-token", publicUrl, upstreams: [] });
+    try {
     await server.start();
     const { port } = server.getState();
     const base = `http://127.0.0.1:${port}`;
@@ -325,8 +332,9 @@ test("vibeos-mcp completes full ChatGPT OAuth 2.1 PKCE S256 flow and connector c
     assert.equal(mcpRes.status, 200);
     const mcpJson = await mcpRes.json();
     assert.equal(mcpJson.result.serverInfo.name, "vibeos-mcp");
-
-    await server.stop();
+    } finally {
+      await server.stop();
+    }
   } finally {
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
     else process.env.VIBEOS_BASE_URL = previousBase;
@@ -371,6 +379,7 @@ rl.on("line", (line) => {
         { name: "missing", command: path.join(tmpDir, "does-not-exist"), args: [] },
       ],
     });
+    try {
     await server.start();
     const { port } = server.getState();
     const base = `http://127.0.0.1:${port}`;
@@ -413,8 +422,9 @@ rl.on("line", (line) => {
     assert.equal(fakeStatus.tool_count, 1);
     assert.equal(missingStatus.ok, false);
     assert.match(missingStatus.error, /missing/);
-
-    await server.stop();
+    } finally {
+      await server.stop();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;

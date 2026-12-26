@@ -344,7 +344,7 @@ test("openVisibleSignIn reuses the same profile dir visibly, persists 0600 metad
     // Metadata file exists with 0600 permissions and survives restart in a new manager instance.
     const metaPath = resolveProviderMetaPath(tmpDir, "chatgpt");
     const st = fs.statSync(metaPath);
-    assert.equal(st.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(st.mode & 0o777, 0o600);
 
     const mgr2 = createWebProviderSessions({
       userDataDir: tmpDir,
@@ -376,10 +376,10 @@ test("saveSession and loadSession round-trip metadata with mode 0600", () => {
 
     const metaPath = resolveProviderMetaPath(tmpDir, "gemini");
     const metaStat = fs.statSync(metaPath);
-    assert.equal(metaStat.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(metaStat.mode & 0o777, 0o600);
 
     const profileStat = fs.statSync(resolveProviderProfileDir(tmpDir, "gemini"));
-    assert.equal(profileStat.mode & 0o777, 0o700);
+    if (process.platform !== "win32") assert.equal(profileStat.mode & 0o777, 0o700);
 
     const reloaded = mgr.loadSession("gemini");
     assert.equal(reloaded.provider, "gemini");

@@ -1747,9 +1747,9 @@ test("buildLocalCredentialBundle and extractRemoteCredentialBundle round-trip cl
     assert.equal(fs.existsSync(dstSessPath), true);
     assert.equal(fs.existsSync(dstCredsPath), true);
     assert.equal(fs.existsSync(path.join(dstClaudeState, "escape")), false);
-    assert.equal(fs.statSync(dstStatePath).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(dstSessPath).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(dstCredsPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(dstStatePath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(dstSessPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(dstCredsPath).mode & 0o777, 0o600);
   } finally {
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
@@ -1841,7 +1841,7 @@ test("claudeCustomPatches auto-exports decrypted oauth:tokenCacheV2 and cookies 
 
     const savedPath = path.join(stateDir, "profiles", "default", "session.json");
     assert.equal(fs.existsSync(savedPath), true);
-    assert.equal(fs.statSync(savedPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(savedPath).mode & 0o777, 0o600);
     const saved = JSON.parse(fs.readFileSync(savedPath, "utf8"));
     assert.equal(saved.oauth.accessToken, "sk-ant-oat01-decrypted-token-123456");
     assert.equal(saved.email, "dev@example.com");
@@ -2675,8 +2675,8 @@ test("remote SSH sync pulls devbox claudePool and plan-usage-history.json automa
     const syncedUsagePath = path.join(fedoraClaudeCfg, "plan-usage-history.json");
     assert.equal(fs.existsSync(syncedSessPath), true);
     assert.equal(fs.existsSync(syncedUsagePath), true);
-    assert.equal(fs.statSync(syncedSessPath).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(syncedUsagePath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(syncedSessPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(syncedUsagePath).mode & 0o777, 0o600);
 
     const fedoraStatus = fedoraMgr.getStatus();
     const syncedClaude = fedoraStatus.profiles.find((p) => p.name === "claude-default");
@@ -2838,7 +2838,7 @@ test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidir
 
     const autoSessPath = path.join(fedoraClaudeState, "profiles", "desktop-auto", "session.json");
     assert.equal(fs.existsSync(autoSessPath), true);
-    assert.equal(fs.statSync(autoSessPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(autoSessPath).mode & 0o777, 0o600);
 
     const fedoraMgr = new AccountProxyManager();
     const fedoraPreStatus = fedoraMgr.getStatus();
