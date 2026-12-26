@@ -384,3 +384,59 @@ test("agent_mail_reply rejects a directory path", async () => {
     cleanup();
   }
 });
+
+test("tools/list includes agent_mail_send and dry_run validates contact and returns grant", async () => {
+  const { env, cleanup } = makeTempMailState();
+  try {
+    const listResp = await handleRpcMessage({ jsonrpc: "2.0", id: 19, method: "tools/list" }, env);
+    assert.deepEqual(listResp.result.tools.map((t) => t.name), [
+      "agent_mail_inbox",
+      "agent_mail_reply",
+      "agent_mail_send",
+    ]);
+
+    const bad = await handleRpcMessage(
+      {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: { name: "agent_mail_send", arguments: { to: "nobody@example.com", subject: "test", body: "hi" } },
+      },
+      env
+    );
+    assert.equal(bad.result.isError, false);
+    const badData = JSON.parse(bad.result.content[0].text);
+    assert.equal(badData.ok, false);
+    assert.equal(badData.failed_check, "contact");
+    assert.equal(badData.nothing_sent, true);
+
+    const dry = await handleRpcMessage(
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "agent_mail_send",
+          arguments: {
+            to: "scott@cloudflare.com",
+            subject: "Authorization request: KrunkNative research tooling",
+            body: "Hey Scott, asking for authorization for our own product research on Krunker and FRVR games.",
+            conversation_id: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
+            dry_run: true,
+          },
+        },
+      },
+      env
+    );
+    assert.equal(dry.result.isError, false);
+    const dryData = JSON.parse(dry.result.content[0].text);
+    assert.equal(dryData.ok, true);
+    assert.equal(dryData.dry_run, true);
+    assert.equal(dryData.nothing_sent, true);
+    assert.equal(dryData.to, "scott@cloudflare.com");
+    assert.equal(dryData.grant, SAMPLE_GRANT);
+    assert.match(dryData.prompt_sha256, /^[0-9a-f]{64}$/);
+  } finally {
+    cleanup();
+  }
+});
