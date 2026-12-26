@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -625,9 +626,18 @@ test("vibeos-mcp supports concurrent per-project routing and initialize instruct
 test("vibeos-mcp git commit signs via SSH, blocks AI attribution, and blocks github2 push", async () => {
   const stub = await startStubService();
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "vibeos-git-sign-"));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "vibeos-git-home-"));
+  const previousHome = process.env.HOME;
   const previousBase = process.env.VIBEOS_BASE_URL;
   const previousToken = process.env.VIBEOS_TOKEN;
   try {
+    process.env.HOME = tmpHome;
+    fs.mkdirSync(path.join(tmpHome, ".ssh"), { recursive: true });
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(tmpHome, ".ssh", "id_projects_rsa")]);
+    const publicKey = fs.readFileSync(path.join(tmpHome, ".ssh", "id_projects_rsa.pub"), "utf8").trim().split(/\s+/).slice(0, 2).join(" ");
+    const allowedSignersPath = path.join(tmpHome, ".ssh", "allowed_signers");
+    fs.writeFileSync(allowedSignersPath, `test@example.com ${publicKey}\n`);
+    fs.writeFileSync(path.join(tmpHome, ".gitconfig"), `[gpg "ssh"]\n\tallowedSignersFile = ${allowedSignersPath}\n`);
     process.env.VIBEOS_BASE_URL = stub.baseUrl;
     process.env.VIBEOS_TOKEN = "test-token";
 
@@ -639,7 +649,7 @@ test("vibeos-mcp git commit signs via SSH, blocks AI attribution, and blocks git
         name: "vibeos_bash",
         arguments: {
           cwd: tmpRepo,
-          command: "git init -b main && git remote add origin git@github2:e9x/test.git && echo hi > a.txt",
+          command: "git init -b main && git config user.name 'Test User' && git config user.email test@example.com && git remote add origin git@github2:e9x/test.git && echo hi > a.txt",
         },
       },
     });
@@ -689,6 +699,9 @@ test("vibeos-mcp git commit signs via SSH, blocks AI attribution, and blocks git
     else process.env.VIBEOS_BASE_URL = previousBase;
     if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
     else process.env.VIBEOS_TOKEN = previousToken;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
     await stub.close();
   }
 });
