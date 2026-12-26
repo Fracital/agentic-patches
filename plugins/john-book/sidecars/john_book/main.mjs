@@ -41,12 +41,15 @@ const VALID_KINDS = new Set(['john', 'john-of-all-johns', 'idea', 'note', 'dispa
 const VALID_BAR_STATUS = new Set(['shame', 'grinding', 'proud']);
 const ACTIVE_BUILDER_STATUSES = new Set(['working', 'running', 'active', 'in_progress', 'dispatched']);
 const PNG_HEADERS = { 'Cache-Control': 'private, max-age=3600' };
-const MAX_TRANSCRIPT_CACHE = 256;
+const MAX_TRANSCRIPT_CACHE = 2048;
 const TRANSCRIPT_CHUNK_BYTES = 512 * 1024;
 const MAX_TRANSCRIPT_STEPS = 300;
 const RECENT_BOOK_CACHE_TTL_MS = 15_000;
 const MAX_PASS_TIMESTAMPS = 200;
-const MAX_SWARM_BOARD_MESSAGES = 200;
+const MAX_SWARM_BOARD_MESSAGES = 40;
+const MAX_SWARM_BOARD_TEXT_CHARS = 400;
+const SWARM_META_CACHE = new Map();
+const MAX_SWARM_META_CACHE = 64;
 const FIVE_MIN_MS = 5 * 60 * 1000;
 const TEN_MIN_MS = 10 * 60 * 1000;
 const ACTIVE_WINDOW_MS = 90 * 1000;
@@ -344,7 +347,32 @@ function readSwarmMeta(appData, convId) {
   let boardLatestMs = 0;
 
   const membersPath = brainDirPath(appData, convId, '.system_generated', 'swarm', 'members.json');
-  if (membersPath && existsSync(membersPath) && isWithinBrain(appData, membersPath)) {
+  const boardPath = brainDirPath(appData, convId, '.system_generated', 'swarm', 'board.jsonl');
+  let membersSig = '';
+  let boardSig = '';
+  try {
+    if (membersPath && isWithinBrain(appData, membersPath)) {
+      const mst = statSync(membersPath);
+      if (mst.isFile()) membersSig = `${mst.mtimeMs}:${mst.size}`;
+    }
+  } catch {}
+  try {
+    if (boardPath && isWithinBrain(appData, boardPath)) {
+      const bst = statSync(boardPath);
+      if (bst.isFile()) {
+        boardMtimeMs = bst.mtimeMs || 0;
+        boardSig = `${bst.mtimeMs}:${bst.size}`;
+      }
+    }
+  } catch {}
+
+  const metaCacheKey = `${appData}\0${convId}`;
+  const cachedMeta = SWARM_META_CACHE.get(metaCacheKey);
+  if (cachedMeta && cachedMeta.membersSig === membersSig && cachedMeta.boardSig === boardSig) {
+    return cachedMeta.value;
+  }
+
+  if (membersSig && membersPath) {
     try {
       const parsed = JSON.parse(readFileSync(membersPath, 'utf-8'));
       if (parsed && typeof parsed.members === 'object' && parsed.members !== null) {
@@ -355,11 +383,8 @@ function readSwarmMeta(appData, convId) {
     }
   }
 
-  const boardPath = brainDirPath(appData, convId, '.system_generated', 'swarm', 'board.jsonl');
-  if (boardPath && existsSync(boardPath) && isWithinBrain(appData, boardPath)) {
+  if (boardSig && boardPath) {
     try {
-      const st = statSync(boardPath);
-      boardMtimeMs = st.mtimeMs || 0;
       const text = readFileSync(boardPath, 'utf-8');
       const lines = text.split('\n').filter((line) => line.trim().length > 0);
       swarmHead = lines.length;
@@ -382,7 +407,7 @@ function readSwarmMeta(appData, convId) {
               : i + 1;
           if (time && seq > 0) seqTimes[seq] = time;
           if (i < startIdx) continue;
-          const msgText =
+          const rawMsgText =
             typeof obj.text === 'string'
               ? obj.text
               : typeof obj.message === 'string'
@@ -390,7 +415,11 @@ function readSwarmMeta(appData, convId) {
                 : typeof obj.content === 'string'
                   ? obj.content
                   : '';
-          if (!msgText.trim()) continue;
+          if (!rawMsgText.trim()) continue;
+          const msgText =
+            rawMsgText.length > MAX_SWARM_BOARD_TEXT_CHARS
+              ? `${rawMsgText.slice(0, MAX_SWARM_BOARD_TEXT_CHARS - 3)}...`
+              : rawMsgText;
           const agent =
             typeof obj.agent === 'string' && obj.agent.trim()
               ? obj.agent.trim()
@@ -426,7 +455,26 @@ function readSwarmMeta(appData, convId) {
     }
   }
 
-  return { swarmMembers, swarmHead, swarmBoard, seqTimes, boardMtimeMs, boardLatestMs };
+  const visibleMembers = {};
+  for (const [mName, mVal] of Object.entries(swarmMembers)) {
+    if (mVal && mVal.killed === true) continue;
+    visibleMembers[mName] = mVal;
+  }
+  const result = {
+    swarmMembers: visibleMembers,
+    allSwarmMembers: swarmMembers,
+    swarmHead,
+    swarmBoard,
+    seqTimes,
+    boardMtimeMs,
+    boardLatestMs,
+  };
+  if (SWARM_META_CACHE.size >= MAX_SWARM_META_CACHE) {
+    const oldest = SWARM_META_CACHE.keys().next().value;
+    if (oldest !== undefined) SWARM_META_CACHE.delete(oldest);
+  }
+  SWARM_META_CACHE.set(metaCacheKey, { membersSig, boardSig, value: result });
+  return result;
 }
 
 function capTranscriptSteps(steps, maxSteps = MAX_TRANSCRIPT_STEPS) {
@@ -458,6 +506,9 @@ function readTranscriptStats(filePath) {
 
   const cached = transcriptCache.get(filePath);
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    // Refresh insertion order for LRU behavior so large swarms do not thrash.
+    transcriptCache.delete(filePath);
+    transcriptCache.set(filePath, cached);
     return cached;
   }
 
@@ -975,7 +1026,15 @@ function buildBookPayload(appData, convId, precomputed) {
   const bookInfo = precomputed || readBook(appData, convId);
   const { exists, fileMtimeMs, fileBirthtimeMs } = bookInfo;
   let book = bookInfo.data;
-  const { swarmMembers, swarmHead, swarmBoard, seqTimes, boardMtimeMs, boardLatestMs } = readSwarmMeta(appData, convId);
+  const {
+    swarmMembers,
+    allSwarmMembers,
+    swarmHead,
+    swarmBoard,
+    seqTimes,
+    boardMtimeMs,
+    boardLatestMs,
+  } = readSwarmMeta(appData, convId);
   if (book && Array.isArray(book.entries) && book.entries.length > 0) {
     let hydrated = false;
     const nextEntries = book.entries.map((entry) => {
@@ -991,7 +1050,7 @@ function buildBookPayload(appData, convId, precomputed) {
     });
     if (hydrated) book = { ...book, entries: nextEntries };
   }
-  const telemetry = computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, {
+  const telemetry = computeTelemetry(appData, convId, book, allSwarmMembers || swarmMembers, fileBirthtimeMs, {
     fileMtimeMs,
     boardMtimeMs,
     boardLatestMs,
