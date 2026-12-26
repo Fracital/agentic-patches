@@ -2173,6 +2173,7 @@ function getDefaultPersonaDirs() {
   return [
     path.join(home, ".config", "agentic-patches", "personas"),
     path.join(home, "src", "estrohelp", "internal", "persona"),
+    path.join(__dirname, "personas"),
   ];
 }
 

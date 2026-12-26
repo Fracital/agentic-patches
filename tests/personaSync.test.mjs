@@ -118,3 +118,29 @@ test("REMOTE_SYNC_PY compiles cleanly and includes personaFiles", () => {
   });
   assert.equal(res.status, 0, res.stderr || "python3 compile failed");
 });
+
+test("bundled kali-epsilon.json loads from default dirs with empty HOME and syncs to patchDir", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-bundled-personas-"));
+  const patchDir = path.join(tmpDir, "patch-dir");
+  try {
+    await withEnv({ HOME: tmpDir }, async () => {
+      const dirs = personaMod.getDefaultPersonaDirs();
+      const bundledDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/personas");
+      assert.ok(dirs.includes(bundledDir), `expected ${bundledDir} in default persona dirs`);
+
+      const loaded = personaMod.loadPersonas();
+      const byId = new Map(loaded.map((p) => [p.id, p]));
+      assert.ok(byId.has("kali-epsilon"), "expected bundled kali-epsilon");
+      assert.ok(byId.has("kali-neon"), "expected synthesized kali-neon");
+      assert.equal(byId.get("kali-neon").pickerHidden, false);
+      assert.ok(byId.has("kali-helium"), "expected synthesized kali-helium");
+      assert.equal(byId.get("kali-helium").pickerHidden, false);
+
+      const { syncRuntimePatchDir } = await import("../patches/antigravity/index.mjs");
+      syncRuntimePatchDir(patchDir);
+      assert.equal(fs.existsSync(path.join(patchDir, "personas", "kali-epsilon.json")), true);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

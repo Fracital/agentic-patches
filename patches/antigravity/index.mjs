@@ -195,6 +195,23 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
       updated.push(dst);
     }
   }
+  const bundledPersonasDir = path.join(SRC_DIR, "personas");
+  if (fs.existsSync(bundledPersonasDir)) {
+    for (const ent of fs.readdirSync(bundledPersonasDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith(".json")) continue;
+      const src = path.join(bundledPersonasDir, ent.name);
+      const dst = path.join(patchDir, "personas", ent.name);
+      const srcBuf = fs.readFileSync(src);
+      let same = false;
+      try {
+        same = fs.readFileSync(dst).equals(srcBuf);
+      } catch {}
+      if (!same) {
+        copyFileAtomic(src, dst, 0o644);
+        updated.push(dst);
+      }
+    }
+  }
   if (updated.some((p) => path.basename(p) === "multiMonitor.js")) {
     const mainLiveDst = path.join(patchDir, "mainLive.js");
     if (fs.existsSync(mainLiveDst) && !updated.includes(mainLiveDst)) {
