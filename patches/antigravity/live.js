@@ -253,6 +253,7 @@
     displayName: DEFAULT_DISPLAY_NAME,
     maskNativeIdentity: true,
     avatarDataUrl: FALLBACK_AVATAR_URL,
+    hasCustomAvatar: false,
   };
   let usageFetchedAt = 0;
   let menuOpen = false;
@@ -1644,6 +1645,7 @@
             displayName: id.displayName || DEFAULT_DISPLAY_NAME,
             maskNativeIdentity: id.maskNativeIdentity !== false,
             avatarDataUrl: id.avatarDataUrl || FALLBACK_AVATAR_URL,
+            hasCustomAvatar: Boolean(id.hasCustomAvatar),
           };
         }
       } catch {}
@@ -19218,6 +19220,145 @@ html.agy-custom-theme-active .agy-btn-primary {
     sidebarSection.appendChild(sidebarHint);
     syncControls();
     panel.appendChild(sidebarSection);
+
+    // 0b. Profile Identity (customizable display name & PFP, default Darcy Reed + avatar.png)
+    const identitySection = document.createElement("div");
+    identitySection.className = "agy-ap-sidebar-section agy-ap-identity-section";
+    identitySection.setAttribute("data-agy-appearance-identity", "1");
+    const identityTitle = document.createElement("div");
+    identityTitle.className = "agy-bg-title";
+    identityTitle.textContent = "Profile Identity";
+    identitySection.appendChild(identityTitle);
+
+    const identityRow = document.createElement("div");
+    identityRow.className = "agy-ap-identity-row";
+
+    const idAvatar = document.createElement("img");
+    idAvatar.className = "agy-ap-identity-avatar";
+    idAvatar.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const curAvatarUrl = getAvatarUrl();
+    if (curAvatarUrl) idAvatar.src = curAvatarUrl;
+    identityRow.appendChild(idAvatar);
+
+    const idInput = document.createElement("input");
+    idInput.type = "text";
+    idInput.className = "agy-ap-identity-input";
+    idInput.maxLength = 80;
+    idInput.placeholder = DEFAULT_DISPLAY_NAME;
+    idInput.value = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    idInput.setAttribute("aria-label", "Profile display name");
+    identityRow.appendChild(idInput);
+
+    const idActions = document.createElement("div");
+    idActions.className = "agy-ap-identity-actions";
+
+    const applyIdentityUpdate = async (patch) => {
+      if (typeof window.agyAccountBridge?.saveConfig !== "function") return;
+      try {
+        await window.agyAccountBridge.saveConfig({ identity: patch });
+        await refreshConfigAndIdentity();
+        const bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+        if (bar) updateSidebarProfileBarContent(bar);
+        try {
+          maskSettingsDialogIdentity(true);
+        } catch {}
+        lastMenuRenderSig = "";
+        renderAppearancePanel(panel);
+      } catch {}
+    };
+
+    const idSaveBtn = document.createElement("button");
+    idSaveBtn.type = "button";
+    idSaveBtn.className = "agy-bg-seg-btn is-active";
+    idSaveBtn.textContent = "Save";
+    const commitName = () => {
+      const nextName = String(idInput.value || "").trim().slice(0, 80) || DEFAULT_DISPLAY_NAME;
+      void applyIdentityUpdate({ displayName: nextName });
+    };
+    idSaveBtn.addEventListener("click", commitName);
+    idInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commitName();
+      }
+    });
+    idActions.appendChild(idSaveBtn);
+
+    const idFileInput = document.createElement("input");
+    idFileInput.type = "file";
+    idFileInput.accept = "image/png,image/jpeg,image/webp,image/gif";
+    idFileInput.style.display = "none";
+    idFileInput.addEventListener("change", () => {
+      const file = idFileInput.files && idFileInput.files[0];
+      idFileInput.value = "";
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!rawUrl.startsWith("data:image/")) return;
+        if (file.type === "image/gif" && rawUrl.length <= 1_500_000) {
+          void applyIdentityUpdate({ avatarDataUrl: rawUrl });
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const size = 256;
+            const canvas = document.createElement("canvas");
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              const sw = img.naturalWidth || img.width || size;
+              const sh = img.naturalHeight || img.height || size;
+              const side = Math.min(sw, sh);
+              const sx = Math.max(0, Math.floor((sw - side) / 2));
+              const sy = Math.max(0, Math.floor((sh - side) / 2));
+              ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+              const pngUrl = canvas.toDataURL("image/png");
+              if (pngUrl.startsWith("data:image/")) {
+                void applyIdentityUpdate({ avatarDataUrl: pngUrl });
+                return;
+              }
+            }
+          } catch {}
+          void applyIdentityUpdate({ avatarDataUrl: rawUrl });
+        };
+        img.onerror = () => {
+          void applyIdentityUpdate({ avatarDataUrl: rawUrl });
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    const idUploadBtn = document.createElement("button");
+    idUploadBtn.type = "button";
+    idUploadBtn.className = "agy-bg-seg-btn";
+    idUploadBtn.textContent = "Upload PFP";
+    idUploadBtn.addEventListener("click", () => {
+      idFileInput.click();
+    });
+    idActions.appendChild(idUploadBtn);
+
+    const idResetBtn = document.createElement("button");
+    idResetBtn.type = "button";
+    idResetBtn.className = "agy-bg-seg-btn";
+    idResetBtn.textContent = "Reset";
+    idResetBtn.addEventListener("click", () => {
+      void applyIdentityUpdate({ displayName: DEFAULT_DISPLAY_NAME, avatarDataUrl: "" });
+    });
+    idActions.appendChild(idResetBtn);
+
+    identityRow.appendChild(idActions);
+    identityRow.appendChild(idFileInput);
+    identitySection.appendChild(identityRow);
+
+    const idHint = document.createElement("div");
+    idHint.className = "agy-ap-sidebar-hint";
+    idHint.textContent = `Default: ${DEFAULT_DISPLAY_NAME} and the bundled avatar.png.`;
+    identitySection.appendChild(idHint);
+    panel.appendChild(identitySection);
 
     // 1. Compact Color Theme Strip (All / Light / Dark visual swatches)
     const themeHead = document.createElement("div");

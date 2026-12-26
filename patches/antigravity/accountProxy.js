@@ -2231,6 +2231,45 @@ function normalizeSwarmConfig(raw) {
   };
 }
 
+const DEFAULT_IDENTITY_DISPLAY_NAME = "Darcy Reed";
+const MAX_IDENTITY_DISPLAY_NAME_LEN = 80;
+const MAX_IDENTITY_AVATAR_DATA_URL_LEN = 2 * 1024 * 1024;
+const IDENTITY_AVATAR_DATA_URL_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function normalizeIdentityAvatarDataUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > MAX_IDENTITY_AVATAR_DATA_URL_LEN) return "";
+  if (!IDENTITY_AVATAR_DATA_URL_RE.test(trimmed)) return "";
+  return trimmed;
+}
+
+function normalizeIdentityConfig(raw, fallback = null) {
+  const base = fallback && typeof fallback === "object" ? fallback : {};
+  const src = raw && typeof raw === "object" ? raw : {};
+  const rawName = src.displayName !== undefined ? src.displayName : base.displayName;
+  const trimmedName = typeof rawName === "string" ? rawName.trim().slice(0, MAX_IDENTITY_DISPLAY_NAME_LEN) : "";
+  const displayName = trimmedName || DEFAULT_IDENTITY_DISPLAY_NAME;
+  const maskNativeIdentity =
+    src.maskNativeIdentity !== undefined
+      ? src.maskNativeIdentity !== false
+      : base.maskNativeIdentity !== false;
+  let avatarDataUrl = "";
+  if (src.avatarDataUrl === undefined) {
+    avatarDataUrl = normalizeIdentityAvatarDataUrl(base.avatarDataUrl);
+  } else if (src.avatarDataUrl === null || src.avatarDataUrl === "") {
+    avatarDataUrl = "";
+  } else {
+    avatarDataUrl = normalizeIdentityAvatarDataUrl(src.avatarDataUrl);
+  }
+  return {
+    displayName,
+    maskNativeIdentity,
+    avatarDataUrl,
+  };
+}
+
 const DEFAULT_AGENTIC_CONFIG = {
   repo: "Fracital/agentic-patches",
   branch: "main",
@@ -2248,8 +2287,9 @@ const DEFAULT_AGENTIC_CONFIG = {
     lastError: null,
   },
   identity: {
-    displayName: "Darcy Reed",
+    displayName: DEFAULT_IDENTITY_DISPLAY_NAME,
     maskNativeIdentity: true,
+    avatarDataUrl: "",
   },
   accountNicknames: {},
   accountPlans: {},
@@ -4554,10 +4594,7 @@ class AccountProxyManager {
         ...DEFAULT_AGENTIC_CONFIG.remoteSync,
         ...(saved?.remoteSync && typeof saved.remoteSync === "object" ? saved.remoteSync : {}),
       },
-      identity: {
-        ...DEFAULT_AGENTIC_CONFIG.identity,
-        ...(saved?.identity && typeof saved.identity === "object" ? saved.identity : {}),
-      },
+      identity: normalizeIdentityConfig(saved?.identity, DEFAULT_AGENTIC_CONFIG.identity),
       accountNicknames:
         saved?.accountNicknames && typeof saved.accountNicknames === "object" && !Array.isArray(saved.accountNicknames)
           ? { ...saved.accountNicknames }
@@ -4739,10 +4776,7 @@ class AccountProxyManager {
         ...cur.remoteSync,
         ...(partial?.remoteSync && typeof partial.remoteSync === "object" ? partial.remoteSync : {}),
       },
-      identity: {
-        ...cur.identity,
-        ...(partial?.identity && typeof partial.identity === "object" ? partial.identity : {}),
-      },
+      identity: normalizeIdentityConfig(partial?.identity, cur.identity),
       claudeDesktop: {
         ...(cur.claudeDesktop && typeof cur.claudeDesktop === "object" ? cur.claudeDesktop : {}),
         ...(partial?.claudeDesktop && typeof partial.claudeDesktop === "object" ? partial.claudeDesktop : {}),
@@ -4784,23 +4818,29 @@ class AccountProxyManager {
 
   getIdentity() {
     const cfg = this.getAgenticConfig();
-    const avatarCandidates = [
-      path.join(__dirname, "avatar.png"),
-      path.join(getPatchDir(), "avatar.png"),
-    ];
-    let avatarDataUrl = null;
-    for (const p of avatarCandidates) {
-      try {
-        if (fs.existsSync(p)) {
-          avatarDataUrl = `data:image/png;base64,${fs.readFileSync(p).toString("base64")}`;
-          break;
-        }
-      } catch {}
+    const customAvatar = normalizeIdentityAvatarDataUrl(cfg.identity?.avatarDataUrl);
+    let avatarDataUrl = customAvatar || null;
+    let hasCustomAvatar = Boolean(customAvatar);
+    if (!avatarDataUrl) {
+      const avatarCandidates = [
+        path.join(__dirname, "avatar.png"),
+        path.join(getPatchDir(), "avatar.png"),
+      ];
+      for (const p of avatarCandidates) {
+        try {
+          if (fs.existsSync(p)) {
+            avatarDataUrl = `data:image/png;base64,${fs.readFileSync(p).toString("base64")}`;
+            break;
+          }
+        } catch {}
+      }
     }
     return {
-      displayName: cfg.identity?.displayName || "Darcy Reed",
+      displayName: cfg.identity?.displayName || DEFAULT_IDENTITY_DISPLAY_NAME,
+      defaultDisplayName: DEFAULT_IDENTITY_DISPLAY_NAME,
       maskNativeIdentity: cfg.identity?.maskNativeIdentity !== false,
       avatarDataUrl,
+      hasCustomAvatar,
     };
   }
 
