@@ -105,7 +105,7 @@
     dimExplicit: false,
     panelGlass: true,
     panelBlur: 10,
-    pauseOnBlur: true,
+    pauseOnBlur: false,
     accent: "#f4f5f6",
     bgColor: "",
     ribbonColor: "",
@@ -151,7 +151,7 @@
       dimExplicit: Boolean(src.dimExplicit),
       panelGlass: src.panelGlass !== false,
       panelBlur,
-      pauseOnBlur: src.pauseOnBlur !== false,
+      pauseOnBlur: src.pauseOnBlur === true,
       accent,
       bgColor,
       ribbonColor,
@@ -2368,7 +2368,6 @@
     if (!modEnabled || config.id === "none") return true;
     if (!windowVisible || document.hidden) return true;
     if (config.pauseOnBlur && !windowFocused) return true;
-    if (prefersReducedMotion) return true;
     if (pauseUntil > 0 && Date.now() < pauseUntil) return true;
     return false;
   }
@@ -2483,6 +2482,20 @@
     hasPendingMouse = false;
   }
 
+  function applyWallpaperParallax() {
+    if (!mediaEl) return;
+    const opt = getOption(config.id);
+    if (opt.shader !== "wallpaper") return;
+    const strength = getPointerStrength();
+    if (strength <= 0) {
+      mediaEl.style.transform = "";
+      return;
+    }
+    const dx = (0.5 - targetMouseX) * (18 * strength);
+    const dy = (0.5 - targetMouseY) * (12 * strength);
+    mediaEl.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(1.04)`;
+  }
+
   function flushPointer() {
     pointerRafId = 0;
     if (!hasPendingMouse) return;
@@ -2496,15 +2509,28 @@
     }
     targetMouseX = pendingMouseX;
     targetMouseY = pendingMouseY;
+    const opt = getOption(config.id);
+    if (opt.shader === "wallpaper") {
+      applyWallpaperParallax();
+      return;
+    }
     if (offscreenActive && worker) {
       worker.postMessage({ type: "pointer", x: targetMouseX, y: targetMouseY });
     }
   }
 
   function onPointerMove(ev) {
-    if (config.id === "none" || config.pointerMode === "off" || isPaused()) return;
-    pendingMouseX = clamp(ev.clientX / cachedViewportW, 0, 1);
-    pendingMouseY = clamp(ev.clientY / cachedViewportH, 0, 1);
+    if (config.id === "none" || config.pointerMode === "off") return;
+    if (!windowFocused && !document.hidden) {
+      windowFocused = true;
+      windowVisible = true;
+      syncLoopState();
+    }
+    if (isPaused()) return;
+    const vw = Math.max(1, cachedViewportW || window.innerWidth || 1);
+    const vh = Math.max(1, cachedViewportH || window.innerHeight || 1);
+    pendingMouseX = clamp(ev.clientX / vw, 0, 1);
+    pendingMouseY = clamp(ev.clientY / vh, 0, 1);
     hasPendingMouse = true;
     if (!pointerRafId) {
       pointerRafId = requestAnimationFrame(flushPointer);
@@ -2512,8 +2538,7 @@
   }
 
   function syncPointerListener() {
-    const opt = getOption(config.id);
-    const shouldAttach = modEnabled && config.id !== "none" && opt.shader !== "wallpaper" && config.pointerMode !== "off";
+    const shouldAttach = modEnabled && config.id !== "none" && config.pointerMode !== "off";
     if (shouldAttach && !pointerListenerAttached) {
       window.addEventListener("pointermove", onPointerMove, { passive: true });
       pointerListenerAttached = true;
@@ -2528,6 +2553,7 @@
       mouseY = 0.5;
       targetMouseX = 0.5;
       targetMouseY = 0.5;
+      applyWallpaperParallax();
     }
   }
 
@@ -3239,6 +3265,11 @@
       perfStats.resolutionScale = Number.isFinite(Number(reportedScale)) ? Number(reportedScale) : scale;
       pruneExtraLayers(host, canvasEl);
       syncLoopState();
+      if (config.pointerMode !== "off") {
+        try {
+          worker.postMessage({ type: "pointer", x: targetMouseX, y: targetMouseY });
+        } catch {}
+      }
     };
 
     const isStillRelevant = () =>

@@ -2281,7 +2281,7 @@ function normalizeFestiveConfig(raw, fallback = null) {
     snow: src.snow !== undefined ? src.snow !== false : base.snow !== false,
     frost: src.frost !== undefined ? src.frost !== false : base.frost !== false,
     christmasHat:
-      src.christmasHat !== undefined ? Boolean(src.christmasHat) : Boolean(base.christmasHat),
+      src.christmasHat !== undefined ? src.christmasHat !== false : base.christmasHat !== false,
   };
 }
 
@@ -2310,7 +2310,7 @@ const DEFAULT_AGENTIC_CONFIG = {
   festive: {
     snow: true,
     frost: true,
-    christmasHat: false,
+    christmasHat: true,
   },
   accountNicknames: {},
   accountPlans: {},

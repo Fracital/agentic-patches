@@ -99,14 +99,14 @@ test("saveAgenticConfig rejects invalid or non-image avatarDataUrl values", () =
 test("saveAgenticConfig normalizes and persists festive toggles", () => {
   withTempConfig((mgr) => {
     const def = mgr.getAgenticConfig().festive;
-    assert.deepEqual(def, { snow: true, frost: true, christmasHat: false });
+    assert.deepEqual(def, { snow: true, frost: true, christmasHat: true });
 
-    mgr.saveAgenticConfig({ festive: { snow: false, frost: false, christmasHat: true } });
-    assert.deepEqual(mgr.getAgenticConfig().festive, { snow: false, frost: false, christmasHat: true });
+    mgr.saveAgenticConfig({ festive: { snow: false, frost: false, christmasHat: false } });
+    assert.deepEqual(mgr.getAgenticConfig().festive, { snow: false, frost: false, christmasHat: false });
   });
 });
 
-test("live.js uses clickable PFP (no Upload PFP button or Default caption) and exposes festive toggles", () => {
+test("live.js uses clickable PFP (no Upload PFP button or Default caption) and toggles native chat-bar holiday hat", () => {
   const liveSrc = fs.readFileSync(
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/live.js"),
     "utf8"
@@ -119,5 +119,8 @@ test("live.js uses clickable PFP (no Upload PFP button or Default caption) and e
   assert.ok(liveSrc.includes("Holiday Snow"));
   assert.ok(liveSrc.includes("Composer Frost"));
   assert.ok(liveSrc.includes("Christmas Hat"));
-  assert.ok(liveSrc.includes("agy-santa-hat"));
+  assert.ok(!liveSrc.includes("agy-santa-hat"));
+  assert.ok(!liveSrc.includes("SANTA_HAT_SVG"));
+  assert.ok(liveSrc.includes('[data-testid="holiday-hat-button"]'));
+  assert.ok(liveSrc.includes('[data-testid^="holiday-hat-"]'));
 });
