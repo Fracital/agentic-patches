@@ -25,15 +25,19 @@ const {
   dkimConfig,
   findContact,
   loadContacts,
+  normalizeForGrantCompare,
   parseRawMessage,
   readPromptSection,
   resolveGrant,
+  samePublicKey,
   sha256,
   stateDir,
   sendAgentMail,
   verifyDkim,
 } = await import(path.join(TOOLS_DIR, "agent-mail.mjs"));
 const {
+  DEFAULT_MODEL,
+  DEFAULT_REASONING_EFFORT,
   OUTPUT_CONTRACT,
   applyGreeting,
   assemblePrompt,
@@ -50,11 +54,21 @@ const {
 } = await import(path.join(TOOLS_DIR, "agent-mail-responder.mjs"));
 const { dispatchReply } = await import(path.join(TOOLS_DIR, "agent-mail-cos.mjs"));
 
-const SERVER_INFO = { name: "agent-mail-mcp", version: "1.0.0" };
+const SERVER_INFO = { name: "agent-mail-mcp", version: "1.1.0" };
 const PROTOCOL_VERSION = "2024-11-05";
 
 const LOCAL_INBOX = "/var/lib/agent-mail/inbox";
 const EDGE_MAILBOX = "/var/lib/edge-mail/mailbox";
+const DEFAULT_SYNC_TTL_MS = 15_000;
+const DEFAULT_MAX_ATTEMPTS = 4;
+
+const syncCache = new Map();
+const inFlightSyncs = new Map();
+
+export function resetSyncCache() {
+  syncCache.clear();
+  inFlightSyncs.clear();
+}
 
 const TOOLS = [
   {
@@ -124,26 +138,93 @@ function inboxDirs(env) {
   return [...new Set(dirs)].filter(isDir);
 }
 
-async function syncRemoteInbox(env) {
-  if (env.AGENT_MAIL_INBOX_DIR) return;
-  if (env.AGENT_MAIL_INBOX_SOURCE === "local") return;
-  try {
-    const messages = await fetchInboundMessages({ env });
-    if (!Array.isArray(messages) || messages.length === 0) return;
-    const localDir = path.join(stateDir(env), "inbox");
-    fs.mkdirSync(localDir, { recursive: true, mode: 0o700 });
-    for (const item of messages) {
-      if (!item || !item.name || typeof item.raw !== "string") continue;
-      const safeName = path.basename(item.name);
-      if (!/\.(eml|mail)$/i.test(safeName)) continue;
-      const target = path.join(localDir, safeName);
-      if (!fs.existsSync(target)) {
-        fs.writeFileSync(target, item.raw, { mode: 0o600 });
-      }
-    }
-  } catch {
-    // Keep serving any local messages when SSH to edge is temporarily unavailable.
+function syncTtlMs(env) {
+  const raw = env.AGENT_MAIL_SYNC_TTL_MS;
+  if (raw === undefined || raw === "") return DEFAULT_SYNC_TTL_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_SYNC_TTL_MS;
+  return parsed;
+}
+
+function syncCacheKey(env) {
+  return [
+    stateDir(env),
+    env.AGENT_MAIL_INBOX_SOURCE || "ssh",
+    env.AGENT_MAIL_EDGE_HOST || "root@172.16.5.10",
+    env.AGENT_MAIL_EDGE_MAILBOX || EDGE_MAILBOX,
+  ].join("|");
+}
+
+function safeInboundFilename(name) {
+  if (typeof name !== "string") return "";
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return "";
+  if (trimmed.includes("/") || trimmed.includes("\\")) return "";
+  const base = path.basename(trimmed);
+  if (base !== trimmed || !/\.(eml|mail)$/i.test(base)) return "";
+  return base;
+}
+
+async function syncRemoteInbox(env, deps = {}) {
+  if (env.AGENT_MAIL_INBOX_DIR) {
+    return { skipped: true, reason: "explicit-inbox-dir" };
   }
+  if (env.AGENT_MAIL_INBOX_SOURCE === "local") {
+    return { skipped: true, reason: "local-source" };
+  }
+  const key = syncCacheKey(env);
+  const ttl = syncTtlMs(env);
+  const now = Date.now();
+  const cached = syncCache.get(key);
+  if (cached && ttl > 0 && now - cached.at < ttl) {
+    return { ...cached.status, cached: true };
+  }
+  if (inFlightSyncs.has(key)) {
+    return inFlightSyncs.get(key);
+  }
+  const fetcher = deps.fetchInbound || fetchInboundMessages;
+  const promise = (async () => {
+    const startedAt = Date.now();
+    try {
+      const messages = await fetcher({ env });
+      if (!Array.isArray(messages) || messages.length === 0) {
+        const status = { ok: true, cached: false, fetched: 0, written: 0, at: startedAt };
+        syncCache.set(key, { at: Date.now(), status });
+        return status;
+      }
+      const localDir = path.join(stateDir(env), "inbox");
+      fs.mkdirSync(localDir, { recursive: true, mode: 0o700 });
+      let written = 0;
+      for (const item of messages) {
+        if (!item || typeof item.raw !== "string") continue;
+        const safeName = safeInboundFilename(item.name);
+        if (!safeName) continue;
+        const target = path.join(localDir, safeName);
+        if (!fs.existsSync(target)) {
+          fs.writeFileSync(target, item.raw, { mode: 0o600 });
+          written += 1;
+        }
+      }
+      const status = { ok: true, cached: false, fetched: messages.length, written, at: startedAt };
+      syncCache.set(key, { at: Date.now(), status });
+      return status;
+    } catch (err) {
+      const status = {
+        ok: false,
+        cached: false,
+        fetched: 0,
+        written: 0,
+        at: startedAt,
+        error: String(err?.message || err),
+      };
+      syncCache.set(key, { at: Date.now(), status });
+      return status;
+    } finally {
+      inFlightSyncs.delete(key);
+    }
+  })();
+  inFlightSyncs.set(key, promise);
+  return promise;
 }
 
 function repliedMessageIds(env) {
@@ -156,8 +237,9 @@ function repliedMessageIds(env) {
   }
   const addRecord = (record) => {
     if (!record || typeof record !== "object") return;
-    if (record.messageId) replied.add(record.messageId);
-    if (record.inReplyTo) replied.add(record.inReplyTo);
+    if (record.replySent === false) return;
+    if (record.messageId) replied.add(String(record.messageId).trim());
+    if (record.inReplyTo) replied.add(String(record.inReplyTo).trim());
   };
   try {
     const parsed = JSON.parse(raw);
@@ -194,9 +276,24 @@ function summarize(body) {
   return `${first.slice(0, 137)}...`;
 }
 
-async function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {}) {
-  await syncRemoteInbox(env);
+function clampLimit(rawLimit) {
+  const n = Number(rawLimit);
+  if (!Number.isFinite(n) || n <= 0) return 20;
+  return Math.min(200, Math.floor(n));
+}
+
+async function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {}, deps = {}) {
+  let sinceMs = null;
+  if (since) {
+    sinceMs = Date.parse(since);
+    if (Number.isNaN(sinceMs)) {
+      throw new Error(`invalid since timestamp: ${since}`);
+    }
+  }
+  const sync = await syncRemoteInbox(env, deps);
   const entries = [];
+  const seenMessageIds = new Set();
+  const seenPaths = new Set();
   for (const dir of inboxDirs(env)) {
     let names = [];
     try {
@@ -206,6 +303,7 @@ async function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {
     }
     for (const name of names) {
       const full = path.join(dir, name);
+      if (seenPaths.has(full)) continue;
       let stat;
       try {
         stat = fs.statSync(full);
@@ -220,6 +318,10 @@ async function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {
       } catch {
         continue;
       }
+      const mid = String(parsed.messageId || "").trim();
+      if (mid && seenMessageIds.has(mid)) continue;
+      if (mid) seenMessageIds.add(mid);
+      seenPaths.add(full);
       entries.push({ path: full, mtime: stat.mtimeMs, message: parsed });
     }
   }
@@ -227,35 +329,40 @@ async function listInbox(env, { limit = 20, since = "", unreadOnly = false } = {
   const replied = repliedMessageIds(env);
   let out = [];
   for (const entry of entries) {
-    const state = replied.has(entry.message.messageId) ? "replied" : "unprocessed";
+    const mid = String(entry.message.messageId || "").trim();
+    const state = mid && replied.has(mid) ? "replied" : "unprocessed";
     if (unreadOnly && state === "replied") continue;
-    if (since) {
-      const stamp = new Date(entry.mtime).toISOString();
-      if (stamp <= new Date(since).toISOString()) continue;
-    }
+    if (sinceMs !== null && entry.mtime <= sinceMs) continue;
     out.push({
       path: entry.path,
       state,
       from: entry.message.from || "",
       date: entry.message.date || "",
       subject: entry.message.subject || "",
-      message_id: entry.message.messageId || "",
+      message_id: mid,
       received_at: new Date(entry.mtime).toISOString(),
       body_summary: summarize(entry.message.body),
     });
   }
   out.sort((a, b) => (a.received_at < b.received_at ? 1 : -1));
-  return { ok: true, count: out.length, messages: out.slice(0, Math.max(1, limit)) };
+  return { ok: true, count: out.length, messages: out.slice(0, clampLimit(limit)), sync };
 }
 
-async function findMessage(env, { path: p, message_id: messageId }) {
+async function findMessage(env, { path: p, message_id: messageId }, deps = {}) {
   if (p) {
     const full = path.resolve(p);
-    if (!fs.existsSync(full)) throw new Error(`no such file: ${full}`);
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      throw new Error(`no such file: ${full}`);
+    }
+    if (!stat.isFile()) throw new Error(`path is not a regular file: ${full}`);
     return full;
   }
   if (!messageId) throw new Error("give path or message_id");
-  await syncRemoteInbox(env);
+  const want = String(messageId).trim();
+  await syncRemoteInbox(env, deps);
   for (const dir of inboxDirs(env)) {
     let names = [];
     try {
@@ -268,7 +375,7 @@ async function findMessage(env, { path: p, message_id: messageId }) {
       if (!/\.(eml|mail)$/i.test(name)) continue;
       try {
         const parsed = parseRawMessage(fs.readFileSync(full, "utf8"), { id: full });
-        if (parsed.messageId === messageId) return full;
+        if (String(parsed.messageId || "").trim() === want) return full;
       } catch {
         // not a readable message
       }
@@ -277,8 +384,43 @@ async function findMessage(env, { path: p, message_id: messageId }) {
   throw new Error(`no inbound message with message_id ${messageId}`);
 }
 
-async function replyTo(env, args) {
-  const file = await findMessage(env, args);
+function verifyOutboundDkim(rawMessage, dkim, env) {
+  if (!dkim) {
+    if (env.AGENT_MAIL_REQUIRE_DKIM === "1") {
+      return { ok: false, error: "no DKIM key configured and AGENT_MAIL_REQUIRE_DKIM=1, nothing sent" };
+    }
+    return { ok: true, dkim: { signed: false, verified: false } };
+  }
+  const checkKey = dkim.publishedKeyPem || dkim.publicKeyPem;
+  if (!checkKey) {
+    return { ok: false, error: "the DKIM key is configured but its public key is not available, nothing sent" };
+  }
+  const check = verifyDkim(rawMessage, checkKey);
+  if (!check.ok) {
+    return { ok: false, error: `the outbound DKIM signature does not verify (${check.reason}), nothing sent` };
+  }
+  if (dkim.publishedTxt) {
+    if (!dkim.publishedKeyPem) {
+      return { ok: false, error: "the published DKIM record cannot be parsed as a key, nothing sent" };
+    }
+    if (!samePublicKey(dkim.publishedKeyPem, dkim.publicKeyPem)) {
+      return { ok: false, error: "the published DKIM record does not match the signing key, nothing sent" };
+    }
+  }
+  return {
+    ok: true,
+    dkim: {
+      signed: true,
+      verified: true,
+      domain: dkim.domain,
+      selector: dkim.selector,
+      verified_against: dkim.publishedKeyPem ? "published-dns" : "derived-public-key",
+    },
+  };
+}
+
+async function replyTo(env, args, deps = {}) {
+  const file = await findMessage(env, args, deps);
   const message = parseRawMessage(fs.readFileSync(file, "utf8"), { id: file });
   const registry = loadContacts(contactsFile(env));
   const contact = findContact(registry, message.from);
@@ -290,8 +432,7 @@ async function replyTo(env, args) {
     return { ok: false, sent: false, failed_check: "grant", error: "no grant text found in the inbound body or the registry entry", nothing_sent: true };
   }
   const body = String(message.body || "");
-  const norm = (t) => String(t || "").replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
-  if (!norm(body).includes(norm(grant))) {
+  if (!normalizeForGrantCompare(body).includes(normalizeForGrantCompare(grant))) {
     return { ok: false, sent: false, failed_check: "grant", error: "the inbound body does not contain the grant sentence, nothing sent", nothing_sent: true };
   }
 
@@ -305,6 +446,12 @@ async function replyTo(env, args) {
   }
 
   const designated = designatedSender(env);
+  const subject = replySubject(message.subject);
+  const model = env.AGENT_MAIL_MODEL || DEFAULT_MODEL;
+  const reasoningEffort = env.AGENT_MAIL_REASONING_EFFORT || DEFAULT_REASONING_EFFORT;
+  const useInternalSpool =
+    contact.noDirectSend === true && env.AGENT_MAIL_ALLOW_NO_DIRECT_SEND !== "1";
+
   const prompt = assemblePrompt({
     grant,
     delegatedContext: readPromptSection("Delegated-assistant context", env),
@@ -319,11 +466,18 @@ async function replyTo(env, args) {
   const promptHash = sha256(prompt);
 
   if (args.dry_run) {
+    const mid = String(message.messageId || "").trim();
     return {
       ok: true,
       sent: false,
       dry_run: true,
       path: file,
+      to: message.from,
+      subject,
+      delivery_mode: useInternalSpool ? "internal-spool" : "live",
+      model,
+      reasoning_effort: reasoningEffort,
+      reply_already_sent: Boolean(mid && repliedMessageIds(env).has(mid)),
       prompt_sha256: promptHash,
       grant,
       composed_body: cannedBlock,
@@ -331,30 +485,60 @@ async function replyTo(env, args) {
     };
   }
 
-  const answer = await dispatchReply(prompt, { env });
-  if (!answer || !answer.ok) {
-    return { ok: false, sent: false, failed_check: "model", error: `the model did not answer: ${answer?.error || "unknown error"}`, nothing_sent: true };
-  }
-  const modelBody = stripTrailingClosing(String(answer.responseText || ""), registry.closing?.lines || []);
+  const dispatcher = deps.dispatch || dispatchReply;
+  const rawMax = Number(env.AGENT_MAIL_MAX_ATTEMPTS || DEFAULT_MAX_ATTEMPTS);
+  const maxAttempts = Number.isFinite(rawMax) && rawMax >= 1 ? Math.min(8, Math.floor(rawMax)) : DEFAULT_MAX_ATTEMPTS;
   const greeting = greetingFor(registry);
-  const reason = rejectionReason(modelBody, grant, greeting);
-  if (reason) {
-    return { ok: false, sent: false, failed_check: "model_bytes", error: reason, nothing_sent: true };
+  const closingLines = Array.isArray(registry.closing?.lines) ? registry.closing.lines : [];
+  let currentPrompt = prompt;
+  let answer = null;
+  let modelBody = "";
+  let lastReason = "";
+  let attemptsUsed = 0;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    attemptsUsed = attempt;
+    answer = await dispatcher(currentPrompt, { model, reasoningEffort });
+    if (!answer || !answer.ok) {
+      return {
+        ok: false,
+        sent: false,
+        failed_check: "model",
+        error: `the model did not answer: ${answer?.error || "unknown error"}`,
+        attempts: attemptsUsed,
+        nothing_sent: true,
+      };
+    }
+    modelBody = stripTrailingClosing(String(answer.responseText || "").trim(), closingLines);
+    lastReason = rejectionReason(modelBody, grant, greeting);
+    if (!lastReason) break;
+    if (attempt < maxAttempts) {
+      currentPrompt = [
+        prompt,
+        "",
+        `YOUR PREVIOUS ANSWER WAS REJECTED. Reason: ${lastReason}. Answer again with the same rules, and copy the acknowledgement block again exactly. Do not paraphrase the grant sentence.`,
+        "",
+        `YOUR PREVIOUS ANSWER (attempt ${attempt}):`,
+        modelBody || "(empty)",
+      ].join("\n");
+    }
   }
-  if (!modelBody.startsWith(greeting)) {
-    return { ok: false, sent: false, failed_check: "greeting", error: `the model reply does not open with "${greeting}"`, nothing_sent: true };
+
+  if (lastReason) {
+    const failedCheck = lastReason.includes("open with") ? "greeting" : "model_bytes";
+    return { ok: false, sent: false, failed_check: failedCheck, error: lastReason, attempts: attemptsUsed, nothing_sent: true };
   }
 
   const codeBlock = readClosingCodeBlock(registry.closing);
-  const outboundBody = composeOutboundBody(modelBody, registry.closing?.lines || [], codeBlock);
-  const subject = replySubject(message.subject);
-  const useInternalSpool =
-    contact.noDirectSend === true &&
-    env.AGENT_MAIL_ALLOW_NO_DIRECT_SEND !== "1" &&
-    !env.AGENT_MAIL_SMTP_HOST;
+  const outboundBody = composeOutboundBody(modelBody, closingLines, codeBlock);
 
   if (useInternalSpool) {
-    const dkim = dkimConfig(env);
+    let dkim = null;
+    try {
+      dkim = dkimConfig(env);
+    } catch (err) {
+      return { ok: false, sent: false, failed_check: "dkim", error: String(err?.message || err), nothing_sent: true };
+    }
     const built = buildMessage({
       to: message.from,
       subject,
@@ -365,10 +549,20 @@ async function replyTo(env, args) {
       references: message.messageId || "",
       dkim,
     });
+    const dkimCheck = verifyOutboundDkim(built.raw, dkim, env);
+    if (!dkimCheck.ok) {
+      return { ok: false, sent: false, failed_check: "dkim", error: dkimCheck.error, nothing_sent: true };
+    }
     const sentDir = path.join(stateDir(env), "sent");
     fs.mkdirSync(sentDir, { recursive: true, mode: 0o700 });
-    const safeId = String(built.messageId || `internal-${Date.now()}`).replace(/[^a-zA-Z0-9._@-]/g, "_");
-    const sentFile = path.join(sentDir, `${safeId}.eml`);
+    const safeId =
+      String(built.messageId || `internal-${Date.now()}`)
+        .replace(/[^a-zA-Z0-9._@-]/g, "_")
+        .replace(/^-+/, "") || `internal-${Date.now()}`;
+    const sentFile = path.resolve(sentDir, `${safeId}.eml`);
+    if (!sentFile.startsWith(`${path.resolve(sentDir)}${path.sep}`)) {
+      return { ok: false, sent: false, failed_check: "spool_path", error: "unsafe spool filename", nothing_sent: true };
+    }
     fs.writeFileSync(sentFile, built.raw, { mode: 0o600 });
     const { record } = buildMemoRecord({
       message,
@@ -388,6 +582,10 @@ async function replyTo(env, args) {
       internal: true,
       path: file,
       prompt_sha256: promptHash,
+      model,
+      model_label: answer?.modelLabel || "",
+      attempts: attemptsUsed,
+      dkim: dkimCheck.dkim,
       composed_body: outboundBody,
       outbound_message_id: built.messageId || "",
       memo_id: record.id || "",
@@ -397,7 +595,8 @@ async function replyTo(env, args) {
     };
   }
 
-  const sent = await sendAgentMail(
+  const sender = deps.sendMail || sendAgentMail;
+  const sent = await sender(
     {
       to: message.from,
       subject,
@@ -429,6 +628,10 @@ async function replyTo(env, args) {
     sent: true,
     path: file,
     prompt_sha256: promptHash,
+    model,
+    model_label: answer?.modelLabel || "",
+    attempts: attemptsUsed,
+    dkim: sent.dkim || null,
     composed_body: outboundBody,
     outbound_message_id: sent.messageId || "",
     memo_id: record.id || sent.memo?.id || "",
@@ -438,21 +641,25 @@ async function replyTo(env, args) {
   };
 }
 
-async function executeTool(name, args, env) {
+async function executeTool(name, args, env, deps = {}) {
   if (name === "agent_mail_inbox") {
-    return listInbox(env, {
-      limit: Number(args?.limit) || 20,
-      since: String(args?.since || ""),
-      unreadOnly: Boolean(args?.unread_only),
-    });
+    return listInbox(
+      env,
+      {
+        limit: clampLimit(args?.limit),
+        since: String(args?.since || ""),
+        unreadOnly: Boolean(args?.unread_only),
+      },
+      deps
+    );
   }
   if (name === "agent_mail_reply") {
-    return replyTo(env, args || {});
+    return replyTo(env, args || {}, deps);
   }
   throw new Error(`unknown tool: ${name}`);
 }
 
-export async function handleRpcMessage(msg, env = process.env) {
+export async function handleRpcMessage(msg, env = process.env, deps = {}) {
   if (!msg || typeof msg !== "object") return null;
   const { id, method, params } = msg;
 
@@ -479,7 +686,7 @@ export async function handleRpcMessage(msg, env = process.env) {
     const toolName = params?.name;
     const toolArgs = params?.arguments || {};
     try {
-      const data = await executeTool(toolName, toolArgs, env);
+      const data = await executeTool(toolName, toolArgs, env, deps);
       return {
         jsonrpc: "2.0",
         id,
@@ -513,11 +720,22 @@ function startStdioServer() {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
+      process.stdout.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`
+      );
       return;
     }
-    void handleRpcMessage(parsed, process.env).then((resp) => {
-      if (resp) process.stdout.write(`${JSON.stringify(resp)}\n`);
-    });
+    void handleRpcMessage(parsed, process.env)
+      .then((resp) => {
+        if (resp) process.stdout.write(`${JSON.stringify(resp)}\n`);
+      })
+      .catch((err) => {
+        if (parsed && parsed.id !== undefined) {
+          process.stdout.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: -32603, message: String(err?.message || err) } })}\n`
+          );
+        }
+      });
   });
 }
 

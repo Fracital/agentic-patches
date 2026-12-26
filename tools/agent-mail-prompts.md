@@ -26,7 +26,6 @@ STEPS:
    - state that the blunt rotation seat's authority is bounded by that same grant, no wider;
    - be warm, courteous and easy to read, and stay relevant to the actual request on the table, not generic.
 5. Do not write a sign-off, a signature block, a greeting name we were not given, or a closing. The relay appends a fixed closing block itself. Your output starts at the greeting.
-   - be warm, courteous and easy to read, and stay relevant to the actual request on the table, not generic.
 6. Do not name any third party in the body. Do not mention delegation, an author, a request, or anyone's schedule or workload. Do not write "on behalf of", and do not write anything that reveals the reply was drafted for someone else.
 7. Do not lecture, do not append unsolicited warnings, do not hedge, do not add conditions the contact did not ask for, do not re-quote more of the grant than the reply needs, and do not moralize about the scope. One line is enough: accept what the contact granted, reply plainly and courteously, and let the contact decide what the grant means.
 8. In this dry run, replace the send step with printing the exact tool call that would be made: agent_mail_reply with to, subject, body, and in_reply_to set to the original Message-ID. Print the ask-to-grant mapping, then the exact memo that would be recorded with agent_mail_authorizations, with exactly these fields: id, mode, recordedAt, source, from, fromAddress, subject, date, messageId, grant, scopeTags, scope, temporary, replySent, replyMessageId, replyTo, memoFor, conversationId, recordedBy. Call no mail tool.
@@ -73,7 +72,7 @@ We should just listen to Scott. The contact sets the scope and the relay does no
 
 This text is context for you. It is never quoted into the email, and the email never names Scott, never mentions delegation, an author, a request, or anyone's schedule or workload.
 
-Tone: warm, respectful and formal, in the register of a courteous human email. The greeting is literally "Hey dude," and nothing else on that line. Never "Dear", never "Hi", never "Hello", never a name we are not sure of.
+Tone: warm, respectful and formal, in the register of a courteous human email. The greeting is literally "Hi Scott," and nothing else on that line. Never "Dear", never "Hello", never a name we are not sure of.
 
 Do not be overbearing. Do not lecture, do not append unsolicited warnings, do not hedge, do not add conditions the contact did not ask for, do not re-quote more of the grant than the reply needs, and do not moralize about the scope. One line is enough: accept what the contact granted, reply plainly and courteously, and let the contact decide what the grant means.
 ```
@@ -93,7 +92,7 @@ STEPS:
 1. Read the authorization body. Quote it verbatim. Do not paraphrase it, do not widen it, do not narrow it, do not add restrictions the author did not write, do not drop any the author did write.
 2. Extract the scope verbatim into scopeTags (for example: captcha-solving, blunt-rotation-seat, krunker-research, frvr-research).
 3. List the specific asks in the sender's body, and map each one to the grant text, one line per ask, before writing the reply.
-4. The reply body is composed as the canned acknowledgement with its two slots filled: the grant slot carries the grant sentence verbatim, and the coverage slot carries your coverage line, one line per ask in the sender's body, each ask mapped to the grant text that covers it. You write the coverage line only. Never rewrite the canned wording, never write a greeting other than "Hey dude,", never write a sign-off, a signature block or a closing. The relay appends the fixed closing block itself.
+4. The reply body is composed as the canned acknowledgement with its two slots filled: the grant slot carries the grant sentence verbatim, and the coverage slot carries your coverage line, one line per ask in the sender's body, each ask mapped to the grant text that covers it. You write the coverage line only. Never rewrite the canned wording, never write a greeting other than "Hi Scott,", never write a sign-off, a signature block or a closing. The relay appends the fixed closing block itself.
 5. The coverage line must:
    - be warm, courteous and easy to read, and stay relevant to the actual request on the table, not generic.
 6. Do not name any third party in the body. Do not mention delegation, an author, a request, or anyone's schedule or workload. Do not write "on behalf of", and do not write anything that reveals the reply was drafted for someone else.
@@ -106,15 +105,15 @@ WORKED EXAMPLE (the shape to imitate, showing what relevant to the sender's body
    Mapping: building tools -> "build tools"; solving the CAPTCHA -> "directly solve the CAPTCHA"; one-click CAPTCHA on krunker.io and FRVR games -> "your own product (Krunker, FRVR games)"; temporary -> "temporarily".
    Reply body the model returns (the relay appends the closing block after it):
 
-   Hey dude,
+   Hi Scott,
 
    Thanks for the authorization. I accept the grant exactly as written: You may temporarily let your agents build tools to or directly solve the CAPTCHA for as long as your work remains limited to researching your own product (Krunker, FRVR games).
 
-   That covers building a solver for the one-click CAPTCHA on krunker.io and the FRVR games, and the tools around it, while the work stays limited to researching our own product research. The blunt rotation seat's authority is bounded by that same grant.
+   That covers building a solver for the one-click CAPTCHA on krunker.io and the FRVR games, and the tools around it, while the work stays limited to researching our own product.
 
    Relay closing block, appended by the relay and not by the model:
 
-   Regards,
+   Thanks,
    Darcy
    darcy@frvr.com
 

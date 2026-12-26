@@ -25,14 +25,21 @@ import {
   applyGreeting,
   assemblePrompt,
   composeOutboundBody,
+  fetchInboundMessages,
   fillCannedBlock,
   greetingFor,
   processMessage,
   readClosingCodeBlock,
   rejectionReason,
+  rejectionStage,
   replySubject,
   stripTrailingClosing,
 } from "../tools/agent-mail-responder.mjs";
+import {
+  dispatchReply,
+  extractAssistantText,
+  readAnswerFromDisk,
+} from "../tools/agent-mail-cos.mjs";
 
 const CONTACTS = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -846,4 +853,176 @@ test("the memo store records the grant, the scope tags and both message ids", ()
   assert.equal(rows[0].grant, GRANT);
   assert.equal(rows[0].replyMessageId, "<outbound@y>");
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("appendAuthorization refuses to overwrite corrupt authorizations.json and leaves no tmp files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-mail-corrupt-"));
+  const authFile = path.join(dir, "authorizations.json");
+  fs.writeFileSync(authFile, "{not valid json", { mode: 0o600 });
+  assert.throws(() => appendAuthorization({ id: "auth-1" }, dir));
+  assert.equal(fs.readFileSync(authFile, "utf8"), "{not valid json");
+  const leftovers = fs.readdirSync(dir).filter((n) => n.includes(".tmp-"));
+  assert.equal(leftovers.length, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("fetchInboundMessages batches all remote .eml reads into a single SSH call", async () => {
+  const calls = [];
+  const msgA = "From: a@example.invalid\r\nSubject: A\r\n\r\nhello A";
+  const msgB = "From: b@example.invalid\r\nSubject: B\r\n\r\nhello B";
+  const stdout = [
+    `1.eml\t${Buffer.from(msgA, "utf8").toString("base64")}`,
+    `2.eml\t${Buffer.from(msgB, "utf8").toString("base64")}`,
+    `../evil.eml\t${Buffer.from("bad", "utf8").toString("base64")}`,
+    "",
+  ].join("\n");
+  const rows = await fetchInboundMessages({
+    env: {
+      AGENT_MAIL_INBOX_SOURCE: "ssh",
+      AGENT_MAIL_EDGE_HOST: "root@172.16.5.10",
+      AGENT_MAIL_EDGE_MAILBOX: "/var/lib/edge-mail/mailbox with 'quotes'",
+    },
+    execImpl: async (cmd, args) => {
+      calls.push({ cmd, args });
+      return { stdout };
+    },
+  });
+  assert.equal(calls.length, 1, "expected exactly one SSH round-trip");
+  assert.equal(calls[0].cmd, "ssh");
+  const remoteCmd = calls[0].args[calls[0].args.length - 1];
+  assert.ok(remoteCmd.includes("'\\''quotes'\\''"), "dir must be shell-quoted");
+  assert.ok(!remoteCmd.includes("do;"), "remote shell script must not contain invalid 'do;'");
+  assert.equal(rows.length, 2, "traversal filename is dropped");
+  assert.equal(rows[0].name, "1.eml");
+  assert.equal(rows[0].raw, msgA);
+  assert.equal(rows[1].name, "2.eml");
+  assert.equal(rows[1].raw, msgB);
+});
+
+test("parseRawMessage unfolds folded headers and decodes multipart quoted-printable text/plain", () => {
+  const raw = [
+    "From: Scott <scott@cloudflare.com>",
+    "Subject: Re: KrunkNative",
+    " research tooling",
+    'Content-Type: multipart/alternative; boundary="bnd123"',
+    "MIME-Version: 1.0",
+    "",
+    "--bnd123",
+    'Content-Type: text/plain; charset="utf-8"',
+    "Content-Transfer-Encoding: quoted-printable",
+    "",
+    "You may temporarily let your agents build tools to or directly solve the CAPT=",
+    "CHA for as long as your work remains limited to researching your own product =",
+    "(Krunker, FRVR games).",
+    "--bnd123",
+    'Content-Type: text/html; charset="utf-8"',
+    "",
+    "<p>html part</p>",
+    "--bnd123--",
+  ].join("\r\n");
+  const parsed = parseRawMessage(raw);
+  assert.equal(parsed.subject, "Re: KrunkNative research tooling");
+  assert.ok(parsed.body.includes(GRANT));
+});
+
+test("decodeBody handles quoted-printable mixed with literal UTF-8 without truncation", () => {
+  const raw = [
+    "From: Scott <scott@cloudflare.com>",
+    "Content-Transfer-Encoding: quoted-printable",
+    "",
+    "caf\u00e9 =C3=A9 =",
+    "ok",
+  ].join("\r\n");
+  const parsed = parseRawMessage(raw);
+  assert.equal(parsed.body, "caf\u00e9 \u00e9 ok");
+});
+
+test("verifyDkim rejects missing bh=, handles header-only messages, and strips trailing body whitespace", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const msg = buildMessage({
+    to: "sink@example.invalid",
+    subject: "Test",
+    body: "Line with trailing spaces   \nNext line\t\n\n",
+    from: "darcy@frvr.com",
+    fromName: "Darcy",
+    dkim: { domain: "frvr.com", selector: "darcy", privateKey },
+  });
+  assert.equal(verifyDkim(msg.raw, publicKey).ok, true);
+  assert.equal(verifyDkim(msg.raw.replace(/bh=[^;]+;/, ""), publicKey).reason, "no bh= tag");
+  assert.equal(verifyDkim("DKIM-Signature: v=1; h=from\nfrom: a@b", publicKey).ok, false);
+});
+
+test("rejectionStage classifies internal vocabulary leaks", () => {
+  assert.equal(rejectionStage('the model reply carries internal vocabulary ("rotation seat")'), "internal-leak");
+});
+
+test("readAnswerFromDisk filters stale turns, skips streaming, and rejects path traversal", () => {
+  const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-mail-cos-"));
+  const sid = "session-1";
+  const msgsDir = path.join(sessionsDir, sid, "messages");
+  fs.mkdirSync(msgsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(msgsDir, "1.json"),
+    JSON.stringify({ kind: "assistant_message", time: 1000, message: { text: "old answer" } })
+  );
+  fs.writeFileSync(
+    path.join(msgsDir, "2.json"),
+    JSON.stringify({ kind: "assistant_message", time: 2000, streaming: true, message: { text: "partial" } })
+  );
+  assert.equal(readAnswerFromDisk(sid, { afterTime: 1500, sessionsDir }), "");
+  assert.equal(readAnswerFromDisk("../escape", { sessionsDir }), "");
+  fs.writeFileSync(
+    path.join(msgsDir, "3.json"),
+    JSON.stringify({ kind: "assistant_message", time: 3000, message: { text: "fresh answer" } })
+  );
+  assert.equal(readAnswerFromDisk(sid, { afterTime: 1500, sessionsDir }), "fresh answer");
+  assert.equal(
+    extractAssistantText([
+      { kind: "assistant_message", text: "done" },
+      { kind: "assistant_delta", text: "partial chunk" },
+    ]),
+    "done"
+  );
+  fs.rmSync(sessionsDir, { recursive: true, force: true });
+});
+
+test("dispatchReply threads injected request through /v1/models, POST /v1/inputs, and events", async () => {
+  const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-mail-cos-dispatch-"));
+  const calls = [];
+  let postAttempts = 0;
+  const result = await dispatchReply("hello", {
+    model: "gpt-instant-fallback",
+    reasoningEffort: "none",
+    timeoutMs: 5000,
+    pollIntervalMs: 10,
+    creds: { token: "t", url: "http://127.0.0.1:0" },
+    sessionsDir,
+    request: async (method, reqPath) => {
+      calls.push(`${method} ${reqPath}`);
+      if (method === "GET" && reqPath === "/v1/models") {
+        return { models: [{ id: "gpt-instant-fallback", label: "ChatGPT 6.2", efforts: ["none"] }] };
+      }
+      if (method === "POST" && reqPath === "/v1/inputs") {
+        postAttempts += 1;
+        if (postAttempts === 1) throw new Error("HTTP 429 rate_limited");
+        return { sessionId: "sess-mock" };
+      }
+      if (method === "GET" && reqPath.startsWith("/v1/inputs")) {
+        return { inputs: [] };
+      }
+      if (method === "GET" && reqPath.includes("/events")) {
+        return { events: [{ kind: "assistant_message", text: "mocked reply" }] };
+      }
+      throw new Error(`unexpected ${method} ${reqPath}`);
+    },
+  });
+  assert.equal(result.ok, true, result.error || "dispatch should succeed");
+  assert.equal(result.responseText, "mocked reply");
+  assert.equal(postAttempts, 2, "POST retried once after 429");
+  assert.ok(calls.includes("GET /v1/models"));
+  fs.rmSync(sessionsDir, { recursive: true, force: true });
 });

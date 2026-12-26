@@ -23,6 +23,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   appendAuthorization,
+  appendMailboxMessage,
   copyInboxMessage,
   designatedSender,
   designatedSenderName,
@@ -33,6 +34,7 @@ import {
   normalizeAddress,
   normalizeForGrantCompare,
   parseRawMessage,
+  readAuthorizations,
   readMailbox,
   readPromptSection,
   resolveGrant,
@@ -100,6 +102,10 @@ function log(line) {
 
 // ------------------------------------------------------------------ inbound --
 
+function shQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
 export async function fetchInboundMessages({ env = process.env, execImpl = execFileAsync } = {}) {
   const source = env.AGENT_MAIL_INBOX_SOURCE || "ssh";
   if (source === "local") {
@@ -119,29 +125,33 @@ export async function fetchInboundMessages({ env = process.env, execImpl = execF
   }
   const host = env.AGENT_MAIL_EDGE_HOST || "root@172.16.5.10";
   const dir = env.AGENT_MAIL_EDGE_MAILBOX || "/var/lib/edge-mail/mailbox";
+  // Batch all .eml reads into a single SSH round-trip with shell-quoted dir.
+  const remoteCmd = [
+    `dir=${shQuote(dir)}`,
+    `[ -d "$dir" ] || exit 0`,
+    `for f in "$dir"/*.eml; do`,
+    `  [ -f "$f" ] || continue`,
+    `  printf '%s\\t' "$(basename "$f")"`,
+    `  base64 -w0 -- "$f" 2>/dev/null || base64 -- "$f" | tr -d '\\n'`,
+    `  printf '\\n'`,
+    `done`,
+  ].join("\n");
   const { stdout } = await execImpl("ssh", [
     "-o",
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=8",
     host,
-    `ls -1 ${dir} 2>/dev/null || true`,
+    remoteCmd,
   ]);
-  const names = String(stdout)
-    .split("\n")
-    .map((n) => n.trim())
-    .filter((n) => n.endsWith(".eml"));
   const out = [];
-  for (const name of names) {
-    const { stdout: raw } = await execImpl("ssh", [
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "ConnectTimeout=8",
-      host,
-      `base64 -w0 ${dir}/${name}`,
-    ]);
-    out.push({ name, raw: Buffer.from(String(raw).trim(), "base64").toString("utf8") });
+  for (const line of String(stdout).split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab <= 0) continue;
+    const name = line.slice(0, tab).trim();
+    const b64 = line.slice(tab + 1).trim();
+    if (!name.endsWith(".eml") || name.includes("/") || name.includes("..")) continue;
+    out.push({ name, raw: Buffer.from(b64, "base64").toString("utf8") });
   }
   return out;
 }
@@ -194,7 +204,6 @@ export function findInternalLeak(body) {
 export function dedupeGrantPeriod(template, grant) {
   const text = String(template);
   if (!grant) return text;
-  const trailing = grant.match(/\s*$/)[0];
   const core = grant.replace(/\s+$/, "");
   if (!core.endsWith(".")) return text;
   const stripped = core.slice(0, -1);
@@ -226,7 +235,8 @@ export function assemblePrompt({
   ].join("\n");
   const contract = outputContract
     ? ["", "OUTPUT CONTRACT (the relay, not you, does the sending and the recording):", outputContract].join("\n")
-    : "";  const runtime = [
+    : "";
+  const runtime = [
     "",
     "RUNTIME INPUT (assembled from the fetched authorization email and the contact registry):",
     `Designated sender address: ${designatedSenderAddress}`,
@@ -300,6 +310,7 @@ export function rejectionReason(modelBody, grant, greeting = GREETING) {
 
 export function rejectionStage(reason) {
   const text = String(reason || "");
+  if (text.includes("internal vocabulary")) return "internal-leak";
   if (text.includes("open with")) return "greeting-missing";
   if (text.includes("grant verbatim")) return "grant-missing";
   if (text.includes("placeholder")) return "coverage-placeholder";
@@ -402,7 +413,8 @@ export async function processMessage(
   // the time, so the relay asks again, each retry carrying the rejected
   // answer and the specific reason it was rejected. The first answer that
   // passes all three checks is the one that gets sent.
-  const maxAttempts = Number(env.AGENT_MAIL_MAX_ATTEMPTS || 4);
+  const parsedMaxAttempts = Number(env.AGENT_MAIL_MAX_ATTEMPTS);
+  const maxAttempts = Number.isFinite(parsedMaxAttempts) && parsedMaxAttempts >= 1 ? Math.floor(parsedMaxAttempts) : 4;
   const attempts = [];
   let currentPrompt = prompt;
   let result = null;
@@ -614,7 +626,8 @@ export function replySubject(subject) {
 
 export async function pollOnce(options = {}) {
   const env = options.env || process.env;
-  ensureStateDirs(stateDir(env));
+  const dir = stateDir(env);
+  ensureStateDirs(dir);
   const mode = env.AGENT_MAIL_MODE || "dry-run";
   const inbox = await fetchInboundMessages({ env, execImpl: options.execImpl });
   if (!inbox.length) {
@@ -622,38 +635,50 @@ export async function pollOnce(options = {}) {
     return { ok: true, processed: 0, messages: [] };
   }
   const registry = loadContacts(contactsFile(env));
+  const seenMailboxIds = new Set(readMailbox({ limit: 10000, dir }).map((row) => String(row.id || "")));
+  const repliedMessageIds = new Set(
+    readAuthorizations(dir)
+      .filter((row) => row && row.replySent && row.messageId)
+      .map((row) => String(row.messageId))
+  );
   const results = [];
   for (const item of inbox) {
     const parsed = parseRawMessage(item.raw, { id: item.name });
-    copyInboxMessage({ ...parsed, raw: item.raw }, stateDir(env));
-    appendMailboxLocal(parsed, item, stateDir(env));
+    copyInboxMessage({ ...parsed, raw: item.raw }, dir);
+    if (!seenMailboxIds.has(item.name)) {
+      appendMailboxMessage(
+        {
+          id: item.name,
+          messageId: parsed.messageId,
+          from: parsed.from,
+          to: parsed.to,
+          subject: parsed.subject,
+          date: parsed.date,
+          body: parsed.body,
+          receivedAt: new Date().toISOString(),
+        },
+        dir
+      );
+      seenMailboxIds.add(item.name);
+    }
+    if (mode !== "dry-run" && parsed.messageId && repliedMessageIds.has(parsed.messageId)) {
+      log(`poll: skipping already-replied message ${parsed.messageId}`);
+      results.push({ name: item.name, ok: true, skipped: true, reason: "already-replied" });
+      continue;
+    }
     const result = await processMessage(parsed, { ...options, env, registry, mode, raw: item.raw });
+    if (result?.ok && mode !== "dry-run" && parsed.messageId) {
+      repliedMessageIds.add(parsed.messageId);
+    }
     results.push({ name: item.name, ...result });
   }
   log(`poll: ${inbox.length} inbound message(s), ${results.filter((r) => r.ok).length} processed`);
   return { ok: true, processed: results.length, messages: results };
 }
 
-function appendMailboxLocal(parsed, item, dir) {
-  const file = path.join(dir, "mailbox.jsonl");
-  fs.appendFileSync(
-    file,
-    `${JSON.stringify({
-      id: item.name,
-      messageId: parsed.messageId,
-      from: parsed.from,
-      to: parsed.to,
-      subject: parsed.subject,
-      date: parsed.date,
-      body: parsed.body,
-      receivedAt: new Date().toISOString(),
-    })}\n`,
-    { mode: 0o600 }
-  );
-}
-
 export async function runLoop({ env = process.env } = {}) {
-  const interval = Number(env.AGENT_MAIL_POLL_SECONDS || 30);
+  const parsedInterval = Number(env.AGENT_MAIL_POLL_SECONDS);
+  const interval = Number.isFinite(parsedInterval) && parsedInterval > 0 ? parsedInterval : 30;
   log(`starting, mode=${env.AGENT_MAIL_MODE || "dry-run"}, poll every ${interval}s`);
   for (;;) {
     try {
@@ -667,10 +692,15 @@ export async function runLoop({ env = process.env } = {}) {
 
 if (process.argv[1] && process.argv[1].endsWith("agent-mail-responder.mjs")) {
   if (process.argv.includes("--once")) {
-    pollOnce({}).then((res) => {
-      console.log(JSON.stringify(res, null, 2));
-      process.exit(0);
-    });
+    pollOnce({})
+      .then((res) => {
+        console.log(JSON.stringify(res, null, 2));
+        process.exit(0);
+      })
+      .catch((err) => {
+        console.error(String(err?.message || err));
+        process.exit(1);
+      });
   } else {
     runLoop({});
   }

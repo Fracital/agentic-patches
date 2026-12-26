@@ -31,6 +31,7 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_POLL_INTERVAL_MS = 3000;
+const DEFAULT_MODEL = "gpt-instant-fallback";
 const SESSIONS_DIR = path.join(os.homedir(), ".config", "chat-on-steroids", "sessions");
 
 function sleep(ms) {
@@ -44,30 +45,43 @@ function sanitize(text) {
     .replace(/[\u2013\u2014]/g, "-");
 }
 
-async function getWithBackoff(path, { creds, attempts = 12, timeoutMs = 15_000, backoffMs = 2500 } = {}) {
+function isRetryableCosError(err) {
+  const text = String(err?.message || err);
+  return /rate_limited|\b429\b|\b502\b|\b503\b|\b504\b|ECONNRESET|ETIMEDOUT|fetch failed|AbortError/i.test(text);
+}
+
+async function getWithBackoff(
+  reqPath,
+  { creds, request = cosRequest, attempts = 12, timeoutMs = 15_000, backoffMs = 2500, deadlineMs = 0 } = {}
+) {
   let lastError = null;
   for (let i = 0; i < attempts; i += 1) {
+    if (deadlineMs && Date.now() >= deadlineMs) break;
+    const perReqTimeout = deadlineMs ? Math.max(1000, Math.min(timeoutMs, deadlineMs - Date.now())) : timeoutMs;
     try {
-      return await cosRequest("GET", path, null, { creds, timeoutMs });
+      return await request("GET", reqPath, null, { creds, timeoutMs: perReqTimeout });
     } catch (err) {
       lastError = err;
-      const text = String(err?.message || err);
-      if (!/rate_limited|429/.test(text)) throw err;
-      await sleep(Math.min(backoffMs * (i + 1), 12000));
+      if (!isRetryableCosError(err)) throw err;
+      const base = Math.min(backoffMs * (i + 1), 12000);
+      const jitter = Math.floor(Math.random() * 400);
+      const waitMs = deadlineMs ? Math.max(0, Math.min(base + jitter, deadlineMs - Date.now())) : base + jitter;
+      if (waitMs <= 0) break;
+      await sleep(waitMs);
     }
   }
-  throw lastError || new Error(`GET ${path} failed`);
+  throw lastError || new Error(`GET ${reqPath} failed`);
 }
 
 // ---------------------------------------------------------- model picker ---
 
-export async function ensureModelAvailable({ model, reasoningEffort, creds }) {
+export async function ensureModelAvailable({ model, reasoningEffort, creds, request = cosRequest, deadlineMs = 0 }) {
   if (!model || model === "default") {
     return { ok: true, available: true, models: [] };
   }
   let payload;
   try {
-    payload = await getWithBackoff("/v1/models", { creds, attempts: 20, backoffMs: 4000 });
+    payload = await getWithBackoff("/v1/models", { creds, request, attempts: 20, backoffMs: 4000, deadlineMs });
   } catch (err) {
     return {
       ok: false,
@@ -99,8 +113,9 @@ export async function ensureModelAvailable({ model, reasoningEffort, creds }) {
 
 // ------------------------------------------------------------ reply read ---
 
-export function readAnswerFromDisk(sessionId) {
-  const dir = path.join(SESSIONS_DIR, sessionId);
+export function readAnswerFromDisk(sessionId, { afterTime = 0, sessionsDir = SESSIONS_DIR } = {}) {
+  if (!sessionId || typeof sessionId !== "string" || /[\\/]|\.\./.test(sessionId)) return "";
+  const dir = path.join(sessionsDir, sessionId);
   const msgsDir = path.join(dir, "messages");
   if (fs.existsSync(msgsDir)) {
     let answer = "";
@@ -118,6 +133,8 @@ export function readAnswerFromDisk(sessionId) {
       .sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
     for (const msg of files) {
       if (String(msg.kind || "") !== "assistant_message") continue;
+      if (msg.streaming === true || msg.state === "streaming") continue;
+      if (afterTime && Number(msg.time || 0) < afterTime) continue;
       const text = msg?.message?.text;
       if (typeof text === "string" && text.trim()) answer = text.trim();
     }
@@ -127,6 +144,8 @@ export function readAnswerFromDisk(sessionId) {
   if (fs.existsSync(metaFile)) {
     try {
       const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+      const metaTime = Number(meta.updatedAt || meta.time || 0);
+      if (afterTime && (!metaTime || metaTime < afterTime)) return "";
       const line = String(meta.lastAnswerLine || "").trim();
       if (line) return line;
     } catch {}
@@ -138,7 +157,9 @@ export function extractAssistantText(events = []) {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i];
     if (!ev || typeof ev !== "object") continue;
+    if (ev.streaming === true || ev.state === "streaming") continue;
     const kind = String(ev.kind || ev.role || ev.type || "").toLowerCase();
+    if (kind.endsWith("_delta")) continue;
     const text =
       (typeof ev.text === "string" && ev.text) ||
       (typeof ev.message?.text === "string" && ev.message.text) ||
@@ -157,12 +178,13 @@ export function extractAssistantText(events = []) {
 export async function dispatchReply(
   prompt,
   {
-    model = process.env.AGENT_MAIL_MODEL || "gpt-6-2",
+    model = process.env.AGENT_MAIL_MODEL || DEFAULT_MODEL,
     reasoningEffort = process.env.AGENT_MAIL_REASONING_EFFORT || "none",
     timeoutMs = DEFAULT_TIMEOUT_MS,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     creds = null,
     request = cosRequest,
+    sessionsDir = SESSIONS_DIR,
   } = {}
 ) {
   let apiCreds = creds;
@@ -177,7 +199,7 @@ export async function dispatchReply(
     return { ok: false, error: "cos credentials unavailable" };
   }
 
-  const modelCheck = await ensureModelAvailable({ model, reasoningEffort, creds: apiCreds });
+  const modelCheck = await ensureModelAvailable({ model, reasoningEffort, creds: apiCreds, request });
   if (!modelCheck.ok) {
     return { ok: false, error: modelCheck.error, stage: "model-picker" };
   }
@@ -187,11 +209,24 @@ export async function dispatchReply(
   if (model && model !== "default") body.model = model;
   if (reasoningEffort && reasoningEffort !== "default") body.reasoningEffort = reasoningEffort;
 
+  const postedAt = Date.now();
   let sent;
-  try {
-    sent = await request("POST", "/v1/inputs", body, { creds: apiCreds, timeoutMs: 20_000 });
-  } catch (err) {
-    return { ok: false, error: sanitize(String(err?.message || err)), stage: "post", inputId };
+  let postErr = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      sent = await request("POST", "/v1/inputs", body, { creds: apiCreds, timeoutMs: 20_000 });
+      postErr = null;
+      break;
+    } catch (err) {
+      postErr = err;
+      const msg = String(err?.message || err);
+      // Only retry POST on explicit 429/rate_limited before the input was accepted.
+      if (!/rate_limited|\b429\b/i.test(msg) || attempt === 2) break;
+      await sleep(Math.min(2000 * (attempt + 1), 8000));
+    }
+  }
+  if (postErr) {
+    return { ok: false, error: sanitize(String(postErr?.message || postErr)), stage: "post", inputId };
   }
 
   const sessionId = sent?.input?.sessionId || sent?.sessionId || inputId;
@@ -200,9 +235,15 @@ export async function dispatchReply(
   let assistant = "";
 
   while (Date.now() < deadline) {
-    await sleep(pollIntervalMs);
+    const waitMs = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
+    if (waitMs > 0) await sleep(waitMs);
     try {
-      const list = await getWithBackoff("/v1/inputs?limit=25", { creds: apiCreds, attempts: 4 });
+      const list = await getWithBackoff("/v1/inputs?limit=25", {
+        creds: apiCreds,
+        request,
+        attempts: 4,
+        deadlineMs: deadline,
+      });
       const row = (list?.inputs || []).find((r) => r && r.id === inputId);
       if (row) {
         const state = String(row.state || "");
@@ -223,13 +264,15 @@ export async function dispatchReply(
       // The inputs list is a convenience; the session directory is the source.
     }
 
-    assistant = readAnswerFromDisk(sessionId);
+    assistant = readAnswerFromDisk(sessionId, { afterTime: postedAt, sessionsDir });
     if (assistant) break;
+
+    if (Date.now() >= deadline) break;
 
     try {
       const ev = await getWithBackoff(
         `/v1/sessions/${encodeURIComponent(sessionId)}/events?limit=80`,
-        { creds: apiCreds, attempts: 3, backoffMs: 4000 }
+        { creds: apiCreds, request, attempts: 3, backoffMs: 4000, deadlineMs: deadline }
       );
       const text = extractAssistantText(ev?.events || ev?.messages || []);
       if (text) {

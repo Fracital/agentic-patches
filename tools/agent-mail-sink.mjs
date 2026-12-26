@@ -18,22 +18,31 @@ function argValue(name, fallback) {
   return fallback;
 }
 
+const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
 const PORT = Number(argValue("port", 2525));
 const HOST = argValue("host", "127.0.0.1");
 const OUT_DIR = argValue("dir", "/tmp/agent-mail-sink");
 
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  console.error(`invalid --port: ${PORT}`);
+  process.exit(1);
+}
+
 fs.mkdirSync(OUT_DIR, { recursive: true, mode: 0o700 });
 
 const server = net.createServer((socket) => {
+  socket.setTimeout(60_000, () => socket.destroy());
   let buffer = "";
   let inData = false;
   let dataLines = [];
+  let dataBytes = 0;
+  let dataTooLarge = false;
   let helo = "";
   let mailFrom = "";
   let rcptTo = [];
 
   const write = (line) => {
-    socket.write(`${line}\r\n`);
+    if (!socket.destroyed) socket.write(`${line}\r\n`);
   };
 
   write("220 agent-mail-sink ESMTP ready");
@@ -48,7 +57,17 @@ const server = net.createServer((socket) => {
       if (inData) {
         if (line === ".") {
           inData = false;
-          const raw = dataLines.join("\r\n");
+          const tooLarge = dataTooLarge;
+          const raw = tooLarge ? "" : dataLines.join("\r\n");
+          dataLines = [];
+          dataBytes = 0;
+          dataTooLarge = false;
+          if (tooLarge) {
+            mailFrom = "";
+            rcptTo = [];
+            write("552 5.3.4 Message size exceeds fixed limit");
+            continue;
+          }
           const stamp = new Date().toISOString().replace(/[:.]/g, "-");
           const file = path.join(OUT_DIR, `${stamp}-${Math.random().toString(36).slice(2, 8)}.eml`);
           const meta = {
@@ -58,14 +77,24 @@ const server = net.createServer((socket) => {
             receivedAt: new Date().toISOString(),
             file,
           };
-          fs.writeFileSync(file, raw, { mode: 0o600 });
-          fs.writeFileSync(`${file}.json`, JSON.stringify(meta, null, 2), { mode: 0o600 });
-          dataLines = [];
+          try {
+            fs.writeFileSync(file, raw, { mode: 0o600 });
+            fs.writeFileSync(`${file}.json`, JSON.stringify(meta, null, 2), { mode: 0o600 });
+            write("250 2.0.0 Ok: queued by agent-mail-sink");
+          } catch (err) {
+            write(`451 4.3.0 Local write failed: ${String(err?.message || err).replace(/[\r\n]+/g, " ")}`);
+          }
           mailFrom = "";
           rcptTo = [];
-          write("250 2.0.0 Ok: queued by agent-mail-sink");
-        } else {
-          dataLines.push(line.startsWith("..") ? line.slice(1) : line);
+        } else if (!dataTooLarge) {
+          const unstuffed = line.startsWith("..") ? line.slice(1) : line;
+          dataBytes += Buffer.byteLength(unstuffed, "utf8") + 2;
+          if (dataBytes > MAX_MESSAGE_BYTES) {
+            dataTooLarge = true;
+            dataLines = [];
+          } else {
+            dataLines.push(unstuffed);
+          }
         }
         continue;
       }

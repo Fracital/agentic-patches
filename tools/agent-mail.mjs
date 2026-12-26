@@ -119,11 +119,8 @@ function canonicalizeBodyRelaxed(body) {
   // RFC 6376 relaxed body canonicalization: strip trailing whitespace on each
   // line, collapse WSP runs inside a line, drop trailing empty lines.
   const lines = String(body ?? "").replace(/\r\n/g, "\n").split("\n");
-  let out = [];
-  for (const line of lines) {
-    out.push(line.replace(/[ \t]+/g, " "));
-  }
-  while (out.length && out[out.length - 1].trim() === "") out.pop();
+  const out = lines.map((line) => line.replace(/[ \t]+$/g, "").replace(/[ \t]+/g, " "));
+  while (out.length && out[out.length - 1] === "") out.pop();
   return out.map((line) => `${line}\r\n`).join("");
 }
 
@@ -147,7 +144,7 @@ export function buildDkimHeaderValue({ domain, selector, privateKey, headers, bo
   const tagsNoSig = `v=1; a=rsa-sha256; c=relaxed/relaxed; d=${domain}; s=${selector}; t=${Math.floor(Date.now() / 1000)}; h=${names.join(":")}; bh=${bodyHash}`;
   const signInput =
     names.map((name) => canonicalizeHeaderRelaxed(name, headers[name])).join("") +
-    `dkim-signature: ${tagsNoSig}`;
+    `dkim-signature:${tagsNoSig}`;
   const signature = crypto
     .createSign("RSA-SHA256")
     .update(Buffer.from(signInput, "utf8"))
@@ -179,12 +176,19 @@ export function verifyDkim(rawMessage, publicKeyPem) {
     otherLines.push(line);
   }
   if (!dkimLines.length) return { ok: false, reason: "no dkim-signature header" };
-  const body = raw.slice(raw.indexOf("\n\n") + 2);
+  const sep = raw.indexOf("\n\n");
+  const body = sep >= 0 ? raw.slice(sep + 2) : "";
   const headerMap = {};
+  let lastHeaderKey = "";
   for (const line of otherLines) {
+    if (/^[ \t]+/.test(line) && lastHeaderKey) {
+      headerMap[lastHeaderKey] = `${headerMap[lastHeaderKey]} ${line.trim()}`.trim();
+      continue;
+    }
     const idx = line.indexOf(":");
     if (idx <= 0) continue;
-    headerMap[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+    lastHeaderKey = line.slice(0, idx).trim().toLowerCase();
+    headerMap[lastHeaderKey] = line.slice(idx + 1).trim();
   }
   const dkimHeader = dkimLines.join("\n").replace(/\n\s+/g, " ");
   const dkimValue = dkimHeader.slice(dkimHeader.indexOf(":") + 1).trim();
@@ -192,22 +196,23 @@ export function verifyDkim(rawMessage, publicKeyPem) {
   for (const part of dkimValue.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
-    tags[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+    tags[part.slice(0, eq).trim().toLowerCase()] = part.slice(eq + 1).trim();
   }
   const names = String(tags.h || "")
     .split(":")
-    .map((n) => n.trim())
+    .map((n) => n.trim().toLowerCase())
     .filter(Boolean);
   if (!names.length) return { ok: false, reason: "no h= tag" };
+  if (!tags.bh) return { ok: false, reason: "no bh= tag" };
   const bodyHash = crypto.createHash("sha256").update(canonicalizeBodyRelaxed(body), "utf8").digest("base64");
-  if (tags.bh && tags.bh !== bodyHash) return { ok: false, reason: "body hash mismatch" };
-  const sigIndex = dkimValue.indexOf("; b=");
-  if (sigIndex < 0) return { ok: false, reason: "no b= tag" };
-  const tagsNoSig = dkimValue.slice(0, sigIndex);
-  const signature = dkimValue.slice(sigIndex + 4).replace(/\s+/g, "");
+  if (tags.bh !== bodyHash) return { ok: false, reason: "body hash mismatch" };
+  const sigMatch = /;\s*b\s*=/i.exec(dkimValue);
+  if (!sigMatch) return { ok: false, reason: "no b= tag" };
+  const tagsNoSig = dkimValue.slice(0, sigMatch.index);
+  const signature = dkimValue.slice(sigMatch.index + sigMatch[0].length).replace(/\s+/g, "");
   const signInput =
     names.map((name) => canonicalizeHeaderRelaxed(name, headerMap[name] ?? "")).join("") +
-    `dkim-signature: ${tagsNoSig}`;
+    `dkim-signature:${tagsNoSig}`;
   const publicKey = crypto.createPublicKey(publicKeyPem);
   const ok = crypto
     .createVerify("RSA-SHA256")
@@ -253,7 +258,10 @@ export function buildMessage({
     ...(references ? { references } : {}),
   };
   for (const [key, value] of Object.entries(headers || {})) {
-    headerMap[String(key).toLowerCase()] = String(value);
+    headerMap[String(key).toLowerCase()] = String(value).replace(/[\r\n]+/g, " ");
+  }
+  for (const key of Object.keys(headerMap)) {
+    headerMap[key] = String(headerMap[key]).replace(/[\r\n]+/g, " ");
   }
   const dkimHeader = dkim ? buildDkimHeaderValue({ ...dkim, headers: headerMap, body: text }) : "";
   const headerLines = Object.entries(headerMap)
@@ -263,21 +271,63 @@ export function buildMessage({
   return { raw, headers: headerMap, messageId: mid, body: text };
 }
 
+function parseHeaderBlock(headerBlock) {
+  const headers = {};
+  let lastKey = "";
+  for (const line of String(headerBlock ?? "").split("\n")) {
+    if (/^[ \t]+/.test(line) && lastKey) {
+      headers[lastKey] = `${headers[lastKey]} ${line.trim()}`.trim();
+      continue;
+    }
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    lastKey = line.slice(0, idx).trim().toLowerCase();
+    headers[lastKey] = line.slice(idx + 1).trim();
+  }
+  return headers;
+}
+
+function extractMultipartPlainText(rawBody, contentType) {
+  const match = String(contentType || "").match(/boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+  if (!match) return null;
+  const boundary = match[1] || match[2];
+  const delimiter = `--${boundary}`;
+  const parts = String(rawBody ?? "").split(delimiter);
+  for (let i = 1; i < parts.length; i += 1) {
+    let part = parts[i];
+    if (part.startsWith("--")) break;
+    part = part.replace(/^\n/, "");
+    const split = part.indexOf("\n\n");
+    if (split < 0) continue;
+    const partHeaders = parseHeaderBlock(part.slice(0, split));
+    const partBody = part.slice(split + 2).replace(/\n$/, "");
+    const partType = String(partHeaders["content-type"] || "text/plain").toLowerCase();
+    if (partType.startsWith("multipart/")) {
+      const nested = extractMultipartPlainText(partBody, partHeaders["content-type"]);
+      if (nested !== null) return nested;
+      continue;
+    }
+    if (partType.startsWith("text/plain")) {
+      return decodeBody(partBody, partHeaders);
+    }
+  }
+  return null;
+}
+
 export function parseRawMessage(raw, meta = {}) {
   const text = String(raw ?? "").replace(/\r\n/g, "\n");
   const split = text.indexOf("\n\n");
   const headerBlock = split >= 0 ? text.slice(0, split) : text;
   const rawBody = split >= 0 ? text.slice(split + 2) : "";
-  const headers = {};
-  for (const line of headerBlock.split("\n")) {
-    const idx = line.indexOf(":");
-    if (idx <= 0) continue;
-    headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
-  }
-  // The body a real mail server hands over is often quoted-printable, and
-  // then the grant sentence is soft-wrapped across lines. The verbatim
-  // check has to run against the decoded text, so it is decoded here.
-  const body = decodeBody(rawBody, headers);
+  const headers = parseHeaderBlock(headerBlock);
+  // The body a real mail server hands over is often quoted-printable or
+  // multipart/alternative, and then the grant sentence is soft-wrapped across
+  // lines. The verbatim check has to run against the decoded text.
+  const contentType = String(headers["content-type"] || "").toLowerCase();
+  const multipartText = contentType.startsWith("multipart/")
+    ? extractMultipartPlainText(rawBody, headers["content-type"])
+    : null;
+  const body = multipartText !== null ? multipartText : decodeBody(rawBody, headers);
   const messageId = headers["message-id"] || meta.messageId || "";
   const id = meta.id || sha256(`${messageId}|${headers.date || ""}|${headers.subject || ""}`);
   return {
@@ -307,13 +357,25 @@ export function decodeBody(body, headers = {}) {
   }
   try {
     if (encoding === "quoted-printable") {
-      // A soft line break is "=" at the end of a line; the next line
-      // continues the same line. A hard break is "= 0D=0A".
-      const joined = text.replace(/=\n/g, "").replace(/=\r?\n/g, "");
-      const bytes = Buffer.from(joined.replace(/=([0-9A-Fa-f]{2})/g, (m, hex) => {
-        return String.fromCharCode(parseInt(hex, 16));
-      }), "binary");
-      return bytes.toString("utf8");
+      // A soft line break is "=" (optionally followed by WSP) at the end of a
+      // line; the next line continues the same line. Decode =XX pairs as raw
+      // bytes while preserving any literal UTF-8 characters.
+      const joined = text.replace(/=[ \t]*\r?\n/g, "");
+      const chunks = [];
+      let lastIndex = 0;
+      const hexPattern = /=([0-9A-Fa-f]{2})/g;
+      let match;
+      while ((match = hexPattern.exec(joined)) !== null) {
+        if (match.index > lastIndex) {
+          chunks.push(Buffer.from(joined.slice(lastIndex, match.index), "utf8"));
+        }
+        chunks.push(Buffer.from([parseInt(match[1], 16)]));
+        lastIndex = hexPattern.lastIndex;
+      }
+      if (lastIndex < joined.length) {
+        chunks.push(Buffer.from(joined.slice(lastIndex), "utf8"));
+      }
+      return Buffer.concat(chunks).toString("utf8");
     }
     if (encoding === "base64") {
       return Buffer.from(text.replace(/\s+/g, ""), "base64").toString("utf8");
@@ -408,34 +470,56 @@ export class SmtpTransportError extends Error {
   }
 }
 
-function smtpExchange(socket, command, transcript) {
+function readSmtpResponse(socket, transcript, { command = null, label = "smtp" } = {}) {
   return new Promise((resolve, reject) => {
-    socket.write(`${command}\r\n`, "utf8");
     let buffer = "";
+    const cleanup = () => {
+      socket.off("data", onData);
+      socket.off("error", onError);
+      socket.off("timeout", onTimeout);
+      socket.off("close", onClose);
+    };
+    const onError = (err) => {
+      cleanup();
+      reject(new SmtpTransportError(`${label} socket error: ${err.message}`, { transcript }));
+    };
+    const onTimeout = () => {
+      cleanup();
+      reject(new SmtpTransportError(`${label} timeout`, { transcript }));
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new SmtpTransportError(`${label} connection closed prematurely`, { transcript }));
+    };
     const onData = (chunk) => {
       buffer += chunk.toString("utf8");
-      const lines = buffer.split("\r\n");
-      const complete = lines.filter((l) => /^\d{3} /.test(l));
-      if (complete.length) {
-        const code = Number(complete[complete.length - 1].slice(0, 3));
-        const text = buffer.trim();
-        transcript.push({ dir: "C", line: command });
-        transcript.push({ dir: "S", line: text });
-        buffer = "";
-        socket.off("data", onData);
-        if (code >= 400) {
-          reject(new SmtpTransportError(`smtp ${code} ${text}`, { code, text, transcript }));
-          return;
-        }
-        resolve({ code, text, multi: code === 354 });
+      if (!/\r?\n$/.test(buffer)) return;
+      const lines = buffer.split(/\r?\n/).filter(Boolean);
+      const finalLine = lines[lines.length - 1] || "";
+      if (!/^\d{3} /.test(finalLine)) return;
+      cleanup();
+      const code = Number(finalLine.slice(0, 3));
+      const text = buffer.trim();
+      if (command !== null) transcript.push({ dir: "C", line: command });
+      transcript.push({ dir: "S", line: text });
+      if (code >= 400) {
+        reject(new SmtpTransportError(`smtp ${code} ${text}`, { code, text, transcript }));
+        return;
       }
+      resolve({ code, text, multi: code === 354 });
     };
     socket.on("data", onData);
-    socket.on("error", (err) => {
-      socket.off("data", onData);
-      reject(new SmtpTransportError(`smtp socket error: ${err.message}`, { transcript }));
-    });
+    socket.on("error", onError);
+    socket.on("timeout", onTimeout);
+    socket.on("close", onClose);
+    if (command !== null) {
+      socket.write(`${command}\r\n`, "utf8");
+    }
   });
+}
+
+function smtpExchange(socket, command, transcript) {
+  return readSmtpResponse(socket, transcript, { command, label: "smtp" });
 }
 
 export async function smtpDeliver({ host, port, helo, mailFrom, rcptTo, raw, timeoutMs = 30000 }) {
@@ -457,43 +541,21 @@ export async function smtpDeliver({ host, port, helo, mailFrom, rcptTo, raw, tim
   });
   socket.setTimeout(timeoutMs);
   try {
-    await new Promise((resolve, reject) => {
-      let buffer = "";
-      const onData = (chunk) => {
-        buffer += chunk.toString("utf8");
-        if (/\r\n$/.test(buffer)) {
-          socket.off("data", onData);
-          transcript.push({ dir: "S", line: buffer.trim() });
-          if (/^220/.test(buffer)) resolve();
-          else reject(new SmtpTransportError(`smtp greeting: ${buffer.trim()}`, { transcript }));
-        }
-      };
-      socket.on("data", onData);
-      socket.on("error", (err) => reject(new SmtpTransportError(`smtp greeting error: ${err.message}`, { transcript })));
-    });
+    const greeting = await readSmtpResponse(socket, transcript, { label: "smtp greeting" });
+    if (greeting.code !== 220) {
+      throw new SmtpTransportError(`smtp greeting: ${greeting.text}`, { code: greeting.code, text: greeting.text, transcript });
+    }
     await smtpExchange(socket, `EHLO ${helo}`, transcript);
     await smtpExchange(socket, `MAIL FROM:<${envelopeAddress(mailFrom)}>`, transcript);
     for (const rcpt of rcptTo) {
       await smtpExchange(socket, `RCPT TO:<${envelopeAddress(rcpt)}>`, transcript);
     }
     await smtpExchange(socket, "DATA", transcript);
-    const dotStuffed = String(raw).replace(/\r\n/g, "\n").replace(/\n\./g, "\n..").replace(/\n/g, "\r\n");
-    await new Promise((resolve, reject) => {
-      let buffer = "";
-      const onData = (chunk) => {
-        buffer += chunk.toString("utf8");
-        if (/\r\n$/.test(buffer)) {
-          socket.off("data", onData);
-          transcript.push({ dir: "S", line: buffer.trim() });
-          const code = Number(buffer.slice(0, 3));
-          if (code >= 400) reject(new SmtpTransportError(`smtp ${code} ${buffer.trim()}`, { code, text: buffer.trim(), transcript }));
-          else resolve();
-        }
-      };
-      socket.on("data", onData);
-      socket.on("error", (err) => reject(new SmtpTransportError(`smtp data error: ${err.message}`, { transcript })));
-      socket.write(`${dotStuffed}\r\n.\r\n`, "utf8");
-    });
+    const normalizedRaw = String(raw).replace(/\r\n/g, "\n").replace(/\n$/, "");
+    const dotStuffed = normalizedRaw.replace(/^\./gm, "..").replace(/\n/g, "\r\n");
+    const dataPromise = readSmtpResponse(socket, transcript, { label: "smtp data" });
+    socket.write(`${dotStuffed}\r\n.\r\n`, "utf8");
+    await dataPromise;
     socket.end();
     return { ok: true, transcript };
   } catch (err) {
@@ -504,20 +566,32 @@ export async function smtpDeliver({ host, port, helo, mailFrom, rcptTo, raw, tim
   }
 }
 
-export async function sendmailDeliver({ raw, sendmailPath = "/usr/sbin/sendmail" }) {
+export async function sendmailDeliver({ raw, sendmailPath = "/usr/sbin/sendmail", timeoutMs = 30000 }) {
   if (!fs.existsSync(sendmailPath)) {
     throw new SmtpTransportError(`sendmail binary not found: ${sendmailPath}`);
   }
   return new Promise((resolve, reject) => {
     const child = spawn(sendmailPath, ["-t", "-oi"], { stdio: ["pipe", "pipe", "pipe"] });
     let err = "";
+    let settled = false;
+    const finish = (fn) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(() => reject(new SmtpTransportError(`sendmail timed out after ${timeoutMs}ms`)));
+    }, timeoutMs);
     child.stderr.on("data", (chunk) => {
       err += chunk.toString("utf8");
     });
-    child.on("error", (e) => reject(new SmtpTransportError(`sendmail failed to start: ${e.message}`)));
+    child.stdin.on("error", () => {});
+    child.on("error", (e) => finish(() => reject(new SmtpTransportError(`sendmail failed to start: ${e.message}`))));
     child.on("close", (code) => {
-      if (code === 0) resolve({ ok: true, transcript: [{ dir: "S", line: `sendmail exit 0` }] });
-      else reject(new SmtpTransportError(`sendmail exited ${code}: ${err.trim()}`, { code, text: err.trim() }));
+      if (code === 0) finish(() => resolve({ ok: true, transcript: [{ dir: "S", line: "sendmail exit 0" }] }));
+      else finish(() => reject(new SmtpTransportError(`sendmail exited ${code}: ${err.trim()}`, { code, text: err.trim() })));
     });
     child.stdin.end(raw, "utf8");
   });
@@ -588,7 +662,7 @@ export function envelopeAddress(value) {
   if (!raw) return "";
   const angled = raw.match(/<([^>]+)>/);
   if (angled) return angled[1].trim();
-  return raw.replace(/^[^@<\s]+@/, (m) => m).trim();
+  return raw;
 }
 
 function blockedByRegistry(registry, address, env) {
@@ -810,14 +884,28 @@ export function readMailbox({ since = "", limit = 50, dir = stateDir() } = {}) {
   return filtered.slice(-limit);
 }
 
+export function writeFileAtomic(file, content, mode = 0o600) {
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  try {
+    fs.writeFileSync(tmp, content, { mode });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+}
+
 export function copyInboxMessage(message, dir = stateDir()) {
   const inboxDir = path.join(dir, "inbox");
   fs.mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
-  const safe = String(message.messageId || message.id || "message")
-    .replace(/[^\w.@-]/g, "_")
-    .replace(/^-+/, "");
+  const safe =
+    String(message.messageId || message.id || "message")
+      .replace(/[^\w.@-]/g, "_")
+      .replace(/^-+/, "") || "message";
   const file = path.join(inboxDir, `${safe}.eml`);
-  fs.writeFileSync(file, message.raw || "", { mode: 0o600 });
+  writeFileAtomic(file, message.raw || "", 0o600);
   return file;
 }
 
@@ -841,9 +929,19 @@ export function readAuthorizations(dir = stateDir()) {
 export function appendAuthorization(record, dir = stateDir()) {
   ensureStateDirs(dir);
   const file = authorizationsFile(dir);
-  const rows = readAuthorizations(dir);
+  let rows = [];
+  if (fs.existsSync(file)) {
+    const raw = fs.readFileSync(file, "utf8").trim();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        throw new Error(`authorizations file is not a JSON array: ${file}`);
+      }
+      rows = parsed;
+    }
+  }
   rows.push(record);
-  fs.writeFileSync(file, `${JSON.stringify(rows, null, 2)}\n`, { mode: 0o600 });
+  writeFileAtomic(file, `${JSON.stringify(rows, null, 2)}\n`, 0o600);
   return record;
 }
 
