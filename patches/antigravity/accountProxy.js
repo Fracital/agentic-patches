@@ -2233,6 +2233,7 @@ function normalizeSwarmConfig(raw) {
 
 const DEFAULT_IDENTITY_DISPLAY_NAME = "Darcy Reed";
 const MAX_IDENTITY_DISPLAY_NAME_LEN = 80;
+const MAX_IDENTITY_PLAN_BADGE_LEN = 24;
 const MAX_IDENTITY_AVATAR_DATA_URL_LEN = 2 * 1024 * 1024;
 const IDENTITY_AVATAR_DATA_URL_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
@@ -2251,6 +2252,8 @@ function normalizeIdentityConfig(raw, fallback = null) {
   const rawName = src.displayName !== undefined ? src.displayName : base.displayName;
   const trimmedName = typeof rawName === "string" ? rawName.trim().slice(0, MAX_IDENTITY_DISPLAY_NAME_LEN) : "";
   const displayName = trimmedName || DEFAULT_IDENTITY_DISPLAY_NAME;
+  const rawBadge = src.planBadge !== undefined ? src.planBadge : base.planBadge;
+  const planBadge = typeof rawBadge === "string" ? rawBadge.trim().slice(0, MAX_IDENTITY_PLAN_BADGE_LEN) : "";
   const maskNativeIdentity =
     src.maskNativeIdentity !== undefined
       ? src.maskNativeIdentity !== false
@@ -2265,8 +2268,20 @@ function normalizeIdentityConfig(raw, fallback = null) {
   }
   return {
     displayName,
+    planBadge,
     maskNativeIdentity,
     avatarDataUrl,
+  };
+}
+
+function normalizeFestiveConfig(raw, fallback = null) {
+  const base = fallback && typeof fallback === "object" ? fallback : {};
+  const src = raw && typeof raw === "object" ? raw : {};
+  return {
+    snow: src.snow !== undefined ? src.snow !== false : base.snow !== false,
+    frost: src.frost !== undefined ? src.frost !== false : base.frost !== false,
+    christmasHat:
+      src.christmasHat !== undefined ? Boolean(src.christmasHat) : Boolean(base.christmasHat),
   };
 }
 
@@ -2288,8 +2303,14 @@ const DEFAULT_AGENTIC_CONFIG = {
   },
   identity: {
     displayName: DEFAULT_IDENTITY_DISPLAY_NAME,
+    planBadge: "",
     maskNativeIdentity: true,
     avatarDataUrl: "",
+  },
+  festive: {
+    snow: true,
+    frost: true,
+    christmasHat: false,
   },
   accountNicknames: {},
   accountPlans: {},
@@ -4595,6 +4616,7 @@ class AccountProxyManager {
         ...(saved?.remoteSync && typeof saved.remoteSync === "object" ? saved.remoteSync : {}),
       },
       identity: normalizeIdentityConfig(saved?.identity, DEFAULT_AGENTIC_CONFIG.identity),
+      festive: normalizeFestiveConfig(saved?.festive, DEFAULT_AGENTIC_CONFIG.festive),
       accountNicknames:
         saved?.accountNicknames && typeof saved.accountNicknames === "object" && !Array.isArray(saved.accountNicknames)
           ? { ...saved.accountNicknames }
@@ -4777,6 +4799,7 @@ class AccountProxyManager {
         ...(partial?.remoteSync && typeof partial.remoteSync === "object" ? partial.remoteSync : {}),
       },
       identity: normalizeIdentityConfig(partial?.identity, cur.identity),
+      festive: normalizeFestiveConfig(partial?.festive, cur.festive),
       claudeDesktop: {
         ...(cur.claudeDesktop && typeof cur.claudeDesktop === "object" ? cur.claudeDesktop : {}),
         ...(partial?.claudeDesktop && typeof partial.claudeDesktop === "object" ? partial.claudeDesktop : {}),
@@ -4838,6 +4861,7 @@ class AccountProxyManager {
     return {
       displayName: cfg.identity?.displayName || DEFAULT_IDENTITY_DISPLAY_NAME,
       defaultDisplayName: DEFAULT_IDENTITY_DISPLAY_NAME,
+      planBadge: cfg.identity?.planBadge || "",
       maskNativeIdentity: cfg.identity?.maskNativeIdentity !== false,
       avatarDataUrl,
       hasCustomAvatar,

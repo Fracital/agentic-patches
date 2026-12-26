@@ -251,10 +251,42 @@
   let localModsSnapshot = null;
   let latestIdentity = {
     displayName: DEFAULT_DISPLAY_NAME,
+    planBadge: "",
     maskNativeIdentity: true,
     avatarDataUrl: FALLBACK_AVATAR_URL,
     hasCustomAvatar: false,
   };
+  const FESTIVE_STORAGE_KEY = "agy.festive.v1";
+  function readFestiveCache() {
+    try {
+      const raw = JSON.parse(window.localStorage?.getItem(FESTIVE_STORAGE_KEY) || "null");
+      if (raw && typeof raw === "object") {
+        return {
+          snow: raw.snow !== false,
+          frost: raw.frost !== false,
+          christmasHat: Boolean(raw.christmasHat),
+        };
+      }
+    } catch {}
+    return { snow: true, frost: true, christmasHat: false };
+  }
+  function getFestiveState() {
+    const src = latestConfig?.festive;
+    if (src && typeof src === "object") {
+      return {
+        snow: src.snow !== false,
+        frost: src.frost !== false,
+        christmasHat: Boolean(src.christmasHat),
+      };
+    }
+    return readFestiveCache();
+  }
+  const SANTA_HAT_SVG =
+    '<svg viewBox="0 0 36 26" width="22" height="16" aria-hidden="true">' +
+    '<path d="M4 20 C6 8, 17 2, 29 9 C31 10, 32 13, 30 15 C26 11, 21 10, 17 12 C13 14, 11 17, 10 20 Z" fill="#e22828" stroke="#8f0f15" stroke-width="1"/>' +
+    '<circle cx="31.5" cy="14" r="3.4" fill="#f8f8fa" stroke="#d4d4dc" stroke-width="0.6"/>' +
+    '<rect x="2.5" y="18.5" width="22" height="5.2" rx="2.6" fill="#f8f8fa" stroke="#d4d4dc" stroke-width="0.6"/>' +
+    "</svg>";
   let usageFetchedAt = 0;
   let menuOpen = false;
   let openSubmenuKey = null;
@@ -443,20 +475,58 @@
     return { id: "threads" };
   }
 
-  function applySnowEffectModState() {
-    const enabled = isModEnabled("snowEffect");
-    let styleEl = document.getElementById(SNOW_MOD_STYLE_ID);
-    if (enabled) {
-      if (styleEl) styleEl.remove();
+  function syncSidebarSantaHat(bar) {
+    if (!bar) return;
+    const festive = getFestiveState();
+    const existing = bar.querySelector('[data-agy-santa-hat="1"]');
+    if (!festive.christmasHat) {
+      if (existing) existing.remove();
       return;
     }
-    if (!styleEl) {
-      styleEl = document.createElement("style");
-      styleEl.id = SNOW_MOD_STYLE_ID;
-      document.head.appendChild(styleEl);
+    const leftEl = bar.querySelector(".agy-sidebar-profile-left");
+    if (!leftEl || existing) return;
+    const hat = document.createElement("span");
+    hat.className = "agy-santa-hat";
+    hat.setAttribute("data-agy-santa-hat", "1");
+    hat.setAttribute("aria-hidden", "true");
+    hat.innerHTML = SANTA_HAT_SVG;
+    leftEl.appendChild(hat);
+  }
+
+  function applySnowEffectModState() {
+    const modEnabled = isModEnabled("snowEffect");
+    const festive = getFestiveState();
+    const showSnow = modEnabled && festive.snow;
+    const showFrost = modEnabled && festive.frost;
+    const showHat = festive.christmasHat;
+    const rules = [];
+    if (!showSnow) {
+      rules.push('[data-testid="holiday-snow-overlay"] { display: none !important; }');
     }
-    styleEl.textContent =
-      '[data-testid="holiday-snow-overlay"], [data-testid="holiday-frost-overlay"] { display: none !important; }';
+    if (!showFrost) {
+      rules.push('[data-testid="holiday-frost-overlay"] { display: none !important; }');
+    }
+    if (!showHat) {
+      rules.push(
+        '[data-testid*="holiday-hat"], [data-testid*="santa"], [data-testid*="christmas-hat"], ' +
+        '[class*="santa-hat" i], [class*="christmas-hat" i], [class*="holiday-hat" i], ' +
+        '[data-agy-santa-hat="1"] { display: none !important; }'
+      );
+    }
+    let styleEl = document.getElementById(SNOW_MOD_STYLE_ID);
+    if (rules.length === 0) {
+      if (styleEl) styleEl.remove();
+    } else {
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = SNOW_MOD_STYLE_ID;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = rules.join("\n");
+    }
+    try {
+      syncSidebarSantaHat(document.getElementById(SIDEBAR_PROFILE_BAR_ID));
+    } catch {}
   }
 
   function syncCustomThemeModState(opts = {}) {
@@ -1643,6 +1713,7 @@
         if (id && typeof id === "object") {
           latestIdentity = {
             displayName: id.displayName || DEFAULT_DISPLAY_NAME,
+            planBadge: typeof id.planBadge === "string" ? id.planBadge : "",
             maskNativeIdentity: id.maskNativeIdentity !== false,
             avatarDataUrl: id.avatarDataUrl || FALLBACK_AVATAR_URL,
             hasCustomAvatar: Boolean(id.hasCustomAvatar),
@@ -1650,6 +1721,14 @@
         }
       } catch {}
     }
+    if (latestConfig?.festive && typeof latestConfig.festive === "object") {
+      try {
+        window.localStorage?.setItem(FESTIVE_STORAGE_KEY, JSON.stringify(getFestiveState()));
+      } catch {}
+    }
+    try {
+      applySnowEffectModState();
+    } catch {}
   }
 
   let usageRefreshInFlight = null;
@@ -2988,6 +3067,7 @@
     }
     bar.setAttribute("aria-label", `${displayName} \u00b7 ${planLabel} account menu`);
     bar.setAttribute("aria-expanded", menuOpen && currentAnchor === bar ? "true" : "false");
+    syncSidebarSantaHat(bar);
   }
 
   function buildSidebarProfileBar() {
@@ -4802,6 +4882,9 @@
   }
 
   function getActiveAccountPlanLabel() {
+    if (typeof latestIdentity?.planBadge === "string" && latestIdentity.planBadge.trim()) {
+      return latestIdentity.planBadge.trim();
+    }
     if (typeof latestStatus?.activePlan === "string" && latestStatus.activePlan.trim()) {
       return latestStatus.activePlan.trim();
     }
@@ -19064,6 +19147,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       "radial-gradient(ellipse at 30% 35%, rgba(167,243,208,0.72), transparent 60%), radial-gradient(ellipse at 72% 60%, rgba(196,181,253,0.72), transparent 60%), #171a2b",
     threads:
       "radial-gradient(circle at 22% 28%, rgba(244,245,246,0.55) 0 1px, transparent 2px), radial-gradient(circle at 78% 72%, rgba(244,245,246,0.45) 0 1px, transparent 2px), repeating-linear-gradient(155deg, transparent 0 5px, rgba(244,245,246,0.52) 5px 6px, rgba(212,212,216,0.28) 6px 7.5px, transparent 7.5px 12px), #08080a",
+    "tmobile-velvet":
+      "radial-gradient(ellipse 90% 90% at 96% 6%, rgba(92,0,46,0.75) 0%, rgba(26,0,18,0.6) 42%, transparent 66%), radial-gradient(circle 120% at 95% 6%, transparent 54%, #000 59%, #8c0047 64%, #e20074 66%, #4c0029 69%, #000 74%, #680036 77%, #b8005e 79%, #05000a 84%), #05000a",
     topography:
       "repeating-radial-gradient(ellipse at 45% 55%, transparent 0 4px, rgba(52,211,153,0.55) 4px 5px, transparent 5px 10px), #071714",
     waves:
@@ -19221,7 +19306,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     syncControls();
     panel.appendChild(sidebarSection);
 
-    // 0b. Profile Identity (customizable display name & PFP, default Darcy Reed + avatar.png)
+    // 0b. Profile Identity (click or drop PFP to update; customizable name, plan badge, and masking)
     const identitySection = document.createElement("div");
     identitySection.className = "agy-ap-sidebar-section agy-ap-identity-section";
     identitySection.setAttribute("data-agy-appearance-identity", "1");
@@ -19229,28 +19314,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     identityTitle.className = "agy-bg-title";
     identityTitle.textContent = "Profile Identity";
     identitySection.appendChild(identityTitle);
-
-    const identityRow = document.createElement("div");
-    identityRow.className = "agy-ap-identity-row";
-
-    const idAvatar = document.createElement("img");
-    idAvatar.className = "agy-ap-identity-avatar";
-    idAvatar.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
-    const curAvatarUrl = getAvatarUrl();
-    if (curAvatarUrl) idAvatar.src = curAvatarUrl;
-    identityRow.appendChild(idAvatar);
-
-    const idInput = document.createElement("input");
-    idInput.type = "text";
-    idInput.className = "agy-ap-identity-input";
-    idInput.maxLength = 80;
-    idInput.placeholder = DEFAULT_DISPLAY_NAME;
-    idInput.value = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
-    idInput.setAttribute("aria-label", "Profile display name");
-    identityRow.appendChild(idInput);
-
-    const idActions = document.createElement("div");
-    idActions.className = "agy-ap-identity-actions";
 
     const applyIdentityUpdate = async (patch) => {
       if (typeof window.agyAccountBridge?.saveConfig !== "function") return;
@@ -19267,30 +19330,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       } catch {}
     };
 
-    const idSaveBtn = document.createElement("button");
-    idSaveBtn.type = "button";
-    idSaveBtn.className = "agy-bg-seg-btn is-active";
-    idSaveBtn.textContent = "Save";
-    const commitName = () => {
-      const nextName = String(idInput.value || "").trim().slice(0, 80) || DEFAULT_DISPLAY_NAME;
-      void applyIdentityUpdate({ displayName: nextName });
-    };
-    idSaveBtn.addEventListener("click", commitName);
-    idInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        commitName();
-      }
-    });
-    idActions.appendChild(idSaveBtn);
-
-    const idFileInput = document.createElement("input");
-    idFileInput.type = "file";
-    idFileInput.accept = "image/png,image/jpeg,image/webp,image/gif";
-    idFileInput.style.display = "none";
-    idFileInput.addEventListener("change", () => {
-      const file = idFileInput.files && idFileInput.files[0];
-      idFileInput.value = "";
+    const handleAvatarFile = (file) => {
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
@@ -19330,35 +19370,246 @@ html.agy-custom-theme-active .agy-btn-primary {
         img.src = rawUrl;
       };
       reader.readAsDataURL(file);
+    };
+
+    const identityRow = document.createElement("div");
+    identityRow.className = "agy-ap-identity-row";
+
+    const idFileInput = document.createElement("input");
+    idFileInput.type = "file";
+    idFileInput.accept = "image/png,image/jpeg,image/webp,image/gif";
+    idFileInput.style.display = "none";
+    idFileInput.addEventListener("change", () => {
+      const file = idFileInput.files && idFileInput.files[0];
+      idFileInput.value = "";
+      handleAvatarFile(file);
     });
 
-    const idUploadBtn = document.createElement("button");
-    idUploadBtn.type = "button";
-    idUploadBtn.className = "agy-bg-seg-btn";
-    idUploadBtn.textContent = "Upload PFP";
-    idUploadBtn.addEventListener("click", () => {
+    const idAvatarBtn = document.createElement("button");
+    idAvatarBtn.type = "button";
+    idAvatarBtn.className = "agy-ap-identity-avatar-btn";
+    idAvatarBtn.title = "Click or drop an image to update profile picture";
+    idAvatarBtn.setAttribute("aria-label", "Change profile picture");
+    idAvatarBtn.addEventListener("click", () => {
       idFileInput.click();
     });
-    idActions.appendChild(idUploadBtn);
+    idAvatarBtn.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      idAvatarBtn.classList.add("is-dragover");
+    });
+    idAvatarBtn.addEventListener("dragleave", () => {
+      idAvatarBtn.classList.remove("is-dragover");
+    });
+    idAvatarBtn.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      idAvatarBtn.classList.remove("is-dragover");
+      const file = ev.dataTransfer?.files && ev.dataTransfer.files[0];
+      handleAvatarFile(file);
+    });
+
+    const idAvatar = document.createElement("img");
+    idAvatar.className = "agy-ap-identity-avatar";
+    idAvatar.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const curAvatarUrl = getAvatarUrl();
+    if (curAvatarUrl) idAvatar.src = curAvatarUrl;
+    idAvatarBtn.appendChild(idAvatar);
+
+    const idAvatarOverlay = document.createElement("span");
+    idAvatarOverlay.className = "agy-ap-identity-avatar-overlay";
+    idAvatarOverlay.setAttribute("aria-hidden", "true");
+    idAvatarOverlay.textContent = "Edit";
+    idAvatarBtn.appendChild(idAvatarOverlay);
+    identityRow.appendChild(idAvatarBtn);
+
+    const idFields = document.createElement("div");
+    idFields.className = "agy-ap-identity-fields";
+
+    const idNameRow = document.createElement("div");
+    idNameRow.className = "agy-ap-identity-name-row";
+    const idInput = document.createElement("input");
+    idInput.type = "text";
+    idInput.className = "agy-ap-identity-input";
+    idInput.maxLength = 80;
+    idInput.placeholder = DEFAULT_DISPLAY_NAME;
+    idInput.value = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    idInput.setAttribute("aria-label", "Profile display name");
+    idNameRow.appendChild(idInput);
+
+    const idSaveBtn = document.createElement("button");
+    idSaveBtn.type = "button";
+    idSaveBtn.className = "agy-bg-seg-btn is-active";
+    idSaveBtn.textContent = "Save";
+    const commitIdentity = () => {
+      const nextName = String(idInput.value || "").trim().slice(0, 80) || DEFAULT_DISPLAY_NAME;
+      const nextBadge = String(idBadgeInput.value || "").trim().slice(0, 24);
+      void applyIdentityUpdate({ displayName: nextName, planBadge: nextBadge });
+    };
+    idSaveBtn.addEventListener("click", commitIdentity);
+    idInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commitIdentity();
+      }
+    });
+    idNameRow.appendChild(idSaveBtn);
+
+    if (latestIdentity?.hasCustomAvatar) {
+      const idClearPfpBtn = document.createElement("button");
+      idClearPfpBtn.type = "button";
+      idClearPfpBtn.className = "agy-bg-seg-btn";
+      idClearPfpBtn.textContent = "Clear PFP";
+      idClearPfpBtn.addEventListener("click", () => {
+        void applyIdentityUpdate({ avatarDataUrl: "" });
+      });
+      idNameRow.appendChild(idClearPfpBtn);
+    }
 
     const idResetBtn = document.createElement("button");
     idResetBtn.type = "button";
     idResetBtn.className = "agy-bg-seg-btn";
     idResetBtn.textContent = "Reset";
     idResetBtn.addEventListener("click", () => {
-      void applyIdentityUpdate({ displayName: DEFAULT_DISPLAY_NAME, avatarDataUrl: "" });
+      void applyIdentityUpdate({
+        displayName: DEFAULT_DISPLAY_NAME,
+        planBadge: "",
+        maskNativeIdentity: true,
+        avatarDataUrl: "",
+      });
     });
-    idActions.appendChild(idResetBtn);
+    idNameRow.appendChild(idResetBtn);
+    idFields.appendChild(idNameRow);
 
-    identityRow.appendChild(idActions);
+    const idBadgeRow = document.createElement("div");
+    idBadgeRow.className = "agy-ap-sidebar-row";
+    const idBadgeLabel = document.createElement("span");
+    idBadgeLabel.className = "agy-ap-sidebar-row-label";
+    idBadgeLabel.textContent = "Plan Badge";
+    const idBadgeControls = document.createElement("div");
+    idBadgeControls.className = "agy-ap-sidebar-controls";
+    const idBadgeInput = document.createElement("input");
+    idBadgeInput.type = "text";
+    idBadgeInput.className = "agy-ap-identity-input agy-ap-identity-badge-input";
+    idBadgeInput.maxLength = 24;
+    idBadgeInput.placeholder = "Auto";
+    idBadgeInput.value = latestIdentity?.planBadge || "";
+    idBadgeInput.setAttribute("aria-label", "Profile plan badge");
+    idBadgeInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commitIdentity();
+      }
+    });
+    const idBadgeSeg = document.createElement("div");
+    idBadgeSeg.className = "agy-bg-seg";
+    const curBadge = String(latestIdentity?.planBadge || "");
+    for (const [val, lbl] of [
+      ["", "Auto"],
+      ["Ultra", "Ultra"],
+      ["Pro", "Pro"],
+      ["Max", "Max"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `agy-bg-seg-btn${curBadge === val ? " is-active" : ""}`;
+      b.textContent = lbl;
+      b.addEventListener("click", () => {
+        void applyIdentityUpdate({ planBadge: val });
+      });
+      idBadgeSeg.appendChild(b);
+    }
+    idBadgeControls.appendChild(idBadgeSeg);
+    idBadgeControls.appendChild(idBadgeInput);
+    idBadgeRow.appendChild(idBadgeLabel);
+    idBadgeRow.appendChild(idBadgeControls);
+    idFields.appendChild(idBadgeRow);
+
+    const idMaskRow = document.createElement("div");
+    idMaskRow.className = "agy-ap-sidebar-row";
+    const idMaskLabel = document.createElement("span");
+    idMaskLabel.className = "agy-ap-sidebar-row-label";
+    idMaskLabel.textContent = "Mask Native Identity";
+    const idMaskSeg = document.createElement("div");
+    idMaskSeg.className = "agy-bg-seg";
+    const maskOn = latestIdentity?.maskNativeIdentity !== false;
+    for (const [val, lbl] of [
+      [true, "On"],
+      [false, "Off"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `agy-bg-seg-btn${maskOn === val ? " is-active" : ""}`;
+      b.textContent = lbl;
+      b.addEventListener("click", () => {
+        void applyIdentityUpdate({ maskNativeIdentity: val });
+      });
+      idMaskSeg.appendChild(b);
+    }
+    idMaskRow.appendChild(idMaskLabel);
+    idMaskRow.appendChild(idMaskSeg);
+    idFields.appendChild(idMaskRow);
+
+    identityRow.appendChild(idFields);
     identityRow.appendChild(idFileInput);
     identitySection.appendChild(identityRow);
-
-    const idHint = document.createElement("div");
-    idHint.className = "agy-ap-sidebar-hint";
-    idHint.textContent = `Default: ${DEFAULT_DISPLAY_NAME} and the bundled avatar.png.`;
-    identitySection.appendChild(idHint);
     panel.appendChild(identitySection);
+
+    // 0c. Festive Effects (Holiday Snow, Composer Frost, Christmas Hat)
+    const festiveSection = document.createElement("div");
+    festiveSection.className = "agy-ap-sidebar-section agy-ap-festive-section";
+    festiveSection.setAttribute("data-agy-appearance-festive", "1");
+    const festiveTitle = document.createElement("div");
+    festiveTitle.className = "agy-bg-title";
+    festiveTitle.textContent = "Festive Effects";
+    festiveSection.appendChild(festiveTitle);
+
+    const curFestive = getFestiveState();
+    const applyFestiveUpdate = async (patch) => {
+      const next = { ...getFestiveState(), ...patch };
+      latestConfig = { ...(latestConfig || {}), festive: next };
+      try {
+        window.localStorage?.setItem(FESTIVE_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      applySnowEffectModState();
+      if (typeof window.agyAccountBridge?.saveConfig === "function") {
+        try {
+          await window.agyAccountBridge.saveConfig({ festive: next });
+        } catch {}
+      }
+      renderAppearancePanel(panel);
+    };
+
+    for (const [key, label] of [
+      ["snow", "Holiday Snow"],
+      ["frost", "Composer Frost"],
+      ["christmasHat", "Christmas Hat"],
+    ]) {
+      const row = document.createElement("div");
+      row.className = "agy-ap-sidebar-row";
+      const lbl = document.createElement("span");
+      lbl.className = "agy-ap-sidebar-row-label";
+      lbl.textContent = label;
+      const seg = document.createElement("div");
+      seg.className = "agy-bg-seg";
+      for (const [val, text] of [
+        [true, "On"],
+        [false, "Off"],
+      ]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `agy-bg-seg-btn${Boolean(curFestive[key]) === val ? " is-active" : ""}`;
+        b.dataset.festiveKey = key;
+        b.dataset.festiveVal = val ? "1" : "0";
+        b.textContent = text;
+        b.addEventListener("click", () => {
+          void applyFestiveUpdate({ [key]: val });
+        });
+        seg.appendChild(b);
+      }
+      row.appendChild(lbl);
+      row.appendChild(seg);
+      festiveSection.appendChild(row);
+    }
+    panel.appendChild(festiveSection);
 
     // 1. Compact Color Theme Strip (All / Light / Dark visual swatches)
     const themeHead = document.createElement("div");
@@ -19505,6 +19756,18 @@ html.agy-custom-theme-active .agy-btn-primary {
           bgOverride: "",
           ribbonOverride: "",
         });
+        if (preset.recommendedBg) {
+          const bgEngine = window.__agyBackgrounds;
+          if (bgEngine && typeof bgEngine.setConfig === "function") {
+            bgEngine.setConfig({
+              id: preset.recommendedBg,
+              bgColor: t.bg || t.background,
+              ribbonColor: preset.ribbon || t.accent,
+              accent: t.accent,
+              panelGlass: true,
+            });
+          }
+        }
         renderAppearancePanel(panel);
       });
       themeGrid.appendChild(card);

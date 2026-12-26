@@ -31,38 +31,47 @@ function withTempConfig(fn) {
   }
 }
 
-test("getIdentity defaults to Darcy Reed and bundled avatar.png", () => {
+test("getIdentity defaults to Darcy Reed, empty planBadge, and bundled avatar.png", () => {
   withTempConfig((mgr) => {
     const id = mgr.getIdentity();
     assert.equal(id.displayName, "Darcy Reed");
     assert.equal(id.defaultDisplayName, "Darcy Reed");
+    assert.equal(id.planBadge, "");
     assert.equal(id.maskNativeIdentity, true);
     assert.equal(id.hasCustomAvatar, false);
     assert.ok(typeof id.avatarDataUrl === "string" && id.avatarDataUrl.startsWith("data:image/png;base64,"));
   });
 });
 
-test("saveAgenticConfig persists custom displayName and avatarDataUrl, and reset restores defaults", () => {
+test("saveAgenticConfig persists custom displayName, planBadge, and avatarDataUrl, and reset restores defaults", () => {
   withTempConfig((mgr) => {
     mgr.saveAgenticConfig({
       identity: {
         displayName: "Nova",
+        planBadge: "Max",
+        maskNativeIdentity: false,
         avatarDataUrl: SAMPLE_PNG_DATA_URL,
       },
     });
     const custom = mgr.getIdentity();
     assert.equal(custom.displayName, "Nova");
+    assert.equal(custom.planBadge, "Max");
+    assert.equal(custom.maskNativeIdentity, false);
     assert.equal(custom.avatarDataUrl, SAMPLE_PNG_DATA_URL);
     assert.equal(custom.hasCustomAvatar, true);
 
     mgr.saveAgenticConfig({
       identity: {
         displayName: "",
+        planBadge: "",
+        maskNativeIdentity: true,
         avatarDataUrl: "",
       },
     });
     const reset = mgr.getIdentity();
     assert.equal(reset.displayName, "Darcy Reed");
+    assert.equal(reset.planBadge, "");
+    assert.equal(reset.maskNativeIdentity, true);
     assert.equal(reset.hasCustomAvatar, false);
     assert.notEqual(reset.avatarDataUrl, SAMPLE_PNG_DATA_URL);
   });
@@ -86,12 +95,28 @@ test("saveAgenticConfig rejects invalid or non-image avatarDataUrl values", () =
   });
 });
 
-test("live.js exposes Profile Identity controls with Upload PFP and Reset", () => {
+test("saveAgenticConfig normalizes and persists festive toggles", () => {
+  withTempConfig((mgr) => {
+    const def = mgr.getAgenticConfig().festive;
+    assert.deepEqual(def, { snow: true, frost: true, christmasHat: false });
+
+    mgr.saveAgenticConfig({ festive: { snow: false, frost: false, christmasHat: true } });
+    assert.deepEqual(mgr.getAgenticConfig().festive, { snow: false, frost: false, christmasHat: true });
+  });
+});
+
+test("live.js uses clickable PFP (no Upload PFP button or Default caption) and exposes festive toggles", () => {
   const liveSrc = fs.readFileSync(
     path.resolve(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/live.js"),
     "utf8"
   );
   assert.ok(liveSrc.includes('data-agy-appearance-identity", "1"'));
-  assert.ok(liveSrc.includes('"Upload PFP"'));
-  assert.ok(liveSrc.includes("applyIdentityUpdate({ displayName: DEFAULT_DISPLAY_NAME, avatarDataUrl: \"\" })"));
+  assert.ok(liveSrc.includes("agy-ap-identity-avatar-btn"));
+  assert.ok(!liveSrc.includes('"Upload PFP"'));
+  assert.ok(!liveSrc.includes("Default: ${DEFAULT_DISPLAY_NAME}"));
+  assert.ok(liveSrc.includes('data-agy-appearance-festive", "1"'));
+  assert.ok(liveSrc.includes("Holiday Snow"));
+  assert.ok(liveSrc.includes("Composer Frost"));
+  assert.ok(liveSrc.includes("Christmas Hat"));
+  assert.ok(liveSrc.includes("agy-santa-hat"));
 });

@@ -129,6 +129,7 @@
     Object.freeze({ name: "Cyan", hex: "#4cc9f0" }),
     Object.freeze({ name: "Violet", hex: "#a855f7" }),
     Object.freeze({ name: "Pink", hex: "#ff2a6d" }),
+    Object.freeze({ name: "T-Mobile Magenta", hex: "#e20074" }),
     Object.freeze({ name: "Emerald", hex: "#7bd389" }),
     Object.freeze({ name: "Amber", hex: "#fabd2f" }),
     Object.freeze({ name: "Coral", hex: "#ff7a45" }),
@@ -137,6 +138,7 @@
   // Quick background swatches for fine-tuning workspace and shader base color.
   const BG_SWATCHES = Object.freeze([
     Object.freeze({ name: "Obsidian", hex: "#08080a" }),
+    Object.freeze({ name: "Obsidian Plum", hex: "#05000a" }),
     Object.freeze({ name: "Midnight Navy", hex: "#0a1026" }),
     Object.freeze({ name: "Deep Plum", hex: "#1a0e24" }),
     Object.freeze({ name: "Dark Rose", hex: "#2b1020" }),
@@ -151,6 +153,7 @@
     Object.freeze({ name: "Crisp White", hex: "#ffffff" }),
     Object.freeze({ name: "Soft Pink", hex: "#ff7eb6" }),
     Object.freeze({ name: "Hot Pink", hex: "#ff2a6d" }),
+    Object.freeze({ name: "T-Mobile Magenta", hex: "#e20074" }),
     Object.freeze({ name: "Cyan", hex: "#4cc9f0" }),
     Object.freeze({ name: "Violet", hex: "#a855f7" }),
     Object.freeze({ name: "Blue", hex: "#5b8cff" }),
@@ -176,6 +179,24 @@
       inputBg: "#0d0d10",
       inputFocusBg: "#16161b",
       border: "#26262e",
+    },
+    {
+      name: "tmobile-card",
+      label: "T-Mobile Card",
+      description: "Brushed obsidian metal, animated sweeping magenta velvet ribbons, and brushed platinum silver.",
+      background: "#05000a",
+      accent: "#e20074",
+      fg: "#f2f2f4",
+      sidebar: "#0a000d",
+      card: "#120013",
+      secondary: "#1f0018",
+      muted: "#170014",
+      composerBg: "#0e0010",
+      inputBg: "#09000b",
+      inputFocusBg: "#1a0016",
+      border: "#3d0027",
+      ribbon: "#c80066",
+      recommendedBg: "tmobile-velvet",
     },
     {
       name: "default",
@@ -631,6 +652,7 @@
       accent,
       accentFg,
       ribbon,
+      recommendedBg: raw.recommendedBg || "",
     };
   }
 

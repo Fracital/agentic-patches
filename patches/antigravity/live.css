@@ -2830,24 +2830,79 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
 
 .agy-ap-identity-row {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+
+.agy-ap-identity-avatar-btn {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--agy-m3-text) 18%, transparent);
+  background: color-mix(in srgb, var(--agy-m3-text) 6%, transparent);
+  cursor: pointer;
+  overflow: hidden;
+  flex: none;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.agy-ap-identity-avatar-btn:hover,
+.agy-ap-identity-avatar-btn:focus-visible,
+.agy-ap-identity-avatar-btn.is-dragover {
+  border-color: var(--agy-theme-accent, var(--agy-m3-text));
+  transform: scale(1.04);
+  outline: none;
 }
 
 .agy-ap-identity-avatar {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
+  width: 100%;
+  height: 100%;
+  display: block;
   object-fit: cover;
-  flex: none;
-  border: 1px solid color-mix(in srgb, var(--agy-m3-text) 14%, transparent);
-  background: color-mix(in srgb, var(--agy-m3-text) 6%, transparent);
+}
+
+.agy-ap-identity-avatar-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: rgba(8, 6, 12, 0.58);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.agy-ap-identity-avatar-btn:hover .agy-ap-identity-avatar-overlay,
+.agy-ap-identity-avatar-btn:focus-visible .agy-ap-identity-avatar-overlay,
+.agy-ap-identity-avatar-btn.is-dragover .agy-ap-identity-avatar-overlay {
+  opacity: 1;
+}
+
+.agy-ap-identity-fields {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agy-ap-identity-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .agy-ap-identity-input {
-  flex: 1 1 160px;
-  min-width: 140px;
+  flex: 1 1 140px;
+  min-width: 120px;
   height: 30px;
   padding: 0 10px;
   border-radius: 8px;
@@ -2858,15 +2913,29 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
   outline: none;
 }
 
+.agy-ap-identity-badge-input {
+  flex: 0 1 92px;
+  min-width: 72px;
+  height: 26px;
+  font-size: 12px;
+}
+
 .agy-ap-identity-input:focus {
   border-color: color-mix(in srgb, var(--agy-m3-text) 38%, transparent);
 }
 
-.agy-ap-identity-actions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.agy-sidebar-profile-left {
+  position: relative;
+}
+
+.agy-santa-hat {
+  position: absolute;
+  top: -10px;
+  left: -4px;
+  pointer-events: none;
+  transform: rotate(-14deg);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+  z-index: 2;
 }
 
 .agy-ap-head {
