@@ -378,32 +378,6 @@ button { cursor: pointer; }
   flex: none;
 }
 
-.live {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3125rem;
-  font-size: 0.75rem;
-  color: var(--hb-fg-muted);
-  padding: 0.125rem 0.375rem;
-}
-
-.live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--hb-emerald);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hb-emerald) 20%, transparent);
-}
-.live.offline .live-dot {
-  background: var(--hb-danger);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hb-danger) 20%, transparent);
-}
-.live.reconnecting .live-dot {
-  background: var(--hb-ember-bright);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hb-ember-bright) 24%, transparent);
-  animation: hb-dot-pulse 1.6s ease-out infinite;
-}
-
 /* In the Blunt live banner */
 .blunt-banner {
   margin-top: 0.5rem;
@@ -1816,8 +1790,7 @@ button { cursor: pointer; }
   .svg-pulse,
   .svg-wisp,
   .skel,
-  .hdr-pill-activity.is-active .activity-dot,
-  .live.reconnecting .live-dot {
+  .hdr-pill-activity.is-active .activity-dot {
     animation: none;
   }
 }

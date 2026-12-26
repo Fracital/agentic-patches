@@ -187,6 +187,7 @@
   function setLive(ok, mode = 'live') {
     const el = $('live');
     const lbl = $('live-label');
+    if (!el || !lbl) return;
     const isReconnecting = !ok && mode === 'reconnecting';
     el.classList.toggle('offline', !ok && !isReconnecting);
     el.classList.toggle('reconnecting', isReconnecting);
