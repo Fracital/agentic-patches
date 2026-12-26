@@ -947,6 +947,7 @@ test("inline [sticker:2] replacement helper, sticker://2 recognition, and error 
       ${fallbackTargetFn}
       ${styleFn}
       ${skipFn}
+      ${LIVE_SRC.slice(LIVE_SRC.indexOf("  const STICKER_COUNT = 27;"), LIVE_SRC.indexOf("  function replaceStickerTokensInTextNode"))}
       ${replaceFn}
       return { isStickerImg, styleSticker, replaceStickerTokensInTextNode };
     })()`,

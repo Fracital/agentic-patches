@@ -346,6 +346,7 @@ test("live.js unwraps standalone inline <code>[sticker:id]</code> tokens while k
       ${extractFn("styleSticker")}
       ${extractFn("shouldSkipStickerTextParent")}
       ${extractFn("shouldSkipStickerContainer")}
+      ${src.slice(src.indexOf("  const STICKER_COUNT = 27;"), src.indexOf("  function replaceStickerTokensInTextNode"))}
       ${extractFn("replaceStickerTokensInTextNode")}
       ${extractFn("unwrapInlineStickerCodeEl")}
       ${extractFn("scanStickerTokensInRoot")}
@@ -400,8 +401,11 @@ test("live.js unwraps standalone inline <code>[sticker:id]</code> tokens while k
   assert.equal(api.scanStickerTokensInRoot(msg5), 0);
   assert.equal(toMarkup(msg5), '<p><code>const s = "[sticker:2]";</code></p>');
 
-  // 6. Out-of-range id inside inline <code> is NOT unwrapped.
+  // 6. Out-of-range id wraps deterministically into 0..26 inside inline <code>.
   const msg6 = makeEl("p", "", [makeEl("code", "[sticker:99]")]);
-  assert.equal(api.scanStickerTokensInRoot(msg6), 0);
-  assert.equal(toMarkup(msg6), "<p><code>[sticker:99]</code></p>");
+  assert.equal(api.scanStickerTokensInRoot(msg6), 1);
+  assert.equal(
+    toMarkup(msg6),
+    '<p><img data-agy-sticker="1" src="http://127.0.0.1:29413/_agy/stickers/18" alt="Sticker 18"></p>'
+  );
 });
