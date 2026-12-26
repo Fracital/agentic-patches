@@ -1099,6 +1099,95 @@
     return false;
   }
 
+  const STICKER_COUNT = 27;
+  const STICKER_EMOJI_TO_ID = {
+    "😂": 0,
+    "😘": 1,
+    "👍": 2,
+    "😱": 3,
+    "👋": 4,
+    "😢": 5,
+    "🤪": 6,
+    "😮": 7,
+    "😡": 8,
+    "🖕": 9,
+    "🤩": 10,
+    "🙃": 11,
+    "🍑": 12,
+    "🤑": 13,
+    "😇": 14,
+    "😵‍💫": 15,
+    "🥰": 16,
+    "😉": 17,
+    "😎": 18,
+    "🥴": 19,
+    "😍": 20,
+    "✌️": 21,
+    "✌": 21,
+    "🤭": 22,
+    "🥲": 23,
+    "🥳": 24,
+    "😃": 25,
+    "🥹": 26,
+  };
+  const STICKER_ALIAS_TO_ID = {
+    laugh: 0, lol: 0, lmao: 0,
+    kiss: 1,
+    ok: 2, okay: 2, yes: 2, done: 2, check: 2, good: 2, nice: 2, thumbsup: 2, thumbs_up: 2, approved: 2, ship: 2, green: 2, pass: 2,
+    shock: 3, omg: 3, panic: 3,
+    wave: 4, hi: 4, hello: 4, bye: 4,
+    sad: 5, cry: 5,
+    crazy: 6, silly: 6, goofy: 6,
+    wow: 7, surprised: 7,
+    angry: 8, mad: 8, rage: 8,
+    star: 10, excited: 10, sparkle: 10, hype: 10, awesome: 10,
+    upside: 11, fine: 11,
+    peach: 12,
+    money: 13, cash: 13,
+    angel: 14, innocent: 14,
+    dizzy: 15, confused: 15,
+    love: 16, blush: 16, uwu: 16, cute: 16, aww: 16, hug: 16,
+    wink: 17, flirt: 17, smug: 17,
+    cool: 18, clean: 18, smooth: 18,
+    woozy: 19, tired: 19, oof: 19,
+    heart: 20, hearts: 20, heart_eyes: 20, adore: 20,
+    peace: 21, victory: 21, gg: 21,
+    giggle: 22, oops: 22, shy: 22,
+    relief: 23, phew: 23, pain: 23,
+    party: 24, celebrate: 24, yay: 24, win: 24, cheers: 24,
+    happy: 25, smile: 25, grin: 25, glad: 25,
+    pleading: 26, thanks: 26, thank: 26, grateful: 26,
+  };
+  const STICKER_PLACEHOLDER_WORDS = new Set(["n", "id", "num", "number", "index", "0-26"]);
+
+  function resolveStickerTokenId(rawToken) {
+    const tok = String(rawToken || "").trim();
+    if (!tok || /[<>]/.test(tok) || /\s/.test(tok)) return null;
+    if (/^\d+$/.test(tok)) {
+      const n = Number(tok);
+      if (!Number.isInteger(n) || n < 0) return null;
+      return n <= 26 ? n : n % STICKER_COUNT;
+    }
+    if (Object.prototype.hasOwnProperty.call(STICKER_EMOJI_TO_ID, tok)) {
+      return STICKER_EMOJI_TO_ID[tok];
+    }
+    const lower = tok.toLowerCase();
+    if (STICKER_PLACEHOLDER_WORDS.has(lower)) return null;
+    const norm = lower.replace(/-/g, "_");
+    if (Object.prototype.hasOwnProperty.call(STICKER_ALIAS_TO_ID, norm)) {
+      return STICKER_ALIAS_TO_ID[norm];
+    }
+    if (/^[a-z0-9_-]{2,24}$/i.test(tok)) {
+      let hash = 2166136261;
+      for (let i = 0; i < lower.length; i += 1) {
+        hash ^= lower.charCodeAt(i);
+        hash = Math.imul(hash, 16777619) >>> 0;
+      }
+      return hash % STICKER_COUNT;
+    }
+    return null;
+  }
+
   function replaceStickerTokensInTextNode(textNode) {
     if (!textNode || textNode.nodeType !== 3) return 0;
     const text = String(textNode.nodeValue || "");
@@ -1108,15 +1197,15 @@
     const doc = textNode.ownerDocument || (typeof document !== "undefined" ? document : null);
     if (!doc || typeof doc.createDocumentFragment !== "function") return 0;
 
-    const re = /\[sticker:(\d+)\]/g;
+    const re = /\[sticker:([^\[\]\s]{1,32})\]/gi;
     let match = null;
     let lastIdx = 0;
     let replaced = 0;
     const frag = doc.createDocumentFragment();
     const createdImgs = [];
     while ((match = re.exec(text)) !== null) {
-      const idNum = Number(match[1]);
-      if (!Number.isInteger(idNum) || idNum < 0 || idNum > 26) continue;
+      const idNum = resolveStickerTokenId(match[1]);
+      if (idNum === null) continue;
       if (match.index > lastIdx) {
         frag.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
       }
@@ -1179,18 +1268,18 @@
     const rawText = String(codeEl.textContent || "");
     if (!rawText.includes("[sticker:")) return 0;
     // Only unwrap standalone inline sticker tokens so real code snippets stay intact.
-    if (!/^(?:\s*\[sticker:\d+\]\s*)+$/.test(rawText)) return 0;
+    if (!/^(?:\s*\[sticker:[^\[\]\s]{1,32}\]\s*)+$/i.test(rawText)) return 0;
     const parent = codeEl.parentElement || codeEl.parentNode;
     if (!parent || shouldSkipStickerTextParent(parent)) return 0;
     const doc = codeEl.ownerDocument || (typeof document !== "undefined" ? document : null);
     if (!doc || typeof doc.createDocumentFragment !== "function") return 0;
 
-    const re = /\[sticker:(\d+)\]/g;
+    const re = /\[sticker:([^\[\]\s]{1,32})\]/gi;
     const matches = [];
     let match = null;
     while ((match = re.exec(rawText)) !== null) {
-      const idNum = Number(match[1]);
-      if (!Number.isInteger(idNum) || idNum < 0 || idNum > 26) return 0;
+      const idNum = resolveStickerTokenId(match[1]);
+      if (idNum === null) return 0;
       matches.push({ index: match.index, length: match[0].length, idNum });
     }
     if (matches.length === 0) return 0;
