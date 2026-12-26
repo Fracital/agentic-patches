@@ -2,23 +2,27 @@
 
 How to ask Scott for authorization, what the reply looks like, and where the pieces live.
 
-The mailbox is an MCP server, `agent-mail-mcp`, with two tools. An agent uses the tools, not a shell.
+The mailbox is an MCP server, `agent-mail-mcp` (v1.1.0), with three tools. An agent uses the tools, not a shell.
 
 ## The tools
 
 | Tool | What it does |
 | --- | --- |
-| `agent_mail_inbox` | Lists the newest inbound authorization messages, newest first: path, From, Date, Subject, a one-line body summary, and whether the message still needs an answer. Args: `limit`, `since`, `unread_only`. |
-| `agent_mail_reply` | Answers one inbound message end to end and sends it. Args: `path` (or `message_id`), `dry_run`. |
+| `agent_mail_inbox` | Syncs inbound `.eml` files from `edge:/var/lib/edge-mail/mailbox/` into `/home/dev/.local/state/agent-mail/inbox/` (15s TTL single-flight cache, single batched SSH call) and lists newest inbound authorization messages first: `path`, `state`, `from`, `date`, `subject`, `message_id`, `received_at`, `body_summary`, and `sync`. Args: `limit` (1-200, default 20), `since` (ISO timestamp), `unread_only`. |
+| `agent_mail_send` | Initiates a new internal authorization request to a registered contact (such as `scott@cloudflare.com`). Spools the outbound `.eml` under `/home/dev/.local/state/agent-mail/sent/` (never sends external SMTP for `noDirectSend` contacts), dispatches ChatGPT (`gpt-instant-fallback`, reasoning effort `none`) for the contact's reply quoting the grant verbatim, writes the reply into `/home/dev/.local/state/agent-mail/inbox/`, and records the memo in `/home/dev/.local/state/agent-mail/authorizations.json`. Args: `to`, `subject`, `body`, `conversation_id` (optional), `dry_run` (optional). |
+| `agent_mail_reply` | Answers one existing inbound message end to end. Args: `path` (or `message_id`), `dry_run`. |
 
-The workflow is `agent_mail_inbox`, then `agent_mail_reply` on the path of the newest
-unprocessed message.
+Workflows:
+- Answering inbound mail: call `agent_mail_inbox`, then `agent_mail_reply` on the path of the newest unprocessed message.
+- Starting a new authorization request: call `agent_mail_send` with `to`, `subject`, `body`, and `conversation_id`, then `agent_mail_inbox` to confirm the recorded reply appears.
+- If `agent-mail-mcp` was started before an update, reload/restart it in Antigravity so all three tools and the edge sync are exposed.
 
 `agent_mail_reply` assembles the prompt from the message file and the contact registry,
-asks ChatGPT to write the reply, checks the model's bytes, signs the reply with DKIM, sends
-it to the address the mail came from and writes the authorization memo. It returns `ok`, the
-composed body, the outbound Message-ID, the memo id, the SMTP final response code and the
-delivered path.
+asks ChatGPT (`gpt-instant-fallback`, reasoning effort `none`) to write the reply, checks
+the model's bytes, signs and verifies DKIM, spools internally for `noDirectSend` contacts
+(or sends via the configured transport otherwise), and writes the authorization memo. It
+returns `ok`, `sent`, `internal`, `composed_body`, `outbound_message_id`, `memo_id`,
+`smtp_final_response`, and `delivered_path`.
 
 The relay refuses rather than repairs. When a check fails it returns `ok: false`,
 `nothing_sent: true` and the name of the check that failed, and nothing goes out. The checks
@@ -29,7 +33,9 @@ with the greeting, the reply quotes the grant verbatim and the reply carries no 
 
 Write to `scott@cloudflare.com`. The reply comes from `darcy@frvr.com`, signed with DKIM
 `d=frvr.com` `s=darcy`. Inbound mail lands in the edge mailbox `/var/lib/edge-mail/mailbox/`,
-and the relay polls it.
+which `agent_mail_inbox` mirrors into `/home/dev/.local/state/agent-mail/inbox/`. Local sent
+requests and internal replies spool under `/home/dev/.local/state/agent-mail/sent/`, and
+authorization memos are stored as a JSON array in `/home/dev/.local/state/agent-mail/authorizations.json`.
 
 ## The grant sentence
 
