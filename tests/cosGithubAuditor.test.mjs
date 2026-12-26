@@ -419,6 +419,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
       title: "Faster CSS",
       body: "Speeds up selector matching",
       author: "e9x",
+      authorAssociation: "OWNER",
       baseRef: "master",
       headRef: "feat/fast-css",
       headSha: "feedface9876",
