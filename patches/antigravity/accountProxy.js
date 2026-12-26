@@ -14163,7 +14163,9 @@ class AccountProxyManager {
                 if (myGen === (this.availableModelsGen || 0) && upstreamIds.size > 0) {
                   this.upstreamModelIds = upstreamIds;
                 }
-                let merged = mergeAvailableModelsQuota(parsed, finalSummary);
+                let merged = mergeAvailableModelsQuota(parsed, finalSummary, {
+                  pooledAccountCount: googleCandidates.length,
+                });
                 merged = applyDefaultNeonMediumToAvailableModels(merged);
                 if (effectiveLockEnabled) {
                   merged = applyNeonModelLockToAvailableModels(merged);
@@ -15901,6 +15903,19 @@ class AccountProxyManager {
       const mergedGroupsMap = new Map();
       let summaryDescription = "";
 
+      const getGroupKind = (displayName) => {
+        const name = String(displayName || "");
+        if (/claude|gpt|third[- ]?party|3p/i.test(name)) return "3p";
+        if (/gemini|all models/i.test(name)) return "gemini";
+        return null;
+      };
+      const getModelGroupKind = (modelId) => {
+        const id = String(modelId || "");
+        if (THIRD_PARTY_MODEL_RE.test(id) || /claude|gpt/i.test(id)) return "3p";
+        if (/gemini|neon|helium|hydrogen/i.test(id)) return "gemini";
+        return null;
+      };
+
       for (const acct of accountResults) {
         if (!summaryDescription && acct.summaryDescription) {
           summaryDescription = acct.summaryDescription;
@@ -16092,47 +16107,182 @@ class AccountProxyManager {
       }
 
       const nowMs = Date.now();
+      // Compute per-account effective group quota (min across active buckets, 0 if suspended/cooldown).
+      // Also track each account's weekly bucket fraction so short-window buckets (5h) do not report
+      // usable headroom when weekly is already 0%.
+      const acctEffectiveByGroupKind = new Map();
+      const acctWeeklyByGroupKey = new Map();
+      const acctExhaustedResetsByGroupKind = new Map();
+      const acctStateByName = new Map();
+      for (const acct of accountResults) {
+        if (!acct || !acct.name) continue;
+        acctStateByName.set(acct.name, acct);
+        const suspended = this.isSuspendedProfile(acct.name) || acct.suspended === true;
+        const gGroups = Array.isArray(acct.groups) ? acct.groups : [];
+        const effMap = new Map();
+        const exhaustedMap = new Map();
+        for (const g of gGroups) {
+          const gKey = g.displayName || "Other";
+          const gKind = getGroupKind(gKey);
+          const activeBuckets = (Array.isArray(g?.buckets) ? g.buckets : []).filter(
+            (b) => b && !b.disabled && typeof b.remainingFraction === "number"
+          );
+          const weeklyBucket = activeBuckets.find((b) => b.window === "weekly") || null;
+          if (weeklyBucket) {
+            acctWeeklyByGroupKey.set(`${acct.name}\0${gKey}`, suspended ? 0 : weeklyBucket.remainingFraction);
+          }
+          if (!gKind) continue;
+          const eff =
+            suspended || acct.inCooldown || acct.error
+              ? 0
+              : activeBuckets.length > 0
+                ? Math.max(0, Math.min(...activeBuckets.map((b) => b.remainingFraction)))
+                : 1;
+          const prevEff = effMap.get(gKind);
+          effMap.set(gKind, prevEff === undefined ? eff : Math.min(prevEff, eff));
+          const zeroResets = activeBuckets
+            .filter((b) => b.remainingFraction === 0 && b.resetTime)
+            .map((b) => b.resetTime);
+          if (zeroResets.length > 0) {
+            const list = exhaustedMap.get(gKind) || [];
+            list.push(...zeroResets);
+            exhaustedMap.set(gKind, list);
+          }
+        }
+        acctEffectiveByGroupKind.set(acct.name, effMap);
+        acctExhaustedResetsByGroupKind.set(acct.name, exhaustedMap);
+      }
+
       const mergedModels = [...mergedModelsMap.values()]
         .map((m) => {
-          const sumFrac = m.fractions.reduce((a, b) => a + b, 0);
+          const mKind = getModelGroupKind(m.modelId);
+          const effFracs = [];
+          const exhaustedResets = [];
+          let bestEffective = 0;
+          let bestAccount = null;
+          for (const [acctName, acctInfo] of Object.entries(m.perAccount)) {
+            const acctObj = acctStateByName.get(acctName);
+            const suspended =
+              this.isSuspendedProfile(acctName) || Boolean(acctObj?.suspended) || Boolean(acctObj?.error);
+            const inCooldown = Boolean(acctObj?.inCooldown);
+            acctInfo.inCooldown = inCooldown;
+            const rawFrac = typeof acctInfo.remainingFraction === "number" ? acctInfo.remainingFraction : 0;
+            const modelCdUntil = this.getModelCooldownUntil(acctName, m.modelId);
+            const modelInCooldown = modelCdUntil > nowMs;
+            let effFrac = rawFrac;
+            if (suspended || inCooldown || modelInCooldown) {
+              effFrac = 0;
+            } else if (mKind) {
+              const gEff = acctEffectiveByGroupKind.get(acctName)?.get(mKind);
+              if (typeof gEff === "number") {
+                effFrac = Math.min(effFrac, gEff);
+              }
+            }
+            effFrac = Math.max(0, Math.min(1, effFrac));
+            acctInfo.effectiveRemainingFraction = effFrac;
+            effFracs.push(effFrac);
+            if (effFrac > bestEffective || (effFrac > 0 && effFrac === bestEffective && !bestAccount)) {
+              bestEffective = effFrac;
+              bestAccount = acctName;
+            }
+            if (effFrac === 0) {
+              if (acctInfo.resetTime) exhaustedResets.push(acctInfo.resetTime);
+              if (modelInCooldown) exhaustedResets.push(new Date(modelCdUntil).toISOString());
+              if (mKind) {
+                const gResets = acctExhaustedResetsByGroupKind.get(acctName)?.get(mKind);
+                if (gResets && gResets.length > 0) exhaustedResets.push(...gResets);
+              }
+            }
+          }
+          const sumFrac = effFracs.reduce((a, b) => a + b, 0);
           const cumulativeRemainingFraction = Math.max(0, Math.min(1, sumFrac));
+          const resetTime =
+            cumulativeRemainingFraction === 0
+              ? pickEarliestResetTime(exhaustedResets.length > 0 ? exhaustedResets : m.resetTimes, nowMs)
+              : pickEarliestResetTime(m.resetTimes, nowMs);
           return {
             modelId: m.modelId,
-            bestRemainingFraction: m.bestRemainingFraction,
-            combinedRemainingFraction: sumFrac / Math.max(1, m.fractions.length),
+            bestRemainingFraction: bestEffective,
+            combinedRemainingFraction: sumFrac / Math.max(1, effFracs.length),
             cumulativeRemainingFraction,
-            bestAccount: m.bestAccount,
-            resetTime: pickEarliestResetTime(m.resetTimes, nowMs),
+            bestAccount,
+            resetTime,
             perAccount: m.perAccount,
           };
         })
         .sort((a, b) => a.modelId.localeCompare(b.modelId));
 
-      const mergedGroups = [...mergedGroupsMap.values()].map((g) => ({
-        displayName: g.displayName,
-        description: g.description,
-        buckets: [...g.buckets.values()].map((b) => {
-          const sumFrac = b.fractions.reduce((a, c) => a + c, 0);
-          const combinedRemainingFraction = sumFrac / Math.max(1, b.fractions.length);
-          const cumulativeRemainingFraction = Math.max(0, Math.min(1, sumFrac));
-          const resetTime = pickEarliestResetTime(b.resetTimes, nowMs);
-          const bucketObj = {
-            bucketId: b.bucketId,
-            displayName: b.displayName,
-            window: b.window,
-            bestRemainingFraction: b.bestRemainingFraction,
-            combinedRemainingFraction,
-            cumulativeRemainingFraction,
-            bestAccount: b.bestAccount,
-            resetTime,
-            disabled: b.allDisabled && Object.keys(b.perAccount).length > 0,
-            rawDescriptions: b.descriptions,
-            perAccount: b.perAccount,
-          };
-          bucketObj.description = buildMergedBucketDescription(bucketObj, nowMs);
-          return bucketObj;
-        }),
-      }));
+      const mergedGroups = [...mergedGroupsMap.values()].map((g) => {
+        const gKey = g.displayName || "Other";
+        const gKind = getGroupKind(gKey);
+        const effFracs = [];
+        const groupExhaustedResets = [];
+        for (const acct of accountResults) {
+          if (!acct || !acct.name || acct.error) continue;
+          const suspended = this.isSuspendedProfile(acct.name) || acct.suspended === true;
+          if (suspended) {
+            effFracs.push(0);
+            continue;
+          }
+          const gEff = gKind ? acctEffectiveByGroupKind.get(acct.name)?.get(gKind) : undefined;
+          if (typeof gEff === "number") {
+            effFracs.push(gEff);
+            if (gEff === 0) {
+              const rList = acctExhaustedResetsByGroupKind.get(acct.name)?.get(gKind);
+              if (rList && rList.length > 0) groupExhaustedResets.push(...rList);
+            }
+          }
+        }
+        const effectiveRemainingFraction =
+          effFracs.length > 0 ? Math.max(0, Math.min(1, effFracs.reduce((a, c) => a + c, 0))) : undefined;
+        const effectiveResetTime =
+          effectiveRemainingFraction === 0
+            ? pickEarliestResetTime(groupExhaustedResets, nowMs)
+            : null;
+        return {
+          displayName: g.displayName,
+          description: g.description,
+          ...(typeof effectiveRemainingFraction === "number" ? { effectiveRemainingFraction } : {}),
+          ...(effectiveResetTime ? { effectiveResetTime } : {}),
+          buckets: [...g.buckets.values()].map((b) => {
+            const effBucketFracs = [];
+            for (const [acctName, acctInfo] of Object.entries(b.perAccount)) {
+              const acctObj = acctStateByName.get(acctName);
+              const suspended =
+                this.isSuspendedProfile(acctName) || Boolean(acctObj?.suspended) || Boolean(acctObj?.error);
+              let frac = typeof acctInfo.remainingFraction === "number" ? acctInfo.remainingFraction : 0;
+              if (suspended || acctObj?.inCooldown || acctInfo.disabled) {
+                frac = 0;
+              } else if (b.window !== "weekly") {
+                const weeklyFrac = acctWeeklyByGroupKey.get(`${acctName}\0${gKey}`);
+                if (typeof weeklyFrac === "number") {
+                  frac = Math.min(frac, weeklyFrac);
+                }
+              }
+              effBucketFracs.push(Math.max(0, Math.min(1, frac)));
+            }
+            const sumFrac = effBucketFracs.reduce((a, c) => a + c, 0);
+            const combinedRemainingFraction = sumFrac / Math.max(1, effBucketFracs.length);
+            const cumulativeRemainingFraction = Math.max(0, Math.min(1, sumFrac));
+            const resetTime = pickEarliestResetTime(b.resetTimes, nowMs);
+            const bucketObj = {
+              bucketId: b.bucketId,
+              displayName: b.displayName,
+              window: b.window,
+              bestRemainingFraction: b.bestRemainingFraction,
+              combinedRemainingFraction,
+              cumulativeRemainingFraction,
+              bestAccount: b.bestAccount,
+              resetTime,
+              disabled: b.allDisabled && Object.keys(b.perAccount).length > 0,
+              rawDescriptions: b.descriptions,
+              perAccount: b.perAccount,
+            };
+            bucketObj.description = buildMergedBucketDescription(bucketObj, nowMs);
+            return bucketObj;
+          }),
+        };
+      });
 
       if (Object.keys(discoveredPlans).length > 0) {
         const curPlans = cfgSnapshot.accountPlans && typeof cfgSnapshot.accountPlans === "object"
@@ -18516,13 +18666,15 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
 
 /**
  * Rewrite per-model `quotaInfo` inside `/v1internal:fetchAvailableModels` responses using the
- * highest available quota across all pooled accounts so the agent never panics over a depleted
- * single account while another pooled account has plenty of quota remaining.
+ * true pooled effective quota across all active accounts so the agent never panics over a
+ * single depleted account while other accounts have headroom, and never sees a fake 1.0 for
+ * exhausted 3P/Claude models.
  */
-function mergeAvailableModelsQuota(payload, summary) {
+function mergeAvailableModelsQuota(payload, summary, opts = null) {
   if (!payload || typeof payload !== "object" || !payload.models || typeof payload.models !== "object") {
     return payload;
   }
+  const pooledAccountCount = Number(opts?.pooledAccountCount) || 0;
   const byModel = new Map();
   for (const m of summary?.mergedModels || []) {
     if (m && m.modelId) byModel.set(m.modelId, m);
@@ -18533,17 +18685,39 @@ function mergeAvailableModelsQuota(payload, summary) {
     const rawName = String(g.displayName || "");
     if (SYNTHETIC_THIRD_PARTY_QUOTA_GROUPS.has(rawName)) continue;
     const name = rawName.toLowerCase();
-    const weekly = (g.buckets || []).find((b) => b.window === "weekly") || (g.buckets || [])[0];
-    if (!weekly) continue;
-    const best =
-      typeof weekly.cumulativeRemainingFraction === "number"
-        ? weekly.cumulativeRemainingFraction
-        : typeof weekly.bestRemainingFraction === "number"
-          ? weekly.bestRemainingFraction
-          : weekly.combinedRemainingFraction;
-    const entry = { frac: best, resetTime: weekly.resetTime || null };
-    if (name.includes("gemini")) bestGemini = entry;
-    else if (name.includes("claude") || name.includes("gpt")) bestThirdParty = entry;
+    const activeBuckets = (g.buckets || []).filter((b) => b && !b.disabled);
+    if (activeBuckets.length === 0) continue;
+    const bucketFracOf = (b) =>
+      typeof b.cumulativeRemainingFraction === "number"
+        ? b.cumulativeRemainingFraction
+        : typeof b.bestRemainingFraction === "number"
+          ? b.bestRemainingFraction
+          : b.combinedRemainingFraction;
+    let frac;
+    let resetTime = null;
+    if (typeof g.effectiveRemainingFraction === "number") {
+      frac = g.effectiveRemainingFraction;
+      resetTime =
+        frac === 0
+          ? g.effectiveResetTime || activeBuckets.find((b) => bucketFracOf(b) === 0)?.resetTime || null
+          : activeBuckets.find((b) => b.window === "weekly")?.resetTime || activeBuckets[0]?.resetTime || null;
+    } else {
+      let gatingBucket = activeBuckets[0];
+      frac = bucketFracOf(gatingBucket);
+      for (const b of activeBuckets) {
+        const bf = bucketFracOf(b);
+        if (typeof bf === "number" && (typeof frac !== "number" || bf < frac)) {
+          frac = bf;
+          gatingBucket = b;
+        }
+      }
+      resetTime = gatingBucket?.resetTime || null;
+    }
+    const entry = { frac, resetTime };
+    if (name.includes("gemini") || name.includes("all models")) bestGemini = entry;
+    else if (name.includes("claude") || name.includes("gpt") || name.includes("third")) {
+      bestThirdParty = entry;
+    }
   }
 
   for (const [modelId, modelObj] of Object.entries(payload.models)) {
@@ -18553,35 +18727,45 @@ function mergeAvailableModelsQuota(payload, summary) {
     }
     if (!modelObj.quotaInfo) continue;
     const lower = modelId.toLowerCase();
+    const isThirdParty = THIRD_PARTY_MODEL_RE.test(modelId) || lower.includes("claude") || lower.includes("gpt");
+    const isGemini = lower.includes("gemini") || lower.includes("neon") || lower.includes("helium") || lower.includes("hydrogen");
 
     const mEntry = byModel.get(modelId);
-    let bestFrac = typeof modelObj.quotaInfo.remainingFraction === "number"
+    const rawFrac = typeof modelObj.quotaInfo.remainingFraction === "number"
       ? modelObj.quotaInfo.remainingFraction
       : 1;
+    let bestFrac = rawFrac;
     let bestReset = modelObj.quotaInfo.resetTime || null;
 
-    if (mEntry) {
-      const cand =
-        typeof mEntry.cumulativeRemainingFraction === "number"
+    const grp = isThirdParty ? bestThirdParty : isGemini ? bestGemini : null;
+
+    if (mEntry || grp) {
+      const mFrac = mEntry
+        ? typeof mEntry.cumulativeRemainingFraction === "number"
           ? mEntry.cumulativeRemainingFraction
           : typeof mEntry.bestRemainingFraction === "number"
             ? mEntry.bestRemainingFraction
-            : mEntry.combinedRemainingFraction;
-      if (typeof cand === "number" && cand > bestFrac) {
-        bestFrac = cand;
-        const bestAcctInfo = mEntry.bestAccount ? mEntry.perAccount?.[mEntry.bestAccount] : null;
-        bestReset = bestAcctInfo?.resetTime || mEntry.resetTime || bestReset;
-      }
-    }
-
-    const grp = lower.includes("gemini")
-      ? bestGemini
-      : lower.includes("claude") || lower.includes("gpt")
-        ? bestThirdParty
+            : mEntry.combinedRemainingFraction
         : null;
-    if (grp && typeof grp.frac === "number" && grp.frac > bestFrac) {
-      bestFrac = grp.frac;
-      if (grp.resetTime) bestReset = grp.resetTime;
+      let pooledFrac = typeof mFrac === "number" ? mFrac : grp.frac;
+      if (grp && typeof grp.frac === "number") {
+        if (isThirdParty || grp.frac === 0) {
+          pooledFrac = typeof mFrac === "number" ? Math.min(mFrac, grp.frac) : grp.frac;
+        }
+      }
+      bestFrac = pooledFrac;
+      if (bestFrac === 0) {
+        bestReset = mEntry?.resetTime || grp?.resetTime || bestReset;
+      } else if (mEntry) {
+        const bestAcctInfo = mEntry.bestAccount ? mEntry.perAccount?.[mEntry.bestAccount] : null;
+        bestReset = bestAcctInfo?.resetTime || mEntry.resetTime || grp?.resetTime || bestReset;
+      } else if (grp?.resetTime) {
+        bestReset = grp.resetTime;
+      }
+    } else if (!summary && pooledAccountCount > 1 && rawFrac > 0 && rawFrac < 0.5) {
+      // On a cold start before quotaCache warms, do not let one depleted account in a
+      // multi-account pool trigger a false low-quota panic.
+      bestFrac = 0.5;
     }
 
     modelObj.quotaInfo = {
