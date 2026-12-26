@@ -19,6 +19,7 @@ const MINIMAX_TPM_COOLDOWN_MS = 10_000;
 const MINIMAX_MAX_TPM_COOLDOWN_MS = 15_000;
 const MINIMAX_QUOTA_COOLDOWN_MS = 30 * 60_000;
 const MINIMAX_MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60_000;
+const MINIMAX_AUTH_EXPIRED_COOLDOWN_MS = 60 * 60_000;
 
 function classifyMinimaxError(statusCode, errText = "") {
   const text = String(errText || "");
@@ -3593,7 +3594,18 @@ function createMinimaxLoginManager({
       userName: input.userName || prev?.userName || "",
       plan: typeof input.plan === "string" && input.plan.trim() ? input.plan.trim() : prev?.plan || "",
       inPool: typeof input.inPool === "boolean" ? input.inPool : prev ? prev.inPool !== false : true,
-      cooldownUntilMs: Number(input.cooldownUntilMs ?? prev?.cooldownUntilMs) || 0,
+      cooldownUntilMs:
+        input.cooldownUntilMs !== undefined
+          ? Number(input.cooldownUntilMs) || 0
+          : input.accessToken || input.refreshToken || input.apiKey
+            ? 0
+            : Number(prev?.cooldownUntilMs) || 0,
+      cooldownReason:
+        input.cooldownReason !== undefined
+          ? String(input.cooldownReason || "")
+          : input.accessToken || input.refreshToken || input.apiKey
+            ? ""
+            : prev?.cooldownReason || "",
       quota: input.quota !== undefined ? input.quota : prev?.quota || null,
       updatedAtMs: Number(input.updatedAtMs) || now(),
     };
@@ -3679,6 +3691,9 @@ function createMinimaxLoginManager({
     if (reason === "tpm_limit") {
       const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MINIMAX_TPM_COOLDOWN_MS;
       cooldownUntilMs = nowMs + Math.min(MINIMAX_MAX_TPM_COOLDOWN_MS, Math.max(5_000, requested));
+    } else if (reason === "auth_expired") {
+      const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MINIMAX_AUTH_EXPIRED_COOLDOWN_MS;
+      cooldownUntilMs = nowMs + Math.max(MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, requested);
     } else if (reason === "quota_exhausted") {
       const resetMs = getQuotaExhaustionResetMs(target, nowMs);
       if (resetMs > nowMs) {
@@ -3693,6 +3708,16 @@ function createMinimaxLoginManager({
     }
     target.cooldownUntilMs = cooldownUntilMs;
     target.cooldownReason = reason || "rate_limit";
+    if (store.activeId === id) {
+      const nextHealthy = store.accounts.find(
+        (a) =>
+          a.id !== id &&
+          a.inPool !== false &&
+          (Number(a.cooldownUntilMs) || 0) <= nowMs &&
+          !isQuotaExhausted(a, nowMs)
+      );
+      if (nextHealthy) store.activeId = nextHealthy.id;
+    }
     writeAccountsStore(store);
   }
 
@@ -3949,11 +3974,16 @@ function createMinimaxLoginManager({
         if (refreshed) {
           out.push(refreshed);
         } else if (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs) {
-          markAccountCooldown(acct.id, 5 * 60_000, { reason: "auth_expired" });
+          markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, { reason: "auth_expired" });
         }
-      } catch {
-        if (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs) {
-          markAccountCooldown(acct.id, 5 * 60_000, { reason: "auth_expired" });
+      } catch (err) {
+        const isInvalidGrant =
+          err?.code === "invalid_grant" ||
+          err?.status === 401 ||
+          err?.statusCode === 401 ||
+          (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs);
+        if (isInvalidGrant) {
+          markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, { reason: "auth_expired" });
         }
       }
     }

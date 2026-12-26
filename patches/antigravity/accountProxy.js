@@ -12682,6 +12682,18 @@ class AccountProxyManager {
               if (result?.statusCode === 401) {
                 authFailedCount += 1;
               }
+              if (
+                !result?.retryable &&
+                (res.writableEnded || result?.statusCode === 200) &&
+                i > 0 &&
+                acct.id &&
+                acct.id !== "__legacy_key__" &&
+                typeof loginMgr.setActiveAccount === "function"
+              ) {
+                try {
+                  loginMgr.setActiveAccount(acct.id);
+                } catch {}
+              }
               if (result?.retryable && !isLast) {
                 if ((result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 402) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
@@ -12711,6 +12723,10 @@ class AccountProxyManager {
                     reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
                     errorCode: result.errorCode || "",
                   });
+                }
+                if (!triedFreebuff && this.getFallbackConfig().enabled) {
+                  const handled = await tryFreebuffForMinimax("spillover");
+                  if (handled) return;
                 }
                 if (result.wafBlocked) {
                   const errMsg = "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.";

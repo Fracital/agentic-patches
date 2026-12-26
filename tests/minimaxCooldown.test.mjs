@@ -384,3 +384,116 @@ test("account selection prefers healthy/high-quota account when active is exhaus
     tmp.cleanup();
   }
 });
+
+test("markAccountCooldown keeps auth_expired cooled for at least 1h and advances activeAccountId", async () => {
+  const tmp = makeTmpStore("mm-auth-cd-");
+  try {
+    const baseNow = Date.now();
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: tmp.authPath,
+      accountsPath: tmp.accountsPath,
+      homeDir: tmp.dir,
+      now: () => baseNow,
+    });
+    const a1 = seedAccount(mgr, tmp.accountsPath, { label: "A1", token: "tok1", setActive: true });
+    const a2 = seedAccount(mgr, tmp.accountsPath, { label: "A2", token: "tok2" });
+
+    mgr.markAccountCooldown(a1.id, 10_000, { reason: "auth_expired" });
+    const listed = mgr.listAccounts("en");
+    assert.equal(listed.activeAccountId, a2.id, "activeAccountId should advance to healthy pooled account");
+    const s1 = listed.accounts.find((a) => a.id === a1.id);
+    assert.equal(s1.cooldownReason, "auth_expired");
+    assert.ok(s1.cooldownUntilMs - baseNow >= 60 * 60_000, "auth_expired must stay cooled for at least 1h, not 15s");
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test("markAccountCooldown advances activeAccountId on quota_exhausted", async () => {
+  const tmp = makeTmpStore("mm-quota-advance-");
+  try {
+    const baseNow = Date.now();
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: tmp.authPath,
+      accountsPath: tmp.accountsPath,
+      homeDir: tmp.dir,
+      now: () => baseNow,
+    });
+    const a1 = seedAccount(mgr, tmp.accountsPath, { label: "A1", token: "tok1", setActive: true });
+    const a2 = seedAccount(mgr, tmp.accountsPath, { label: "A2", token: "tok2" });
+
+    mgr.markAccountCooldown(a1.id, 30 * 60_000, { reason: "quota_exhausted" });
+    assert.equal(mgr.listAccounts("en").activeAccountId, a2.id);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test("getCandidateAccounts cools invalid_grant refresh errors for >=1h even before expiry", async () => {
+  const tmp = makeTmpStore("mm-invalid-grant-");
+  try {
+    const baseNow = Date.now();
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: tmp.authPath,
+      accountsPath: tmp.accountsPath,
+      homeDir: tmp.dir,
+      now: () => baseNow,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: "invalid_grant", error_description: "revoked" }),
+        text: async () => '{"error":"invalid_grant","error_description":"revoked"}',
+      }),
+    });
+    const a1 = mgr.addOrUpdateAccount({
+      label: "Revoked",
+      region: "en",
+      authMode: "oauth",
+      accessToken: "tok_revoked",
+      refreshToken: "ref_revoked",
+      expiresAtMs: baseNow + 30_000,
+      setActive: true,
+    });
+    const a2 = seedAccount(mgr, tmp.accountsPath, { label: "Healthy", token: "tok_healthy" });
+
+    const candidates = await mgr.getCandidateAccounts("en");
+    assert.deepEqual(candidates.map((c) => c.id), [a2.id]);
+    const listed = mgr.listAccounts("en");
+    const s1 = listed.accounts.find((a) => a.id === a1.id);
+    assert.equal(s1.cooldownReason, "auth_expired");
+    assert.ok(s1.cooldownUntilMs - baseNow >= 60 * 60_000);
+    assert.equal(listed.activeAccountId, a2.id);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test("addOrUpdateAccount clears stale auth_expired cooldown on fresh credentials", () => {
+  const tmp = makeTmpStore("mm-reauth-");
+  try {
+    const baseNow = Date.now();
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: tmp.authPath,
+      accountsPath: tmp.accountsPath,
+      homeDir: tmp.dir,
+      now: () => baseNow,
+    });
+    const a1 = seedAccount(mgr, tmp.accountsPath, { label: "A1", token: "tok_old", setActive: true });
+    mgr.markAccountCooldown(a1.id, 60 * 60_000, { reason: "auth_expired" });
+
+    mgr.addOrUpdateAccount({
+      id: a1.id,
+      label: "A1",
+      region: "en",
+      authMode: "oauth",
+      accessToken: "tok_new",
+      refreshToken: "ref_new",
+      expiresAtMs: baseNow + 3_600_000,
+    });
+    const s1 = mgr.listAccounts("en").accounts.find((a) => a.id === a1.id);
+    assert.equal(s1.cooldownUntilMs, 0);
+    assert.equal(s1.cooldownReason, "");
+  } finally {
+    tmp.cleanup();
+  }
+});
