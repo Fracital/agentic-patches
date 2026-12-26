@@ -149,10 +149,11 @@ function discoverHubServerLanguageServers() {
   const hubBinDir = path.join(home, ".antigravity-hub-server", "bin");
   if (!fs.existsSync(hubBinDir)) return [];
   const found = [];
+  const lsName = process.platform === "win32" ? "language_server.exe" : "language_server";
   try {
     for (const ent of fs.readdirSync(hubBinDir, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue;
-      const lsPath = path.join(hubBinDir, ent.name, "language_server");
+      const lsPath = path.join(hubBinDir, ent.name, lsName);
       if (fs.existsSync(lsPath)) found.push(lsPath);
     }
   } catch {}
@@ -386,7 +387,11 @@ export function applyAntigravityPatches(opts = {}) {
         {
           asarPath: path.resolve(opts.asarPath),
           resourcesDir: path.dirname(path.resolve(opts.asarPath)),
-          languageServerPath: path.join(path.dirname(path.resolve(opts.asarPath)), "bin", "language_server"),
+          languageServerPath: path.join(
+            path.dirname(path.resolve(opts.asarPath)),
+            "bin",
+            process.platform === "win32" ? "language_server.exe" : "language_server"
+          ),
         },
       ]
     : discoverAntigravityInstallations();

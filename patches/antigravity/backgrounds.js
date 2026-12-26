@@ -694,7 +694,7 @@
           float rnd = hash21(id + fl * 31.7);
           if (rnd > 0.86) {
             float tw = 0.6 + 0.4 * sin(u_time * (2.0 + rnd * 4.0) + rnd * 20.0);
-            float star = smoothstep(0.18, 0.0, length(f)) * tw;
+            float star = (1.0 - smoothstep(0.0, 0.18, length(f))) * tw;
             col = mix(col, mix(u_ribbon, vec3(1.0), 0.5), clamp(star * (0.9 / fl), 0.0, 1.0));
           }
         }
@@ -724,7 +724,7 @@
         pl += 0.18 * u_pointer_strength * exp(-length(uv - u_mouse) * 4.2);
         float scan = 0.85 + 0.15 * sin(uv.y * u_res.y * 1.1);
         vec3 col = mix(u_bg, mix(u_c3, u_ribbon, clamp(pl, 0.0, 1.0)), 0.8) * scan;
-        float vig = smoothstep(1.35, 0.45, length(p));
+        float vig = 1.0 - smoothstep(0.45, 1.35, length(p));
         gl_FragColor = vec4(col * vig, 1.0);
       }`,
     topography: `${FRAG_HEADER}
@@ -733,7 +733,7 @@
         float h = fbm(uv + vec2(u_time * (u_param.y * 0.35), -u_time * (u_param.y * 0.22)));
         h += 0.32 * u_pointer_strength * exp(-length(v_uv - u_mouse) * 4.0);
         float lines = abs(fract(h * 14.0) - 0.5);
-        float contour = smoothstep(0.08, 0.015, lines);
+        float contour = 1.0 - smoothstep(0.015, 0.08, lines);
         vec3 col = mix(u_bg, mix(u_c3, u_ribbon, clamp(h, 0.0, 1.0)), contour * 0.85);
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -892,7 +892,7 @@
           float y = 0.16 + fi * 0.135;
           y += 0.055 * sin(uv.x * (5.0 * u_param.x) + u_time * (u_param.y + fi * 0.08) + fi * 1.1);
           y += (0.045 * u_pointer_strength) * exp(-abs(uv.x - u_mouse.x) * 4.0) * (u_mouse.y - 0.5);
-          float line = smoothstep(0.014, 0.002, abs(uv.y - y));
+          float line = 1.0 - smoothstep(0.002, 0.014, abs(uv.y - y));
           col = mix(col, mix(u_c3, u_ribbon, fi / 5.0), clamp(line * 0.8, 0.0, 1.0));
         }
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);

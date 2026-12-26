@@ -23,7 +23,11 @@ const DEFAULT_DISPLAY = ":10.0";
 const HOLYWISP_PLUGIN_ID = "a6b2c5fa-7d9c-4191-9950-02caf1f1b26a";
 const HOLYWISP_PLUGIN_NAME = "holyWisp";
 const HOLYWISP_PLUGIN_CATALOG_ID = "holywisp";
-const POWERMOUSE_ROOT_PATH = "/home/dev/src/powermouse";
+const POWERMOUSE_ROOT_PATH =
+  process.env.POWERMOUSE_ROOT_PATH ||
+  (IS_WIN
+    ? path.join(process.env.USERPROFILE || os.homedir(), "Documents", "powermouse")
+    : path.join(os.homedir(), "src", "powermouse"));
 const POWERMOUSE_ROOT_NAME = "powermouse";
 
 const SECRET_KEY_RE = /token|secret|key|cookie|auth|pass/i;
@@ -299,8 +303,11 @@ function fetchToolsViaStdio(opts = {}) {
       return;
     }
     let settled = false;
+    const childEnv = IS_WIN
+      ? { ...process.env }
+      : { ...process.env, DISPLAY: process.env.DISPLAY || DEFAULT_DISPLAY };
     const child = spawn(nodeBin, [serverScript, "--federated"], {
-      env: { ...process.env, DISPLAY: process.env.DISPLAY || DEFAULT_DISPLAY },
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     const rl = readline.createInterface({ input: child.stdout, terminal: false });
@@ -627,17 +634,21 @@ async function launchCos(opts = {}) {
     throw err;
   }
 
-  const display = opts.display || process.env.DISPLAY || DEFAULT_DISPLAY;
-  const env = { ...process.env, DISPLAY: display, GTK_USE_PORTAL: "0" };
-  const home = opts.homeDir || process.env.HOME || os.homedir();
-  if (!env.XAUTHORITY) {
-    const xauth = path.join(home, ".Xauthority");
-    if (fs.existsSync(xauth)) env.XAUTHORITY = xauth;
-  }
-  if (typeof process.getuid === "function") {
-    const userBus = `/run/user/${process.getuid()}/bus`;
-    if (fs.existsSync(userBus)) {
-      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${userBus}`;
+  const env = { ...process.env };
+  if (!IS_WIN) {
+    const display = opts.display || process.env.DISPLAY || DEFAULT_DISPLAY;
+    env.DISPLAY = display;
+    env.GTK_USE_PORTAL = "0";
+    const home = opts.homeDir || process.env.HOME || os.homedir();
+    if (!env.XAUTHORITY) {
+      const xauth = path.join(home, ".Xauthority");
+      if (fs.existsSync(xauth)) env.XAUTHORITY = xauth;
+    }
+    if (typeof process.getuid === "function") {
+      const userBus = `/run/user/${process.getuid()}/bus`;
+      if (fs.existsSync(userBus)) {
+        env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${userBus}`;
+      }
     }
   }
 

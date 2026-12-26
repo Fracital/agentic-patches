@@ -15,15 +15,22 @@ const execFileAsync = promisify(execFile);
 const __diagDir = path.dirname(fileURLToPath(import.meta.url));
 const CONTROL_BRIDGE_SCRIPT_PATH = path.resolve(__diagDir, "..", "host-desktop-mcp", "bridge.mjs");
 
+const IS_WIN = process.platform === "win32";
 export const DEFAULT_DIAG_BRIDGE_PORT = 17421;
 export const DEFAULT_CONTROL_BRIDGE_PORT = 17420;
-export const DEFAULT_DIAG_TOKEN_PATH = path.join(
-  os.homedir(),
-  ".local",
-  "state",
-  "agentic-patches",
-  "host-diag-token"
-);
+export const DEFAULT_DIAG_TOKEN_PATH = IS_WIN
+  ? path.join(
+      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+      "agentic-patches",
+      "host-diag-token"
+    )
+  : path.join(
+      os.homedir(),
+      ".local",
+      "state",
+      "agentic-patches",
+      "host-diag-token"
+    );
 
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const EXEC_TIMEOUT_MS = 6000;
@@ -189,6 +196,39 @@ export async function collectDiagPing() {
 }
 
 export async function collectSystemHealth() {
+  if (IS_WIN) {
+    const [osInfo, disk, ps] = await Promise.all([
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$o = Get-CimInstance Win32_OperatingSystem; $up = (Get-Date) - $o.LastBootUpTime; \"Uptime: $($up.Days)d $($up.Hours)h $($up.Minutes)m`nTotalMB: $([math]::Round($o.TotalVisibleMemorySize/1024)) FreeMB: $([math]::Round($o.FreePhysicalMemory/1024))\"",
+      ]),
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{N='UsedGB';E={[math]::Round($_.Used/1GB,2)}},@{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize | Out-String",
+      ]),
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 Id,ProcessName,@{N='RSS_MB';E={[math]::Round($_.WorkingSet64/1MB,1)}},CPU | Format-Table -AutoSize | Out-String",
+      ]),
+    ]);
+    return {
+      ok: true,
+      hostname: os.hostname(),
+      timestamp: new Date().toISOString(),
+      uptime: `up ${Math.round(os.uptime())}s`,
+      memoryMb: osInfo.output || osInfo.error,
+      swaps: "N/A (Windows pagefile)",
+      zram: "unavailable",
+      disk: disk.output || disk.error,
+      topProcessesByRss: ps.output || ps.error,
+    };
+  }
   const [uptime, mem, disk, ps, zram] = await Promise.all([
     execReadOnly("uptime"),
     execReadOnly("free", ["-m"]),
@@ -214,6 +254,44 @@ export async function collectSystemHealth() {
 }
 
 export async function collectNetworkDiag() {
+  if (IS_WIN) {
+    const [addrs, routes, listeners, dns] = await Promise.all([
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias,IPAddress,PrefixLength | Format-Table -AutoSize | Out-String",
+      ]),
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-NetRoute -AddressFamily IPv4 | Select-Object -First 25 DestinationPrefix,NextHop,InterfaceAlias,RouteMetric | Format-Table -AutoSize | Out-String",
+      ]),
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | Sort-Object LocalPort | Format-Table -AutoSize | Out-String",
+      ]),
+      execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses } | Select-Object InterfaceAlias,ServerAddresses | Format-Table -AutoSize | Out-String",
+      ]),
+    ]);
+    return {
+      ok: true,
+      hostname: os.hostname(),
+      timestamp: new Date().toISOString(),
+      addresses: addrs.output || addrs.error,
+      routes: routes.output || routes.error,
+      listeningTcp: listeners.output || listeners.error,
+      resolvConf: dns.output || dns.error,
+      wireguard: "wg unavailable on win32",
+    };
+  }
   const [addrs, routes, listeners, wg] = await Promise.all([
     execReadOnly("ip", ["-4", "addr"]),
     execReadOnly("ip", ["-4", "route"]),
@@ -239,7 +317,14 @@ export async function collectNetworkDiag() {
 export async function collectAntigravityDiag() {
   const home = os.homedir();
   const installs = [];
-  for (const base of [path.join(home, "Applications"), "/opt"]) {
+  const searchBases = IS_WIN
+    ? [
+        path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Programs"),
+        process.env.ProgramFiles || "C:\\Program Files",
+      ]
+    : [path.join(home, "Applications"), "/opt"];
+  const lsBinName = IS_WIN ? "language_server.exe" : "language_server";
+  for (const base of searchBases) {
     try {
       if (!fs.existsSync(base)) continue;
       for (const entry of fs.readdirSync(base)) {
@@ -247,7 +332,7 @@ export async function collectAntigravityDiag() {
         const dir = path.join(base, entry);
         const asar = path.join(dir, "resources", "app.asar");
         const asarOrig = `${asar}.orig`;
-        const ls = path.join(dir, "resources", "bin", "language_server");
+        const ls = path.join(dir, "resources", "bin", lsBinName);
         const lsOrig = `${ls}.orig`;
         installs.push({
           dir,
@@ -260,7 +345,9 @@ export async function collectAntigravityDiag() {
     } catch {}
   }
 
-  const patchDir = path.join(home, ".local", "share", "antigravity-patch");
+  const patchDir = IS_WIN
+    ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch")
+    : path.join(home, ".local", "share", "antigravity-patch");
   const patchFiles = [];
   try {
     if (fs.existsSync(patchDir)) {
@@ -288,7 +375,9 @@ export async function collectAntigravityDiag() {
     }
   } catch {}
 
-  const logsDir = path.join(home, ".config", "Antigravity", "logs");
+  const logsDir = IS_WIN
+    ? path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Antigravity", "logs")
+    : path.join(home, ".config", "Antigravity", "logs");
   return {
     ok: true,
     hostname: os.hostname(),
@@ -309,11 +398,27 @@ export async function collectLogsDiag(params = {}) {
   }
   const lines = Math.max(1, Math.min(200, Math.floor(Number(params?.lines) || 50)));
   const home = os.homedir();
+  const logsDir = IS_WIN
+    ? path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Antigravity", "logs")
+    : path.join(home, ".config", "Antigravity", "logs");
   if (source === "antigravity-main") {
-    return { ok: true, source, ...readTailLines(path.join(home, ".config", "Antigravity", "logs", "main.log"), lines, false) };
+    return { ok: true, source, ...readTailLines(path.join(logsDir, "main.log"), lines, false) };
   }
   if (source === "antigravity-ls") {
-    return { ok: true, source, ...readTailLines(path.join(home, ".config", "Antigravity", "logs", "language_server.log"), lines, false) };
+    return { ok: true, source, ...readTailLines(path.join(logsDir, "language_server.log"), lines, false) };
+  }
+  if (IS_WIN) {
+    if (source === "dmesg-err" || source === "journal-user-err") {
+      const logName = source === "dmesg-err" ? "System" : "Application";
+      const r = await execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-WinEvent -FilterHashtable @{LogName='${logName}'; Level=1,2} -MaxEvents ${lines} -ErrorAction SilentlyContinue | Format-Table TimeCreated,ProviderName,Message -Wrap | Out-String`,
+      ]);
+      return { ok: r.ok, source, lines: (r.output || r.error || "").split(/\r?\n/) };
+    }
+    return { ok: false, source, lines: [`Log source "${source}" is systemd/Linux-only (current platform: win32)`] };
   }
   if (source === "agy-proxy") {
     const r = await execReadOnly("journalctl", ["--user", "-u", "agy-account-proxy.service", "-n", String(lines), "--no-pager"]);
@@ -332,6 +437,36 @@ export async function collectLogsDiag(params = {}) {
 }
 
 export async function collectServicesDiag(params = {}) {
+  if (IS_WIN) {
+    const failed = await execReadOnly("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Get-Service | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | Select-Object -First 25 Name,Status,DisplayName | Format-Table -AutoSize | Out-String",
+    ]);
+    const out = {
+      ok: true,
+      hostname: os.hostname(),
+      timestamp: new Date().toISOString(),
+      userFailed: "N/A on win32",
+      systemFailed: failed.output || failed.error,
+    };
+    const unitRaw = typeof params?.unit === "string" ? params.unit.trim() : "";
+    if (unitRaw) {
+      if (!UNIT_NAME_RE.test(unitRaw)) {
+        throw new Error(`Invalid service name: ${unitRaw}`);
+      }
+      const status = await execReadOnly("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-Service -Name '${unitRaw}' -ErrorAction SilentlyContinue | Format-List Name,DisplayName,Status,StartType | Out-String`,
+      ]);
+      out.unit = unitRaw;
+      out.unitStatus = status.output || status.error;
+    }
+    return out;
+  }
   const [userFailed, sysFailed] = await Promise.all([
     execReadOnly("systemctl", ["--user", "list-units", "--failed", "--no-pager"]),
     execReadOnly("systemctl", ["list-units", "--failed", "--no-pager"]),
@@ -369,6 +504,20 @@ export async function collectControlStatus(controlPort = DEFAULT_CONTROL_BRIDGE_
 export async function notifyControlRequest(params = {}) {
   const reason = redactSecrets(String(params?.reason || "Agent requested desktop control access.")).slice(0, 220);
   const summary = "Antigravity Control Request";
+  if (IS_WIN) {
+    const psReason = reason.replace(/'/g, "''");
+    const res = await execReadOnly("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(5000, '${summary}', '${psReason}', [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Milliseconds 300; $n.Dispose()`,
+    ]);
+    return {
+      ok: true,
+      notified: res.ok,
+      note: res.ok ? "Windows desktop notification displayed (control NOT enabled automatically)." : res.error || "PowerShell notification failed",
+    };
+  }
   const res = await execReadOnly("notify-send", ["-u", "normal", summary, reason]);
   return {
     ok: true,
@@ -389,6 +538,23 @@ export async function promptControlConsent({
     `An Antigravity agent is requesting interactive desktop control for up to ${clampedMin} minutes.\n\n` +
     `Reason: ${safeReason}\n\n` +
     `Allow launching host-desktop-mcp bridge (127.0.0.1:${DEFAULT_CONTROL_BRIDGE_PORT})?`;
+
+  if (IS_WIN) {
+    const psTitle = title.replace(/'/g, "''");
+    const psBody = body.replace(/'/g, "''");
+    const res = await execReadOnly(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Add-Type -AssemblyName System.Windows.Forms; $r = [System.Windows.Forms.MessageBox]::Show('${psBody}', '${psTitle}', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question); if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { exit 0 } else { exit 1 }`,
+      ],
+      { timeout: timeoutMs }
+    );
+    if (res.ok) return { approved: true, backend: "powershell-messagebox" };
+    return { approved: false, deniedReason: "user_denied", backend: "powershell-messagebox" };
+  }
 
   const candidates = [
     {

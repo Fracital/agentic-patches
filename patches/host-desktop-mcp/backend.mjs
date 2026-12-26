@@ -8,16 +8,23 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+const IS_WIN = process.platform === "win32";
 export const DEFAULT_BRIDGE_PORT = 17420;
 export const DEFAULT_FIREFOX_BIDI_URL = process.env.FIREFOX_BIDI_URL || "http://127.0.0.1:9222";
-export const DEFAULT_SCREENSHOT_DIR = "/tmp/host-desktop-mcp";
-export const DEFAULT_TOKEN_PATH = path.join(
-  os.homedir(),
-  ".local",
-  "state",
-  "agentic-patches",
-  "host-desktop-token"
-);
+export const DEFAULT_SCREENSHOT_DIR = path.join(os.tmpdir(), "host-desktop-mcp");
+export const DEFAULT_TOKEN_PATH = IS_WIN
+  ? path.join(
+      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+      "agentic-patches",
+      "host-desktop-token"
+    )
+  : path.join(
+      os.homedir(),
+      ".local",
+      "state",
+      "agentic-patches",
+      "host-desktop-token"
+    );
 
 const MAX_RPC_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -67,6 +74,17 @@ export function findBinary(names, env = process.env) {
 }
 
 export function detectSessionInfo(env = process.env) {
+  if (IS_WIN) {
+    return {
+      hostname: os.hostname(),
+      platform: process.platform,
+      sessionType: "win32",
+      desktopEnv: "Windows",
+      display: null,
+      waylandDisplay: null,
+      hasLocalDisplay: true,
+    };
+  }
   const waylandDisplay = env.WAYLAND_DISPLAY || "";
   const display = env.DISPLAY || "";
   const xdgSessionType = (env.XDG_SESSION_TYPE || "").toLowerCase();
@@ -87,6 +105,17 @@ export function detectSessionInfo(env = process.env) {
 }
 
 export function detectDesktopBackends(env = process.env) {
+  if (IS_WIN) {
+    const ps = "powershell.exe";
+    return {
+      screenshot: { name: "powershell-win32", bin: ps },
+      pointer: { name: "powershell-win32", bin: ps },
+      keyboard: { name: "powershell-win32", bin: ps },
+      clipboard: { name: "powershell-win32", pasteBin: ps, copyBin: ps },
+      launcher: { name: "powershell-win32", bin: ps },
+      firefox: findBinary(["firefox.exe", "firefox"], env),
+    };
+  }
   const session = detectSessionInfo(env);
   const isWayland = session.sessionType === "wayland";
   const isKde = /kde|plasma/i.test(session.desktopEnv);
@@ -368,6 +397,29 @@ function runWithStdin(bin, args, input, opts = {}) {
 
 async function probeScreenGeometry(env = process.env) {
   const outputs = [];
+  if (IS_WIN) {
+    try {
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { \"$($_.Bounds.Width)x$($_.Bounds.Height)\" }",
+        ],
+        { timeout: 3000, env, windowsHide: true }
+      );
+      for (const line of String(stdout || "").split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)x(\d+)$/);
+        if (m) outputs.push({ width: Number(m[1]), height: Number(m[2]), source: "win32-screen" });
+      }
+    } catch {}
+    return {
+      width: outputs[0]?.width ?? null,
+      height: outputs[0]?.height ?? null,
+      outputs,
+    };
+  }
   const kscreen = findBinary("kscreen-doctor", env);
   if (kscreen) {
     try {
@@ -833,7 +885,19 @@ export class HostDesktopBackend {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
 
     const { name, bin } = backends.screenshot;
-    if (name === "spectacle") {
+    if (name === "powershell-win32") {
+      const psPath = targetPath.replace(/'/g, "''");
+      await execFileAsync(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('${psPath}', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`,
+        ],
+        { timeout: 15000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "spectacle") {
       await execFileAsync(bin, ["-b", "-n", "-o", targetPath], { timeout: 15000, env: this.env });
     } else if (name === "grim") {
       await execFileAsync(bin, [targetPath], { timeout: 15000, env: this.env });
@@ -867,7 +931,18 @@ export class HostDesktopBackend {
     const px = Math.round(x);
     const py = Math.round(y);
     const { name, bin } = this._requirePointer();
-    if (name === "ydotool") {
+    if (name === "powershell-win32") {
+      await execFileAsync(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Add-Type -Namespace Win32 -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);'; [Win32.Mouse]::SetCursorPos(${px}, ${py}) | Out-Null`,
+        ],
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "ydotool") {
       await execFileAsync(bin, ["mousemove", "--absolute", "-x", String(px), "-y", String(py)], {
         timeout: 10000,
         env: this.env,
@@ -896,7 +971,20 @@ export class HostDesktopBackend {
     }
 
     const { name, bin } = this._requirePointer();
-    if (name === "ydotool") {
+    if (name === "powershell-win32") {
+      const down = btn === "left" ? "0x0002" : btn === "right" ? "0x0008" : "0x0020";
+      const up = btn === "left" ? "0x0004" : btn === "right" ? "0x0010" : "0x0040";
+      await execFileAsync(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Add-Type -Namespace Win32 -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);'; [Win32.Mouse]::SetCursorPos(${px}, ${py}) | Out-Null; for ($i=0; $i -lt ${count}; $i++) { [Win32.Mouse]::mouse_event(${down}, 0, 0, 0, [UIntPtr]::Zero); [Win32.Mouse]::mouse_event(${up}, 0, 0, 0, [UIntPtr]::Zero) }`,
+        ],
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "ydotool") {
       const code = btn === "left" ? "0xC0" : btn === "right" ? "0xC1" : "0xC2";
       await execFileAsync(bin, ["mousemove", "--absolute", "-x", String(px), "-y", String(py)], {
         timeout: 10000,
@@ -930,7 +1018,18 @@ export class HostDesktopBackend {
     const bx = Math.round(x2);
     const by = Math.round(y2);
     const { name, bin } = this._requirePointer();
-    if (name === "ydotool") {
+    if (name === "powershell-win32") {
+      await execFileAsync(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Add-Type -Namespace Win32 -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);'; [Win32.Mouse]::SetCursorPos(${ax}, ${ay}) | Out-Null; [Win32.Mouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [Win32.Mouse]::SetCursorPos(${bx}, ${by}) | Out-Null; Start-Sleep -Milliseconds 30; [Win32.Mouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)`,
+        ],
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "ydotool") {
       await execFileAsync(bin, ["mousemove", "--absolute", "-x", String(ax), "-y", String(ay)], {
         timeout: 10000,
         env: this.env,
@@ -968,7 +1067,19 @@ export class HostDesktopBackend {
     }
     const steps = Math.max(1, Math.min(20, Math.round(Math.abs(deltaY) / 100) || 1));
     const wheelDir = deltaY > 0 ? -steps : steps;
-    if (name === "ydotool") {
+    if (name === "powershell-win32") {
+      const wheelDelta = (deltaY > 0 ? -120 : 120) * steps;
+      await execFileAsync(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Add-Type -Namespace Win32 -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);'; [Win32.Mouse]::mouse_event(0x0800, 0, 0, ${wheelDelta}, [UIntPtr]::Zero)`,
+        ],
+        { timeout: 10000, env: this.env, windowsHide: true }
+      );
+    } else if (name === "ydotool") {
       await execFileAsync(bin, ["mousemove", "--wheel", "-x", "0", "-y", String(wheelDir)], {
         timeout: 10000,
         env: this.env,
@@ -988,7 +1099,20 @@ export class HostDesktopBackend {
   async type({ text, submit = false } = {}) {
     if (typeof text !== "string") throw new Error("text is required");
     const { name, bin } = this._requireKeyboard();
-    if (name === "wtype") {
+    if (name === "powershell-win32") {
+      const escaped = text.replace(/[+^%~(){}[\]]/g, "{$0}") + (submit ? "{ENTER}" : "");
+      await runWithStdin(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Add-Type -AssemblyName System.Windows.Forms; $t = [Console]::In.ReadToEnd(); [System.Windows.Forms.SendKeys]::SendWait($t)",
+        ],
+        escaped,
+        { env: this.env }
+      );
+    } else if (name === "wtype") {
       const args = ["--", text];
       await execFileAsync(bin, args, { timeout: 15000, env: this.env });
       if (submit) {
@@ -1020,7 +1144,40 @@ export class HostDesktopBackend {
   async key({ key } = {}) {
     const parsed = parseDesktopKeyChord(key);
     const { name, bin } = this._requireKeyboard();
-    if (name === "wtype") {
+    if (name === "powershell-win32") {
+      const sendKeysMap = {
+        Return: "{ENTER}",
+        Escape: "{ESC}",
+        Tab: "{TAB}",
+        BackSpace: "{BS}",
+        Delete: "{DEL}",
+        space: " ",
+        Up: "{UP}",
+        Down: "{DOWN}",
+        Left: "{LEFT}",
+        Right: "{RIGHT}",
+        Home: "{HOME}",
+        End: "{END}",
+        Page_Up: "{PGUP}",
+        Page_Down: "{PGDN}",
+      };
+      const modPrefix = parsed.modifiers
+        .map((m) => (m === "ctrl" ? "^" : m === "alt" ? "%" : m === "shift" ? "+" : ""))
+        .join("");
+      const keyToken = sendKeysMap[parsed.xKey] || (/^f\d{1,2}$/i.test(parsed.key) ? `{${parsed.key.toUpperCase()}}` : parsed.key);
+      const seq = `${modPrefix}${keyToken}`;
+      await runWithStdin(
+        bin,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Add-Type -AssemblyName System.Windows.Forms; $k = [Console]::In.ReadToEnd(); [System.Windows.Forms.SendKeys]::SendWait($k)",
+        ],
+        seq,
+        { env: this.env }
+      );
+    } else if (name === "wtype") {
       const args = [];
       for (const m of parsed.modifiers) {
         const wmod = m === "super" ? "logo" : m;
@@ -1063,7 +1220,13 @@ export class HostDesktopBackend {
     }
     const { name, pasteBin } = backends.clipboard;
     let stdout = "";
-    if (name === "wl-clipboard") {
+    if (name === "powershell-win32") {
+      ({ stdout } = await execFileAsync(
+        pasteBin,
+        ["-NoProfile", "-NonInteractive", "-Command", "$v = Get-Clipboard -Raw; if ($null -ne $v) { [Console]::Out.Write($v) }"],
+        { timeout: 5000, env: this.env, windowsHide: true }
+      ));
+    } else if (name === "wl-clipboard") {
       ({ stdout } = await execFileAsync(pasteBin, ["--no-newline"], { timeout: 5000, env: this.env }));
     } else if (name === "xclip") {
       ({ stdout } = await execFileAsync(pasteBin, ["-o", "-selection", "clipboard"], {
@@ -1085,7 +1248,14 @@ export class HostDesktopBackend {
       );
     }
     const { name, copyBin } = backends.clipboard;
-    if (name === "wl-clipboard") {
+    if (name === "powershell-win32") {
+      await runWithStdin(
+        copyBin,
+        ["-NoProfile", "-NonInteractive", "-Command", "$t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t"],
+        text,
+        { env: this.env }
+      );
+    } else if (name === "wl-clipboard") {
       await runWithStdin(copyBin, [], text, { env: this.env });
     } else if (name === "xclip") {
       await runWithStdin(copyBin, ["-i", "-selection", "clipboard"], text, { env: this.env });
@@ -1106,6 +1276,18 @@ export class HostDesktopBackend {
           ? "firefox binary not found in PATH."
           : "No URL launcher found (checked xdg-open, firefox)."
       );
+    }
+    const { name: launcherName } = backends.launcher || {};
+    if (!useFirefox && launcherName === "powershell-win32") {
+      const psUrl = url.replace(/'/g, "''");
+      const child = spawn(bin, ["-NoProfile", "-NonInteractive", "-Command", `Start-Process '${psUrl}'`], {
+        detached: true,
+        stdio: "ignore",
+        env: this.env,
+        windowsHide: true,
+      });
+      child.unref();
+      return { ok: true, launcher: "powershell-win32", url, pid: child.pid || null };
     }
     const child = spawn(bin, [url], {
       detached: true,

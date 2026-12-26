@@ -168,7 +168,7 @@ function extractCosMainRuntime(opts = {}) {
       chunksDir,
       sourceAsar: null,
       extracted: false,
-      error: `COS AppImage not found at ${appImagePath} and no extracted app.asar found in /tmp`,
+      error: `COS AppImage not found at ${appImagePath} and no extracted app.asar found in ${os.tmpdir()}`,
     };
   }
 

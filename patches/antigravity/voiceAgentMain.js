@@ -235,7 +235,9 @@ function getDefaultStateDir(opts = {}) {
   const home = opts.homeDir || os.homedir();
   const base =
     process.env.AGENTIC_PATCHES_CONFIG_DIR ||
-    path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+    (process.platform === "win32"
+      ? path.join((!opts.homeDir && process.env.APPDATA) || path.join(home, "AppData", "Roaming"), "agentic-patches")
+      : path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches"));
   return path.join(base, "voice-agent");
 }
 
@@ -248,11 +250,21 @@ function getCandidateTokenPaths(opts = {}) {
     candidates.push(path.resolve(process.env.VOICE_AGENT_TOKEN_FILE));
   }
   const home = opts.homeDir || os.homedir();
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const configBase =
+    process.platform === "win32"
+      ? (!opts.homeDir && process.env.APPDATA) || path.join(home, "AppData", "Roaming")
+      : process.env.XDG_CONFIG_HOME || path.join(home, ".config");
   candidates.push(
-    path.join(xdgConfig, "agentic-patches", "voice-agent", "token"),
-    path.join(xdgConfig, "cuimod-voice", "token")
+    path.join(configBase, "agentic-patches", "voice-agent", "token"),
+    path.join(configBase, "cuimod-voice", "token")
   );
+  if (process.platform === "win32") {
+    const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+    candidates.push(
+      path.join(xdgConfig, "agentic-patches", "voice-agent", "token"),
+      path.join(xdgConfig, "cuimod-voice", "token")
+    );
+  }
   if (opts.stateDir && typeof opts.stateDir === "string") {
     candidates.push(
       path.join(path.resolve(opts.stateDir), "token"),
