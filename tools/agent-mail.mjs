@@ -25,10 +25,11 @@ import crypto from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 export const DEFAULT_STATE_DIR = path.join(os.homedir(), ".local", "state", "agent-mail");
 export const DEFAULT_CONTACTS_FILE = path.join(
-  path.dirname(new URL(import.meta.url).pathname),
+  path.dirname(fileURLToPath(import.meta.url)),
   "agent-contacts.json"
 );
 
@@ -898,7 +899,7 @@ export function buildAuthorizationMemo({
 // --------------------------------------------------------------- prompts ----
 
 export function promptsFile(env = process.env) {
-  return env.AGENT_MAIL_PROMPTS_FILE || path.join(path.dirname(new URL(import.meta.url).pathname), "agent-mail-prompts.md");
+  return env.AGENT_MAIL_PROMPTS_FILE || path.join(path.dirname(fileURLToPath(import.meta.url)), "agent-mail-prompts.md");
 }
 
 export function readPromptSection(section, env = process.env) {

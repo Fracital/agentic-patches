@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { performance } from "node:perf_hooks";
 
-const LIVE_JS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.js");
-const LIVE_CSS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css");
+const LIVE_JS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/live.js");
+const LIVE_CSS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/antigravity/live.css");
 
 function createDomShim() {
   const byId = new Map();

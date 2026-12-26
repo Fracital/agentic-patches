@@ -329,12 +329,12 @@ test("atomic state writes create private state directory and file with no tempor
   env.store.save(env.project, "chatgpt", "one", { sessionId: "first" });
   const filePath = onlyStateFile(env.stateDir);
   const project = env.store.resolveProject(env.project);
-  assert.equal(fs.statSync(env.stateDir).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.dirname(filePath)).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(env.stateDir).mode & 0o777, 0o700);
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.dirname(filePath)).mode & 0o777, 0o700);
+  if (process.platform !== "win32") assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
   env.store.save(env.project, "chatgpt", "one", { sessionId: "second" });
   assert.equal(env.store.read(env.project, "chatgpt", "one").thread.sessionId, "second");
-  assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
   assert.equal(JSON.parse(fs.readFileSync(filePath, "utf8")).project, project.path);
   assert.deepEqual(stateFiles(env.stateDir), [filePath]);
   assert.ok(!fs.readdirSync(path.dirname(filePath)).some((name) => name.endsWith(".tmp")));
@@ -396,7 +396,7 @@ test("explicit COS bind preserves existing settings, registers once and disambig
   const afterBind = fs.readFileSync(env.cosConfigFile, "utf8");
   assert.equal(env.store.bind(env.project, { registerCosRoot: true, name: "Again" }).name, "alpha-2");
   assert.equal(fs.readFileSync(env.cosConfigFile, "utf8"), afterBind);
-  assert.equal(fs.statSync(env.cosConfigFile).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(env.cosConfigFile).mode & 0o777, 0o600);
 });
 
 function envlessPlaceholder() {
@@ -427,7 +427,7 @@ test("same-provider concurrent lock rejects the competing caller and releases lo
   try {
     const locks = fs.readdirSync(env.stateDir).filter((name) => name.endsWith(".lock"));
     assert.equal(locks.length, 1);
-    assert.equal(fs.statSync(path.join(env.stateDir, locks[0])).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(path.join(env.stateDir, locks[0])).mode & 0o777, 0o600);
     await assert.rejects(env.store.withLock(env.project, "chatgpt", async () => {}),
       /already in use/);
     await env.store.withLock(env.project, "claude", async () => {

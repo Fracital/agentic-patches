@@ -153,7 +153,7 @@ test("host-desktop-mcp authenticated loopback bridge round-trip and bad token re
     assert.equal(bridge.host, "127.0.0.1");
     assert.ok(bridge.port > 0);
     const stat = fs.statSync(tokenPath);
-    assert.equal(stat.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(stat.mode & 0o777, 0o600);
     const token = readBridgeToken(tokenPath, {});
     assert.ok(token && token.length >= 32);
 

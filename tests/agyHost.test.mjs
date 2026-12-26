@@ -16,16 +16,17 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const agyHost = path.join(here, "..", "patches", "antigravity", "agyHost");
+const importFile = (p) => import(pathToFileURL(p).href);
 
-const { createHostServer } = await import(path.join(agyHost, "server.js"));
-const { buildIndexHtml, injectPatches, patchRev } = await import(
+const { createHostServer } = await importFile(path.join(agyHost, "server.js"));
+const { buildIndexHtml, injectPatches, patchRev } = await importFile(
   path.join(agyHost, "frontend.js")
 );
-const { loadTrustConfig, saveTrustConfig, registryWhoami } = await import(
+const { loadTrustConfig, saveTrustConfig, registryWhoami } = await importFile(
   path.join(agyHost, "trust.js")
 );
 const {
@@ -38,8 +39,8 @@ const {
   swapInstall,
   verifyInstall,
   verifyLanguageServerPatch,
-} = await import(path.join(agyHost, "updater.js"));
-const { compareVersions, findDaemonHandshake } = await import(
+} = await importFile(path.join(agyHost, "updater.js"));
+const { compareVersions, findDaemonHandshake } = await importFile(
   path.join(agyHost, "paths.js")
 );
 

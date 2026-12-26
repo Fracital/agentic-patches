@@ -184,7 +184,7 @@ test("createAiStudioProviderManager browser-session stores cookies with 0600, li
     assert.equal(imported.backend, "makersuite");
     assert.equal(imported.account.authMode, "browser-session");
     assert.equal(imported.account.cookies, undefined);
-    assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
     assert.deepEqual(
       imported.catalog.map((m) => m.id),
       ["gemini-3.8-flash"]

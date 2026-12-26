@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2185,7 +2186,7 @@ test("AccountProxy keeps Go keep-alive sockets alive and hands off pendingNewThr
     await mgr.stop();
   }
   const proxySrcForStop = fs.readFileSync(
-    path.join(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/accountProxy.js"),
+    path.join(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/accountProxy.js"),
     "utf8"
   );
   assert.match(proxySrcForStop, /srv\.closeIdleConnections\?\.\(\)/);

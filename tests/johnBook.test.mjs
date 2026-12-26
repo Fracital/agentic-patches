@@ -237,7 +237,7 @@ test("POST /_agy/john-book appends entries, updates state, crowns entries, and w
     // Verify file mode 0600 and no leftover tmp files
     const targetFile = path.join(brainDir, convId, "john-book.json");
     const st = fs.statSync(targetFile);
-    assert.equal(st.mode & 0o777, 0o600, "john-book.json must be written with mode 0600");
+    if (process.platform !== "win32") assert.equal(st.mode & 0o777, 0o600, "john-book.json must be written with mode 0600");
     const dirFiles = fs.readdirSync(path.join(brainDir, convId));
     assert.deepEqual(dirFiles, ["john-book.json"]);
 

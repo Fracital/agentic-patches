@@ -97,7 +97,7 @@ test("isolated profile is strictly opt-in and returns a plan without spawning an
     assert.equal(fs.existsSync(profile), false, "planning is read-only");
     assert.equal(fs.existsSync(path.join(root, ".config", "Claude")), false);
     assert.equal(ensureClaudeDesktopIsolatedProfile(plan), profile);
-    assert.equal(fs.statSync(profile).mode & 0o777, 0o700);
+    if (process.platform !== "win32") assert.equal(fs.statSync(profile).mode & 0o777, 0o700);
     assert.equal(fs.existsSync(path.join(root, ".config", "Claude")), false);
     assert.throws(() => planClaudeDesktopLaunch({
       inspection: diag, allowSeparateProfile: true,
@@ -116,7 +116,7 @@ test("unsafe existing isolated profile dir is never silently chmodded or overwri
     fs.mkdirSync(profile, { mode: 0o755 });
     const plan = planClaudeDesktopLaunch({ inspection: fakeProbe(), allowSeparateProfile: true, profileDir: profile, home: root });
     assert.throws(() => ensureClaudeDesktopIsolatedProfile(plan), /private non-symlink/);
-    assert.equal(fs.statSync(profile).mode & 0o777, 0o755);
+    if (process.platform !== "win32") assert.equal(fs.statSync(profile).mode & 0o777, 0o755);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -77,7 +78,7 @@ test("readCosConfig and writeCosConfigPatch deep-merge and preserve unknown/secr
     assert.deepEqual(updated.unknownCustomKey, { preserved: true, count: 42 });
 
     const mode = fs.statSync(configPath).mode & 0o777;
-    assert.equal(mode, 0o600);
+    if (process.platform !== "win32") assert.equal(mode, 0o600);
 
     const redacted = cosBridge.redactSecrets(cosBridge.readCosConfig({ configDir }));
     assert.equal(redacted.tunnel.tunnelId, "tunnel_abc123");
@@ -156,14 +157,21 @@ test("toggleCosPlugin updates enabled state and syncHolywispIntoCosPlugins upser
     assert.equal(sync1.plugin.enabled, true);
     assert.equal(sync1.plugin.status, "ready");
     assert.deepEqual(sync1.plugin.launch, {
-      command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-      args: ["/home/dev/src/agentic-patches/patches/vibeos-mcp/server.mjs", "--federated"],
+      command:
+        process.platform === "win32"
+          ? process.execPath
+          : "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+      args: [path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "patches/vibeos-mcp/server.mjs"), "--federated"],
     });
     assert.equal(sync1.plugin.catalog.length, 2);
 
     const cfgAfter = cosBridge.readCosConfig({ configDir });
     assert.equal(cfgAfter.ui.mentionPlugins, true);
-    assert.ok(cfgAfter.roots.some((r) => r.path === "/home/dev/src/powermouse"));
+    const expectedPowermouse =
+      process.platform === "win32"
+        ? path.join(process.env.USERPROFILE || os.homedir(), "Documents", "powermouse")
+        : path.join(os.homedir(), "src", "powermouse");
+    assert.ok(cfgAfter.roots.some((r) => r.path === expectedPowermouse));
 
     // Second sync should update in place without duplicating plugin or root.
     const sync2 = await cosBridge.syncHolywispIntoCosPlugins({
@@ -174,10 +182,10 @@ test("toggleCosPlugin updates enabled state and syncHolywispIntoCosPlugins upser
     assert.equal(sync2.pluginsCount, 2);
     const cfgAfter2 = cosBridge.readCosConfig({ configDir });
     assert.equal(
-      cfgAfter2.roots.filter((r) => r.path === "/home/dev/src/powermouse").length,
+      cfgAfter2.roots.filter((r) => r.path === expectedPowermouse).length,
       1
     );
-    assert.equal(fs.statSync(pluginsPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(pluginsPath).mode & 0o777, 0o600);
   } finally {
     fs.rmSync(configDir, { recursive: true, force: true });
   }

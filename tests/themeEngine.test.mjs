@@ -1,4 +1,5 @@
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,7 +7,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BG_JS_PATH = path.join(REPO_ROOT, "patches/antigravity/backgrounds.js");
 const THEME_PRESETS_PATH = path.join(REPO_ROOT, "patches/antigravity/themePresets.js");
 const LIVE_CSS_PATH = path.join(REPO_ROOT, "patches/antigravity/live.css");

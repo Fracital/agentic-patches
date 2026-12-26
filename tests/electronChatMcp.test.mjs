@@ -317,7 +317,7 @@ test("HandleStore normalizes @aliases, writes 0600 atomic JSON, bounds history, 
 
   const handleFile = path.join(stateDir, "handles", "fracital.json");
   assert.ok(fs.existsSync(handleFile));
-  assert.equal(fs.statSync(handleFile).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(handleFile).mode & 0o777, 0o600);
 
   // Project dir auto-resolution matches nested subdirectory to bound @fracital handle.
   const nested = path.join(projA, "apps", "web");
@@ -416,7 +416,7 @@ test("electronHost drives Claude, ChatGPT, and AI Studio over authenticated loop
   // Verify endpoint.json written with 0600 permissions.
   const epFile = path.join(stateDir, "endpoint.json");
   assert.ok(fs.existsSync(epFile));
-  assert.equal(fs.statSync(epFile).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(epFile).mode & 0o777, 0o600);
   assert.equal(ep.host, "127.0.0.1");
 
   // Unauthenticated request MUST be rejected with 401.

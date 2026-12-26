@@ -1,4 +1,5 @@
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -125,7 +126,7 @@ test("bundled kali-epsilon.json loads from default dirs with empty HOME and sync
   try {
     await withEnv({ HOME: tmpDir }, async () => {
       const dirs = personaMod.getDefaultPersonaDirs();
-      const bundledDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/personas");
+      const bundledDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
       assert.ok(dirs.includes(bundledDir), `expected ${bundledDir} in default persona dirs`);
 
       const loaded = personaMod.loadPersonas();

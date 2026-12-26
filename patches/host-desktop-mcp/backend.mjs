@@ -74,7 +74,7 @@ export function findBinary(names, env = process.env) {
 }
 
 export function detectSessionInfo(env = process.env) {
-  if (IS_WIN) {
+  if (IS_WIN && !env.WAYLAND_DISPLAY && !env.DISPLAY && !env.XDG_SESSION_TYPE) {
     return {
       hostname: os.hostname(),
       platform: process.platform,

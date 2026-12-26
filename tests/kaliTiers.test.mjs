@@ -1,4 +1,5 @@
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,7 +8,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const personaMod = require("../patches/antigravity/personaMod.js");
-const LIVE_JS_PATH = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/live.js");
+const LIVE_JS_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/live.js");
 
 function makeTempPersonaDir(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kali-tiers-"));

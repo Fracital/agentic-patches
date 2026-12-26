@@ -454,7 +454,7 @@ export async function collectServicesDiag(params = {}) {
     const unitRaw = typeof params?.unit === "string" ? params.unit.trim() : "";
     if (unitRaw) {
       if (!UNIT_NAME_RE.test(unitRaw)) {
-        throw new Error(`Invalid service name: ${unitRaw}`);
+        throw new Error(`Invalid systemd unit name: ${unitRaw}`);
       }
       const status = await execReadOnly("powershell.exe", [
         "-NoProfile",

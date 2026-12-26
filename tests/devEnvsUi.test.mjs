@@ -123,14 +123,14 @@ test("formatHolywispSshConfig and syncHolywispSshConfig write mode 0600 entries"
     assert.equal(res.sshConfigPath, filePath);
     assert.equal(res.entryCount, 2);
     const stat = fs.statSync(filePath);
-    assert.equal(stat.mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(stat.mode & 0o777, 0o600);
     const written = fs.readFileSync(filePath, "utf8");
     assert.equal(written, text);
 
     const emptyRes = await syncHolywispSshConfig([], filePath);
     assert.equal(emptyRes.entryCount, 0);
     assert.match(fs.readFileSync(filePath, "utf8"), /No active holywisp environments/);
-    assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -244,7 +244,7 @@ test("holywisp API routes handle GET, up, destroy, ssh-sync, OPTIONS, and valida
       const data = res.json();
       assert.equal(data.ok, true);
       assert.equal(data.envs.length, 2);
-      assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+      if (process.platform !== "win32") assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
       const cfg = fs.readFileSync(filePath, "utf8");
       assert.match(cfg, /Host hw-env-infra-1/);
       assert.match(cfg, /Host hw-env-vibeos-2/);
@@ -289,7 +289,7 @@ test("holywisp API routes handle GET, up, destroy, ssh-sync, OPTIONS, and valida
       const data = res.json();
       assert.equal(data.ok, true);
       assert.equal(data.entryCount, 1);
-      assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+      if (process.platform !== "win32") assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
     }
 
     // Unknown endpoint -> 404
