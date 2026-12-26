@@ -264,11 +264,11 @@
         return {
           snow: raw.snow !== false,
           frost: raw.frost !== false,
-          christmasHat: Boolean(raw.christmasHat),
+          christmasHat: raw.christmasHat !== false,
         };
       }
     } catch {}
-    return { snow: true, frost: true, christmasHat: false };
+    return { snow: true, frost: true, christmasHat: true };
   }
   function getFestiveState() {
     const src = latestConfig?.festive;
@@ -276,17 +276,11 @@
       return {
         snow: src.snow !== false,
         frost: src.frost !== false,
-        christmasHat: Boolean(src.christmasHat),
+        christmasHat: src.christmasHat !== false,
       };
     }
     return readFestiveCache();
   }
-  const SANTA_HAT_SVG =
-    '<svg viewBox="0 0 36 26" width="22" height="16" aria-hidden="true">' +
-    '<path d="M4 20 C6 8, 17 2, 29 9 C31 10, 32 13, 30 15 C26 11, 21 10, 17 12 C13 14, 11 17, 10 20 Z" fill="#e22828" stroke="#8f0f15" stroke-width="1"/>' +
-    '<circle cx="31.5" cy="14" r="3.4" fill="#f8f8fa" stroke="#d4d4dc" stroke-width="0.6"/>' +
-    '<rect x="2.5" y="18.5" width="22" height="5.2" rx="2.6" fill="#f8f8fa" stroke="#d4d4dc" stroke-width="0.6"/>' +
-    "</svg>";
   let usageFetchedAt = 0;
   let menuOpen = false;
   let openSubmenuKey = null;
@@ -475,24 +469,6 @@
     return { id: "threads" };
   }
 
-  function syncSidebarSantaHat(bar) {
-    if (!bar) return;
-    const festive = getFestiveState();
-    const existing = bar.querySelector('[data-agy-santa-hat="1"]');
-    if (!festive.christmasHat) {
-      if (existing) existing.remove();
-      return;
-    }
-    const leftEl = bar.querySelector(".agy-sidebar-profile-left");
-    if (!leftEl || existing) return;
-    const hat = document.createElement("span");
-    hat.className = "agy-santa-hat";
-    hat.setAttribute("data-agy-santa-hat", "1");
-    hat.setAttribute("aria-hidden", "true");
-    hat.innerHTML = SANTA_HAT_SVG;
-    leftEl.appendChild(hat);
-  }
-
   function applySnowEffectModState() {
     const modEnabled = isModEnabled("snowEffect");
     const festive = getFestiveState();
@@ -504,13 +480,15 @@
       rules.push('[data-testid="holiday-snow-overlay"] { display: none !important; }');
     }
     if (!showFrost) {
-      rules.push('[data-testid="holiday-frost-overlay"] { display: none !important; }');
+      rules.push(
+        '[data-testid="holiday-frost-overlay"], [data-testid="holiday-frost-dismiss-button"] { display: none !important; }'
+      );
     }
     if (!showHat) {
       rules.push(
-        '[data-testid*="holiday-hat"], [data-testid*="santa"], [data-testid*="christmas-hat"], ' +
-        '[class*="santa-hat" i], [class*="christmas-hat" i], [class*="holiday-hat" i], ' +
-        '[data-agy-santa-hat="1"] { display: none !important; }'
+        '[data-testid="holiday-hat-button"], [data-testid="holiday-hat-card"], ' +
+        '[data-testid="holiday-hat-card-wrapper"], [data-testid="holiday-hat-party-burst"], ' +
+        '[data-testid^="holiday-hat-"] { display: none !important; }'
       );
     }
     let styleEl = document.getElementById(SNOW_MOD_STYLE_ID);
@@ -524,9 +502,6 @@
       }
       styleEl.textContent = rules.join("\n");
     }
-    try {
-      syncSidebarSantaHat(document.getElementById(SIDEBAR_PROFILE_BAR_ID));
-    } catch {}
   }
 
   function syncCustomThemeModState(opts = {}) {
@@ -3067,7 +3042,6 @@
     }
     bar.setAttribute("aria-label", `${displayName} \u00b7 ${planLabel} account menu`);
     bar.setAttribute("aria-expanded", menuOpen && currentAnchor === bar ? "true" : "false");
-    syncSidebarSantaHat(bar);
   }
 
   function buildSidebarProfileBar() {
