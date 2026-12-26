@@ -15321,7 +15321,7 @@ class AccountProxyManager {
 
   triggerQuotaRefreshIfStale() {
     const cache = this.quotaCache;
-    if (cache && Date.now() - cache.fetchedAt < QUOTA_CACHE_TTL_MS) {
+    if (cache && !cache.partial && Date.now() - cache.fetchedAt < QUOTA_CACHE_TTL_MS) {
       return "hit";
     }
     if (!this.quotaInFlight) {
@@ -15518,20 +15518,36 @@ class AccountProxyManager {
         }
       }
 
+      const matchesAcct = (a) =>
+        Boolean(a) &&
+        (a.name === p.name ||
+          (p.email && a.email && String(a.email).toLowerCase() === String(p.email).toLowerCase()));
       if (this.quotaCache?.data && Array.isArray(this.quotaCache.data.accounts)) {
-        const idx = this.quotaCache.data.accounts.findIndex((a) => a && a.name === p.name);
-        if (idx >= 0) this.quotaCache.data.accounts[idx] = base;
-        else this.quotaCache.data.accounts.push(base);
-        this.quotaCache.fetchedAt = Date.now();
+        const nextAccounts = this.quotaCache.data.accounts.slice();
+        const idx = nextAccounts.findIndex(matchesAcct);
+        if (idx >= 0) nextAccounts[idx] = base;
+        else nextAccounts.push(base);
+        const isPartial = Boolean(this.quotaCache.partial || this.quotaCache.data.partial);
+        this.quotaCache = {
+          fetchedAt: isPartial ? this.quotaCache.fetchedAt : Date.now(),
+          partial: isPartial,
+          data: {
+            ...this.quotaCache.data,
+            accounts: nextAccounts,
+            ...(isPartial ? { partial: true } : {}),
+          },
+        };
       } else {
         this.quotaCache = {
           fetchedAt: Date.now(),
+          partial: true,
           data: {
             fetchedAt: new Date().toISOString(),
             activeProfile: activeName,
+            partial: true,
             accounts: [base],
-            models: [],
-            groups: [],
+            mergedModels: [],
+            mergedGroups: [],
           },
         };
       }
@@ -15678,7 +15694,7 @@ class AccountProxyManager {
 
   async getUsageSummary(forceRefresh = false) {
     const now = Date.now();
-    if (!forceRefresh && this.quotaCache && now - this.quotaCache.fetchedAt < QUOTA_CACHE_TTL_MS) {
+    if (!forceRefresh && this.quotaCache && !this.quotaCache.partial && now - this.quotaCache.fetchedAt < QUOTA_CACHE_TTL_MS) {
       return { ...this.quotaCache.data, cacheHit: true };
     }
     if (!forceRefresh && this.quotaInFlight) {
@@ -16299,19 +16315,40 @@ class AccountProxyManager {
         }
       }
 
+      // Preserve previously loaded disabled/excluded account rows in data.accounts
+      // without letting them contribute to mergedGroups/mergedModels pooled quota.
+      const combinedAccounts = accountResults.slice();
+      const seenNames = new Set(combinedAccounts.map((a) => a?.name).filter(Boolean));
+      const seenEmails = new Set(
+        combinedAccounts.map((a) => (a?.email ? String(a.email).toLowerCase() : "")).filter(Boolean)
+      );
+      const knownProfilesByName = new Map(disc.profiles.map((p) => [p.name, p]));
+      const prevAccounts = Array.isArray(this.quotaCache?.data?.accounts) ? this.quotaCache.data.accounts : [];
+      for (const prevAcct of prevAccounts) {
+        if (!prevAcct || !prevAcct.name) continue;
+        const prevEmail = prevAcct.email ? String(prevAcct.email).toLowerCase() : "";
+        if (seenNames.has(prevAcct.name) || (prevEmail && seenEmails.has(prevEmail))) continue;
+        const prof = knownProfilesByName.get(prevAcct.name);
+        if (prof && (this.isProfileDisabled(prof) || prof.claudeExcluded)) {
+          combinedAccounts.push({ ...prevAcct, active: false });
+          seenNames.add(prevAcct.name);
+          if (prevEmail) seenEmails.add(prevEmail);
+        }
+      }
+
       const data = {
         fetchedAt: new Date().toISOString(),
         activeProfile: activeName,
         autoSwitch: this.autoSwitch,
         summaryDescription,
-        accounts: accountResults,
+        accounts: combinedAccounts,
         mergedGroups,
         mergedModels,
         cacheHit: false,
       };
       if (fetchSeq >= (this.quotaAppliedSeq || 0)) {
         this.quotaAppliedSeq = fetchSeq;
-        this.quotaCache = { fetchedAt: Date.now(), data };
+        this.quotaCache = { fetchedAt: Date.now(), partial: false, data };
         if (this.availableModelsCache && !this.availableModelsCache.hadQuotaSummary) {
           this.invalidateAvailableModelsCache();
         }

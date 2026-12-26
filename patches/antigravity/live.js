@@ -1818,7 +1818,8 @@
     usageRefreshForceInFlight = Boolean(force);
     const run = (async () => {
       try {
-        latestUsage = await bridge.getUsage({ forceRefresh: force, force });
+        const fetchedUsage = await bridge.getUsage({ forceRefresh: force, force });
+        latestUsage = mergeUsageSnapshot(latestUsage, fetchedUsage);
         usageFetchedAt = Date.now();
         return latestUsage;
       } catch {
@@ -5299,6 +5300,57 @@
     return btn;
   }
 
+  function mergeUsageSnapshot(prevUsage, nextUsage, refreshedAccount = null) {
+    if (!nextUsage && !refreshedAccount) return prevUsage;
+    const prev = prevUsage && typeof prevUsage === "object" ? prevUsage : {};
+    const next = nextUsage && typeof nextUsage === "object" ? nextUsage : {};
+    const mergedAccounts = [];
+    const indexByName = new Map();
+    const indexByEmail = new Map();
+    const upsert = (acct) => {
+      if (!acct || typeof acct !== "object") return;
+      const name = typeof acct.name === "string" ? acct.name : "";
+      const email = typeof acct.email === "string" ? acct.email.toLowerCase() : "";
+      let idx = name && indexByName.has(name) ? indexByName.get(name) : -1;
+      if (idx < 0 && email && indexByEmail.has(email)) idx = indexByEmail.get(email);
+      if (idx >= 0) {
+        mergedAccounts[idx] = acct;
+      } else {
+        idx = mergedAccounts.length;
+        mergedAccounts.push(acct);
+      }
+      if (name) indexByName.set(name, idx);
+      if (email) indexByEmail.set(email, idx);
+    };
+    if (Array.isArray(prev.accounts)) {
+      for (const a of prev.accounts) upsert(a);
+    }
+    if (Array.isArray(next.accounts)) {
+      for (const a of next.accounts) upsert(a);
+    }
+    if (refreshedAccount) upsert(refreshedAccount);
+    const isPartial = Boolean(next.partial);
+    const out = {
+      ...prev,
+      ...next,
+      accounts: mergedAccounts,
+    };
+    if (Object.prototype.hasOwnProperty.call(next, "partial") || Object.prototype.hasOwnProperty.call(prev, "partial")) {
+      out.partial = isPartial && mergedAccounts.length <= 1;
+    }
+    if (Array.isArray(next.mergedGroups) && (next.mergedGroups.length > 0 || !isPartial)) {
+      out.mergedGroups = next.mergedGroups;
+    } else if (Array.isArray(prev.mergedGroups)) {
+      out.mergedGroups = prev.mergedGroups;
+    }
+    if (Array.isArray(next.mergedModels) && (next.mergedModels.length > 0 || !isPartial)) {
+      out.mergedModels = next.mergedModels;
+    } else if (Array.isArray(prev.mergedModels)) {
+      out.mergedModels = prev.mergedModels;
+    }
+    return out;
+  }
+
   async function refreshSingleAccountFromUi({ provider, id = "", profileName = "", opts = {} }) {
     const prov = String(provider || "").trim().toLowerCase();
     let res = null;
@@ -5317,7 +5369,7 @@
         const usageVal = usageRes.status === "fulfilled" ? usageRes.value : null;
         if (stVal) applyStatusSnapshot(stVal);
         if (usageVal) {
-          latestUsage = usageVal;
+          latestUsage = mergeUsageSnapshot(latestUsage, usageVal);
           usageFetchedAt = Date.now();
         }
         if (!stVal && !usageVal) {
@@ -5334,8 +5386,8 @@
       throw new Error(res.error || "Failed to refresh account");
     }
     if (res?.status) applyStatusSnapshot(res.status);
-    if (res?.usage) {
-      latestUsage = res.usage;
+    if (res?.usage || res?.account) {
+      latestUsage = mergeUsageSnapshot(latestUsage, res.usage, res.account);
       usageFetchedAt = Date.now();
     }
     if (res?.state && typeof res.state === "object") {
