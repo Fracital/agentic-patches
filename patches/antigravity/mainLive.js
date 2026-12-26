@@ -1634,6 +1634,116 @@ function installSharedLsStartupAttach(lsMod, authBootstrapMod, opts = {}) {
   return true;
 }
 
+const SHARED_LS_REATTACH_INTERVAL_MS = 1500;
+const SHARED_LS_REATTACH_MAX_ATTEMPTS = 40;
+const SHARED_LS_FAIL_LOAD_DEBOUNCE_MS = 2000;
+const ACCOUNT_PROXY_PORT = 29413;
+
+function clearSharedLsReattachTimer() {
+  if (globalThis.__agySharedLsReattachTimer) {
+    clearInterval(globalThis.__agySharedLsReattachTimer);
+    globalThis.__agySharedLsReattachTimer = null;
+  }
+}
+
+function scheduleSharedLsReattach(opts = {}) {
+  const platform = opts.forcePlatform || process.platform;
+  if (platform !== "linux" || process.env.AGY_DISABLE_SHARED_LS === "1" || opts.dryRun === true) {
+    return null;
+  }
+  if (globalThis.__agySharedLsReattachTimer) {
+    return globalThis.__agySharedLsReattachTimer;
+  }
+  const pollIntervalMs = Number(opts.pollIntervalMs || SHARED_LS_REATTACH_INTERVAL_MS);
+  const maxAttempts = Number(opts.maxAttempts || SHARED_LS_REATTACH_MAX_ATTEMPTS);
+  let attempts = 0;
+  let inFlight = false;
+  const tick = () => {
+    if (inFlight) return;
+    attempts += 1;
+    if (attempts > maxAttempts) {
+      clearSharedLsReattachTimer();
+      return;
+    }
+    inFlight = true;
+    Promise.resolve()
+      .then(() => hotSwitchToSharedLanguageServer(opts))
+      .then((res) => {
+        if (res?.switched === true || res?.reason === "already_attached") {
+          clearSharedLsReattachTimer();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+  const timer = setInterval(tick, pollIntervalMs);
+  if (typeof timer.unref === "function") timer.unref();
+  globalThis.__agySharedLsReattachTimer = timer;
+  return timer;
+}
+
+function isLocalHubConnectionRefusedUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:") return false;
+    if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") return false;
+    const port = Number(parsed.port || 0);
+    if (!Number.isInteger(port) || port <= 0 || port === ACCOUNT_PROXY_PORT) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function installSharedLsFailLoadRecovery(appObj, opts = {}) {
+  let targetApp = appObj;
+  if (!targetApp) {
+    try {
+      targetApp = require("electron")?.app;
+    } catch {
+      targetApp = null;
+    }
+  }
+  if (!targetApp || typeof targetApp.on !== "function") return false;
+  if (targetApp.__agySharedLsFailLoadInstalled) return true;
+  targetApp.__agySharedLsFailLoadInstalled = true;
+
+  const debounceMs = Number(opts.debounceMs || SHARED_LS_FAIL_LOAD_DEBOUNCE_MS);
+  const triggerSwitch =
+    typeof opts.hotSwitchFn === "function" ? opts.hotSwitchFn : hotSwitchToSharedLanguageServer;
+  const triggerReattach =
+    typeof opts.reattachFn === "function" ? opts.reattachFn : scheduleSharedLsReattach;
+  let lastTriggerMs = 0;
+
+  const handleFailLoad = (_event, errorCode, _errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode !== -102) return;
+    if (!isLocalHubConnectionRefusedUrl(validatedURL)) return;
+    const now = Date.now();
+    if (now - lastTriggerMs < debounceMs) return;
+    lastTriggerMs = now;
+    Promise.resolve()
+      .then(() => triggerSwitch(opts))
+      .then((res) => {
+        if (!res?.switched && res?.reason !== "already_attached") {
+          triggerReattach(opts);
+        }
+      })
+      .catch(() => {
+        triggerReattach(opts);
+      });
+  };
+
+  targetApp.on("web-contents-created", (_event, wc) => {
+    if (!wc || typeof wc.on !== "function" || wc.__agySharedLsFailLoadBound) return;
+    wc.__agySharedLsFailLoadBound = true;
+    wc.on("did-fail-load", handleFailLoad);
+  });
+  return true;
+}
+
 async function hotSwitchToSharedLanguageServer(opts = {}) {
   const platform = opts.forcePlatform || process.platform;
   if (platform !== "linux" || process.env.AGY_DISABLE_SHARED_LS === "1" || opts.dryRun === true) {
@@ -1642,6 +1752,8 @@ async function hotSwitchToSharedLanguageServer(opts = {}) {
   if (globalThis.__agyHotSwitchSharedLsPromise && !opts.lsMod) {
     return globalThis.__agyHotSwitchSharedLsPromise;
   }
+  const pidAliveFn = typeof opts.isPidAliveFn === "function" ? opts.isPidAliveFn : isPidAlive;
+  const watchIntervalMs = Number(opts.watchIntervalMs || 3000);
   const run = async () => {
     const authBootstrapMod = opts.authBootstrapMod || findCachedModuleBySuffix("/authBootstrap.js");
     const utilsMod = opts.utilsMod || findCachedModuleBySuffix("/utils.js");
@@ -1713,12 +1825,24 @@ async function hotSwitchToSharedLanguageServer(opts = {}) {
       } catch {}
     }
     globalThis.__agyAttachedSharedLsPid = shared.pid;
+    clearSharedLsReattachTimer();
     if (globalThis.__agySharedLsWatchTimer) {
       clearInterval(globalThis.__agySharedLsWatchTimer);
       globalThis.__agySharedLsWatchTimer = null;
     }
+    const reattachOpts = {
+      forcePlatform: platform,
+      lsMod: opts.lsMod,
+      authBootstrapMod: opts.authBootstrapMod,
+      utilsMod: opts.utilsMod,
+      discoverFn: opts.discoverFn,
+      isPidAliveFn: opts.isPidAliveFn,
+      pollIntervalMs: opts.pollIntervalMs,
+      maxAttempts: opts.maxAttempts,
+      watchIntervalMs: opts.watchIntervalMs,
+    };
     const watchTimer = setInterval(() => {
-      if (!isPidAlive(shared.pid)) {
+      if (!pidAliveFn(shared.pid)) {
         clearInterval(watchTimer);
         if (globalThis.__agySharedLsWatchTimer === watchTimer) {
           globalThis.__agySharedLsWatchTimer = null;
@@ -1726,8 +1850,9 @@ async function hotSwitchToSharedLanguageServer(opts = {}) {
         if (globalThis.__agyAttachedSharedLsPid === shared.pid) {
           delete globalThis.__agyAttachedSharedLsPid;
         }
+        scheduleSharedLsReattach(reattachOpts);
       }
-    }, 3000);
+    }, watchIntervalMs);
     if (typeof watchTimer.unref === "function") watchTimer.unref();
     globalThis.__agySharedLsWatchTimer = watchTimer;
     return { switched: true, port: shared.httpPort, pid: shared.pid, reloadedUrls };
@@ -1916,6 +2041,9 @@ function installRemoteTransientReconnectGuard(remoteManagerMod, opts = {}) {
 }
 
 if (typeof process !== "undefined" && process.versions?.electron) {
+  try {
+    installSharedLsFailLoadRecovery();
+  } catch {}
   void hotSwitchToSharedLanguageServer().catch(() => {});
   try {
     installRemoteTransientReconnectGuard(findCachedModuleBySuffix("/remote/remoteManager.js"));
@@ -1953,6 +2081,8 @@ module.exports = {
   installProxyApiIpcBridge,
   discoverLiveSharedLanguageServer,
   installSharedLsStartupAttach,
+  scheduleSharedLsReattach,
+  installSharedLsFailLoadRecovery,
   hotSwitchToSharedLanguageServer,
   isTransientRemoteDisconnectError,
   installRemoteTransientReconnectGuard,

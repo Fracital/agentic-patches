@@ -486,6 +486,135 @@ test("mainLive installSharedLsStartupAttach and hotSwitchToSharedLanguageServer 
   }
 });
 
+test("mainLive watchTimer reattaches when shared LS PID exits and reloads windows onto the new port", async () => {
+  const mainLive = require("../patches/antigravity/mainLive.js");
+  const prevAttached = globalThis.__agyAttachedSharedLsPid;
+  const prevOrigStop = globalThis.__agyOrigStopLanguageServer;
+  const prevWatch = globalThis.__agySharedLsWatchTimer;
+  const prevReattach = globalThis.__agySharedLsReattachTimer;
+  try {
+    delete globalThis.__agyAttachedSharedLsPid;
+    delete globalThis.__agyOrigStopLanguageServer;
+    if (globalThis.__agySharedLsWatchTimer) clearInterval(globalThis.__agySharedLsWatchTimer);
+    if (globalThis.__agySharedLsReattachTimer) clearInterval(globalThis.__agySharedLsReattachTimer);
+    globalThis.__agySharedLsWatchTimer = null;
+    globalThis.__agySharedLsReattachTimer = null;
+
+    let currentPort = 40307;
+    let alivePid = 11111;
+    let discoverCount = 0;
+    const loadedUrls = [];
+
+    const lsMod = {
+      startAndMonitorLanguageServer: async () => ({ port: 40307, process: null, exitPromise: Promise.resolve({}) }),
+      stopLanguageServer: async () => {},
+      setIntentionalTermination() {},
+    };
+    const authBootstrapMod = {
+      getActiveLsPort: () => currentPort,
+      setActiveLanguageServerAuth: (next) => {
+        if (next?.port) currentPort = next.port;
+      },
+    };
+    const utilsMod = {
+      getLocalHubWindows: () => [
+        {
+          isDestroyed: () => false,
+          webContents: {
+            isDestroyed: () => false,
+            getURL: () => `http://127.0.0.1:${currentPort}/c/test-conv`,
+          },
+          loadURL: async (u) => {
+            loadedUrls.push(u);
+          },
+        },
+      ],
+    };
+
+    const discoverFn = async () => {
+      discoverCount += 1;
+      if (discoverCount === 1) {
+        return { pid: 11111, httpPort: 34223, csrfToken: "csrf-1", bootstrapToken: "tok-1" };
+      }
+      return { pid: 22222, httpPort: 37019, csrfToken: "csrf-2", bootstrapToken: "tok-2" };
+    };
+
+    const first = await mainLive.hotSwitchToSharedLanguageServer({
+      forcePlatform: "linux",
+      lsMod,
+      authBootstrapMod,
+      utilsMod,
+      discoverFn,
+      isPidAliveFn: (pid) => pid === alivePid,
+      watchIntervalMs: 15,
+      pollIntervalMs: 15,
+      maxAttempts: 10,
+    });
+    assert.equal(first.switched, true);
+    assert.equal(first.port, 34223);
+
+    // Simulate the first shared LS restarting on a new PID and port.
+    alivePid = 22222;
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(currentPort, 37019);
+    assert.equal(globalThis.__agyAttachedSharedLsPid, 22222);
+    assert.deepEqual(loadedUrls, [
+      "http://127.0.0.1:34223/c/test-conv#t=tok-1",
+      "http://127.0.0.1:37019/c/test-conv#t=tok-2",
+    ]);
+  } finally {
+    if (globalThis.__agySharedLsWatchTimer) clearInterval(globalThis.__agySharedLsWatchTimer);
+    if (globalThis.__agySharedLsReattachTimer) clearInterval(globalThis.__agySharedLsReattachTimer);
+    globalThis.__agySharedLsWatchTimer = prevWatch || null;
+    globalThis.__agySharedLsReattachTimer = prevReattach || null;
+    if (prevAttached === undefined) delete globalThis.__agyAttachedSharedLsPid;
+    else globalThis.__agyAttachedSharedLsPid = prevAttached;
+    if (prevOrigStop === undefined) delete globalThis.__agyOrigStopLanguageServer;
+    else globalThis.__agyOrigStopLanguageServer = prevOrigStop;
+  }
+});
+
+test("mainLive installSharedLsFailLoadRecovery recovers main-frame ERR_CONNECTION_REFUSED on local Hub ports", async () => {
+  const mainLive = require("../patches/antigravity/mainLive.js");
+  const { EventEmitter } = require("node:events");
+  const app = new EventEmitter();
+  const wc = new EventEmitter();
+  const calls = [];
+  let reattachCalls = 0;
+
+  assert.equal(
+    mainLive.installSharedLsFailLoadRecovery(app, {
+      forcePlatform: "linux",
+      debounceMs: 50,
+      hotSwitchFn: async () => {
+        calls.push("switch");
+        return { switched: true, port: 37019 };
+      },
+      reattachFn: () => {
+        reattachCalls += 1;
+      },
+    }),
+    true
+  );
+
+  app.emit("web-contents-created", {}, wc);
+
+  // Ignored cases: non-main-frame, wrong error code, account proxy port, external host.
+  wc.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "http://127.0.0.1:36279/", false);
+  wc.emit("did-fail-load", {}, -3, "ERR_ABORTED", "http://127.0.0.1:36279/", true);
+  wc.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "http://127.0.0.1:29413/v1", true);
+  wc.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "https://example.com/", true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 0);
+
+  // Matching main-frame ERR_CONNECTION_REFUSED triggers switch.
+  wc.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "http://127.0.0.1:36279/c/abc", true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1);
+  assert.equal(reattachCalls, 0);
+});
+
 test("customPatches marks listProviderModels with __agySupportsProxyApi and attaches watcher error handler", () => {
   const mainLiveSrc = fs.readFileSync(
     new URL("../patches/antigravity/mainLive.js", import.meta.url),
