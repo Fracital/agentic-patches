@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { getVibeosConnectorConfig, registerVibeosMcp } from "../patches/vibeos-mcp/index.mjs";
 import {
+  SESSION_TOOL_DEFINITIONS,
   buildToolDefinitions,
   createHttpServer,
   fetchToolCatalogue,
@@ -145,7 +146,11 @@ test("vibeos-mcp answers initialize, tools/list and tools/call over MCP", async 
     assert.equal(init.result.protocolVersion, "2024-11-05");
 
     const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 2 + 28);
+    assert.equal(list.result.tools.length, 2 + SESSION_TOOL_DEFINITIONS.length);
+    const listNames = new Set(list.result.tools.map((t) => t.name));
+    for (const def of SESSION_TOOL_DEFINITIONS) {
+      assert.ok(listNames.has(def.name), `missing exported tool ${def.name}`);
+    }
 
     const call = await handleRpcMessage({
       jsonrpc: "2.0",
@@ -217,7 +222,11 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       })
     ).json();
-    assert.equal(list.result.tools.length, 2 + 28);
+    assert.equal(list.result.tools.length, 2 + SESSION_TOOL_DEFINITIONS.length);
+    const httpListNames = new Set(list.result.tools.map((t) => t.name));
+    for (const def of SESSION_TOOL_DEFINITIONS) {
+      assert.ok(httpListNames.has(def.name), `missing exported tool ${def.name}`);
+    }
 
     // The OAuth discovery routes are there.
     const resource = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();

@@ -353,6 +353,7 @@ function runWithStdin(bin, args, input, opts = {}) {
     const child = spawn(bin, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: opts.env || process.env,
+      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
@@ -886,16 +887,15 @@ export class HostDesktopBackend {
 
     const { name, bin } = backends.screenshot;
     if (name === "powershell-win32") {
-      const psPath = targetPath.replace(/'/g, "''");
       await execFileAsync(
         bin,
         [
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('${psPath}', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()`,
+          "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save($env:_AGY_TARGET_PATH, [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
         ],
-        { timeout: 15000, env: this.env, windowsHide: true }
+        { timeout: 15000, env: { ...this.env, _AGY_TARGET_PATH: targetPath }, windowsHide: true }
       );
     } else if (name === "spectacle") {
       await execFileAsync(bin, ["-b", "-n", "-o", targetPath], { timeout: 15000, env: this.env });
@@ -925,7 +925,7 @@ export class HostDesktopBackend {
   }
 
   async move({ x, y } = {}) {
-    if (typeof x !== "number" || typeof y !== "number") {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error("numeric x and y are required");
     }
     const px = Math.round(x);
@@ -959,7 +959,7 @@ export class HostDesktopBackend {
   }
 
   async click({ x, y, button = "left", clicks = 1 } = {}) {
-    if (typeof x !== "number" || typeof y !== "number") {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error("numeric x and y are required");
     }
     const px = Math.round(x);
@@ -1010,7 +1010,7 @@ export class HostDesktopBackend {
   }
 
   async drag({ x1, y1, x2, y2 } = {}) {
-    if ([x1, y1, x2, y2].some((v) => typeof v !== "number")) {
+    if ([x1, y1, x2, y2].some((v) => !Number.isFinite(v))) {
       throw new Error("numeric x1, y1, x2, y2 are required");
     }
     const ax = Math.round(x1);
@@ -1058,7 +1058,7 @@ export class HostDesktopBackend {
   }
 
   async scroll({ x, y, deltaY } = {}) {
-    if (typeof deltaY !== "number" || deltaY === 0) {
+    if (!Number.isFinite(deltaY) || deltaY === 0) {
       throw new Error("non-zero numeric deltaY is required");
     }
     const { name, bin } = this._requirePointer();
@@ -1100,7 +1100,7 @@ export class HostDesktopBackend {
     if (typeof text !== "string") throw new Error("text is required");
     const { name, bin } = this._requireKeyboard();
     if (name === "powershell-win32") {
-      const escaped = text.replace(/[+^%~(){}[\]]/g, "{$0}") + (submit ? "{ENTER}" : "");
+      const escaped = text.replace(/[+^%~(){}[\]]/g, "{$&}") + (submit ? "{ENTER}" : "");
       await runWithStdin(
         bin,
         [
@@ -1164,7 +1164,13 @@ export class HostDesktopBackend {
       const modPrefix = parsed.modifiers
         .map((m) => (m === "ctrl" ? "^" : m === "alt" ? "%" : m === "shift" ? "+" : ""))
         .join("");
-      const keyToken = sendKeysMap[parsed.xKey] || (/^f\d{1,2}$/i.test(parsed.key) ? `{${parsed.key.toUpperCase()}}` : parsed.key);
+      const keyToken =
+        sendKeysMap[parsed.xKey] ||
+        (/^f\d{1,2}$/i.test(parsed.key)
+          ? `{${parsed.key.toUpperCase()}}`
+          : parsed.key.length === 1 && /[+^%~(){}[\]]/.test(parsed.key)
+            ? `{${parsed.key}}`
+            : parsed.key);
       const seq = `${modPrefix}${keyToken}`;
       await runWithStdin(
         bin,
@@ -1279,11 +1285,10 @@ export class HostDesktopBackend {
     }
     const { name: launcherName } = backends.launcher || {};
     if (!useFirefox && launcherName === "powershell-win32") {
-      const psUrl = url.replace(/'/g, "''");
-      const child = spawn(bin, ["-NoProfile", "-NonInteractive", "-Command", `Start-Process '${psUrl}'`], {
+      const child = spawn(bin, ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:_AGY_OPEN_URL"], {
         detached: true,
         stdio: "ignore",
-        env: this.env,
+        env: { ...this.env, _AGY_OPEN_URL: url },
         windowsHide: true,
       });
       child.unref();

@@ -123,6 +123,7 @@ export async function execReadOnly(bin, args = [], opts = {}) {
     const { stdout, stderr } = await execFileAsync(bin, args, {
       timeout: opts.timeout || EXEC_TIMEOUT_MS,
       maxBuffer: opts.maxBuffer || MAX_OUTPUT_BYTES,
+      env: opts.env || process.env,
       windowsHide: true,
     });
     return { ok: true, output: redactSecrets((stdout || "").trim()), stderr: redactSecrets((stderr || "").trim()) };
@@ -505,13 +506,16 @@ export async function notifyControlRequest(params = {}) {
   const reason = redactSecrets(String(params?.reason || "Agent requested desktop control access.")).slice(0, 220);
   const summary = "Antigravity Control Request";
   if (IS_WIN) {
-    const psReason = reason.replace(/'/g, "''");
-    const res = await execReadOnly("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(5000, '${summary}', '${psReason}', [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Milliseconds 300; $n.Dispose()`,
-    ]);
+    const res = await execReadOnly(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(5000, $env:_AGY_NOTIFY_SUMMARY, $env:_AGY_NOTIFY_REASON, [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Milliseconds 300; $n.Dispose()",
+      ],
+      { env: { ...process.env, _AGY_NOTIFY_SUMMARY: summary, _AGY_NOTIFY_REASON: reason } }
+    );
     return {
       ok: true,
       notified: res.ok,
@@ -540,17 +544,15 @@ export async function promptControlConsent({
     `Allow launching host-desktop-mcp bridge (127.0.0.1:${DEFAULT_CONTROL_BRIDGE_PORT})?`;
 
   if (IS_WIN) {
-    const psTitle = title.replace(/'/g, "''");
-    const psBody = body.replace(/'/g, "''");
     const res = await execReadOnly(
       "powershell.exe",
       [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `Add-Type -AssemblyName System.Windows.Forms; $r = [System.Windows.Forms.MessageBox]::Show('${psBody}', '${psTitle}', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question); if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { exit 0 } else { exit 1 }`,
+        "Add-Type -AssemblyName System.Windows.Forms; $r = [System.Windows.Forms.MessageBox]::Show($env:_AGY_CONSENT_BODY, $env:_AGY_CONSENT_TITLE, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question); if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { exit 0 } else { exit 1 }",
       ],
-      { timeout: timeoutMs }
+      { timeout: timeoutMs, env: { ...process.env, _AGY_CONSENT_TITLE: title, _AGY_CONSENT_BODY: body } }
     );
     if (res.ok) return { approved: true, backend: "powershell-messagebox" };
     return { approved: false, deniedReason: "user_denied", backend: "powershell-messagebox" };
