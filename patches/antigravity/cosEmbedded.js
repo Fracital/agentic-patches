@@ -37,7 +37,7 @@ const embeddedState = {
   activeShim: null,
 };
 
-function findExtractedAppAsar(tmpDir = os.tmpdir()) {
+function findExtractedAppAsar(tmpDir = IS_WIN ? os.tmpdir() : "/tmp") {
   if (process.platform === "win32") {
     const winAsar = path.join(LOCAL_APP_DATA, "Programs", "Chat On Steroids", "resources", "app.asar");
     if (fs.existsSync(winAsar)) return winAsar;
@@ -168,7 +168,7 @@ function extractCosMainRuntime(opts = {}) {
       chunksDir,
       sourceAsar: null,
       extracted: false,
-      error: `COS AppImage not found at ${appImagePath} and no extracted app.asar found in ${os.tmpdir()}`,
+      error: `COS AppImage not found at ${appImagePath} and no extracted app.asar found in ${IS_WIN ? os.tmpdir() : "/tmp"}`,
     };
   }
 

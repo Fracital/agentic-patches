@@ -72,3 +72,24 @@ test("end-to-end: gemini system-prompts.json override flows through applySystemP
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("win32 persona loader rewrites Linux sticker manifest path to Windows antigravity-patch\\stickers\\stickers.json", () => {
+  const personas = personaMod.loadPersonas(personaMod.getDefaultPersonaDirs());
+  const kaliNeon = personaMod.resolvePersona(personas, "kali-neon");
+  const kaliHelium = personaMod.resolvePersona(personas, "kali-helium");
+  const kaliEps = personaMod.resolvePersona(personas, "kali-epsilon");
+  for (const p of [kaliNeon, kaliHelium, kaliEps]) {
+    assert.ok(p && typeof p.system === "string", "persona must load");
+    assert.match(p.system, /\[sticker:<(?:id|0-26)>\]/, "persona must include sticker spec");
+    if (process.platform === "win32") {
+      assert.ok(
+        !p.system.includes("/home/dev/NekoWaifu-gif/stickers.json"),
+        `${p.id} must not leave hardcoded Linux sticker path on win32`
+      );
+      assert.ok(
+        p.system.includes(path.join("antigravity-patch", "stickers", "stickers.json")),
+        `${p.id} must resolve sticker manifest under antigravity-patch\\stickers\\stickers.json on win32`
+      );
+    }
+  }
+});

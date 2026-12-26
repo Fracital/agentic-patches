@@ -16,18 +16,18 @@ const DEFAULT_COS_APP_PATH = IS_WIN
 const DEFAULT_NODE_BIN = IS_WIN
   ? (process.execPath && /node\.exe$/i.test(process.execPath) ? process.execPath : "node")
   : "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node";
-const DEFAULT_VIBEOS_MCP_PATH = path.resolve(__dirname, "..", "vibeos-mcp", "server.mjs");
+const DEFAULT_VIBEOS_MCP_PATH = IS_WIN
+  ? path.resolve(__dirname, "..", "vibeos-mcp", "server.mjs")
+  : "/home/dev/src/agentic-patches/patches/vibeos-mcp/server.mjs";
 const DEFAULT_HOLYWISP_MCP_URL = "http://127.0.0.1:8799/mcp";
 const DEFAULT_DISPLAY = ":10.0";
 
 const HOLYWISP_PLUGIN_ID = "a6b2c5fa-7d9c-4191-9950-02caf1f1b26a";
 const HOLYWISP_PLUGIN_NAME = "holyWisp";
 const HOLYWISP_PLUGIN_CATALOG_ID = "holywisp";
-const POWERMOUSE_ROOT_PATH =
-  process.env.POWERMOUSE_ROOT_PATH ||
-  (IS_WIN
-    ? path.join(process.env.USERPROFILE || os.homedir(), "Documents", "powermouse")
-    : path.join(os.homedir(), "src", "powermouse"));
+const POWERMOUSE_ROOT_PATH = IS_WIN
+  ? process.env.POWERMOUSE_ROOT_PATH || path.join(process.env.USERPROFILE || os.homedir(), "Documents", "powermouse")
+  : "/home/dev/src/powermouse";
 const POWERMOUSE_ROOT_NAME = "powermouse";
 
 const SECRET_KEY_RE = /token|secret|key|cookie|auth|pass/i;

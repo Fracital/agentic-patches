@@ -336,8 +336,8 @@ export function registerKaliMcp(opts = {}) {
   let obj = {};
   if (fs.existsSync(filePath)) {
     try {
-      const rawText = fs.readFileSync(filePath, "utf8").trim();
-      const parsed = rawText ? JSON.parse(rawText) : {};
+      const rawText = fs.readFileSync(filePath, "utf8");
+      const parsed = process.platform === "win32" ? (rawText.trim() ? JSON.parse(rawText) : {}) : JSON.parse(rawText);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         obj = parsed;
       } else {
