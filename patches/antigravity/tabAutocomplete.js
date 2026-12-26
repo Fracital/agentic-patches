@@ -6,8 +6,14 @@
     "textarea, [contenteditable='true'][role='textbox'], .ProseMirror, [data-lexical-editor='true']";
   const EXCLUDE_SELECTOR =
     "#agy-account-menu, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-backdrop, #agy-add-account-modal, [role='dialog'], .monaco-editor";
-  const POPUP_SELECTOR = "[role='listbox'], [role='menu'], [data-radix-popper-content-wrapper]";
+  const POPUP_SELECTOR = "[role='listbox'], [role='menu'], [cmdk-list], [data-radix-popper-content-wrapper]";
   const MENTION_TRIGGER_RE = /(?:^|\s)@[^\s]*$/;
+  const SLASH_TRIGGER_RE = /(?:^|\s)\/[^\s]*$/;
+
+  function hasTriggerTokenAtCaret(text) {
+    const s = String(text || "");
+    return MENTION_TRIGGER_RE.test(s) || SLASH_TRIGGER_RE.test(s);
+  }
   const DEFAULT_DEBOUNCE_MS = 260;
   const MIN_PREFIX_LENGTH = 4;
   const MAX_CACHE_ENTRIES = 64;
@@ -220,6 +226,10 @@
     }
 
     function positionOverlay(el) {
+      if (isPopupVisible(doc)) {
+        dismiss();
+        return;
+      }
       const ov = ensureOverlay();
       if (!ov || !el || !activeSuggestion) return;
       if (textEl) textEl.textContent = activeSuggestion;
@@ -329,12 +339,18 @@
     }
 
     async function fetchSuggestion(el, prefix) {
-      if (destroyed || !isEnabled() || isPopupVisible(doc) || MENTION_TRIGGER_RE.test(String(prefix || ""))) return;
+      if (destroyed || !isEnabled() || isPopupVisible(doc) || hasTriggerTokenAtCaret(prefix)) {
+        dismiss();
+        return;
+      }
       const cached = getCache(prefix);
       if (cached !== undefined) {
         if (activeComposer !== el || !cached) return;
         const cur = getTextAndCaret(el);
-        if (!cur || !cur.collapsedAtEnd || cur.text !== prefix) return;
+        if (!cur || !cur.collapsedAtEnd || cur.text !== prefix || hasTriggerTokenAtCaret(cur.text.slice(0, cur.end))) {
+          dismiss();
+          return;
+        }
         activePrefix = prefix;
         activeSuggestion = cached;
         positionOverlay(el);
@@ -351,12 +367,18 @@
         const res = await requestCompletion({ prefix, suffix: "", recentContext: "" }, ctrl ? ctrl.signal : undefined);
         if (ctrl && ctrl.signal?.aborted) return;
         if (abortCtrl === ctrl) abortCtrl = null;
-        if (destroyed || !isEnabled() || isPopupVisible(doc)) return;
+        if (destroyed || !isEnabled() || isPopupVisible(doc)) {
+          dismiss();
+          return;
+        }
         const suggestion = typeof res?.suggestion === "string" ? res.suggestion : "";
         setCache(prefix, suggestion);
         if (!suggestion || activeComposer !== el) return;
         const cur = getTextAndCaret(el);
-        if (!cur || !cur.collapsedAtEnd || cur.text !== prefix) return;
+        if (!cur || !cur.collapsedAtEnd || cur.text !== prefix || hasTriggerTokenAtCaret(cur.text.slice(0, cur.end))) {
+          dismiss();
+          return;
+        }
         activePrefix = prefix;
         activeSuggestion = suggestion;
         positionOverlay(el);
@@ -378,7 +400,7 @@
         dismiss();
         return;
       }
-      if (MENTION_TRIGGER_RE.test(state.text.slice(0, state.end))) {
+      if (hasTriggerTokenAtCaret(state.text.slice(0, state.end))) {
         dismiss();
         return;
       }
@@ -424,14 +446,20 @@
         return;
       }
       if (ev.key === "Tab" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-        if (isPopupVisible(doc)) return;
+        if (isPopupVisible(doc)) {
+          dismiss();
+          return;
+        }
         ev.preventDefault?.();
         ev.stopPropagation?.();
         acceptChunk(activeSuggestion);
         return;
       }
       if (ev.key === "ArrowRight" && (ev.altKey || ev.ctrlKey) && !ev.shiftKey && !ev.metaKey) {
-        if (isPopupVisible(doc)) return;
+        if (isPopupVisible(doc)) {
+          dismiss();
+          return;
+        }
         const chunk = computeNextWordChunk(activeSuggestion);
         if (chunk) {
           ev.preventDefault?.();

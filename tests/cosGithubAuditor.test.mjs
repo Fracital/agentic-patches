@@ -5,8 +5,11 @@ import {
   formatCosModelLabel,
   parseCosAuditVerdict,
   redactDiffSecrets,
+  buildCommitAuditPrompt,
+  buildPrAuditPrompt,
   buildNonBlockingStatusDescription,
   formatSignoffCommentBody,
+  formatAuditChatMessage,
   postNonBlockingCommitStatus,
   postAuditCheckRun,
   postCommitSignoffComment,
@@ -648,4 +651,92 @@ test("follow_up_tasks parse cleanly, render collapsible prompts, and auto-dispat
   assert.equal(sent.filter((s) => s.title && s.title.startsWith("Audit Follow-Up:")).length, 3);
   assert.ok(sent.every((s) => !s.msg.includes("[AUTO FOLLOW-UP FROM AI AUDIT]")));
   assert.ok(sent.filter((s) => s.msg.includes("- **Kind:**")).length === 3);
+});
+
+test("buildCommitAuditPrompt and buildPrAuditPrompt request deep multi-paragraph technical analysis", () => {
+  const commitPrompt = buildCommitAuditPrompt({
+    repo: "Fracital/holyWisp",
+    branch: "main",
+    sha: "abc1234567890",
+    author: "David Reed",
+    message: "tighten bounds checks",
+    stat: "src/a.c | 10 +++++-----",
+    diff: "+if (len > cap) return -1;",
+  });
+  const prPrompt = buildPrAuditPrompt({
+    repo: "Fracital/holyWisp",
+    prNumber: 101,
+    title: "Tighten bounds checks",
+    baseRef: "main",
+    headRef: "fix/bounds",
+    author: "e9x",
+    authorAssociation: "OWNER",
+    diff: "+if (len > cap) return -1;",
+  });
+
+  for (const prompt of [commitPrompt, prPrompt]) {
+    assert.ok(!prompt.includes("Detailed 2-4 sentence technical summary"));
+    assert.ok(prompt.includes("Comprehensive multi-paragraph technical analysis"));
+    assert.ok(prompt.includes("data and control flow"));
+    assert.ok(prompt.includes("verification evidence"));
+    assert.ok(prompt.includes("File-by-file symbol-level breakdown"));
+    assert.ok(prompt.includes("Concrete failure mode"));
+    assert.ok(prompt.includes("Actionable patch snippet or exact command"));
+    assert.ok(prompt.includes("specific evidence note"));
+    assert.equal(/[^\x09\x0A\x20-\x7E]/.test(prompt), false);
+  }
+  assert.ok(prPrompt.includes("CI and workflow health"));
+});
+
+test("formatAuditChatMessage renders full summary, walkthrough (capped at 8), findings details/fixes, checklist, and insights in plain ASCII", () => {
+  const walkthrough = Array.from({ length: 10 }, (_, idx) => ({
+    file: `src/file${idx + 1}.c`,
+    area: "runtime",
+    impact: idx % 2 === 0 ? "HIGH" : "LOW",
+    summary: `Updated handler ${idx + 1}`,
+  }));
+  const msg = formatAuditChatMessage({
+    kind: "commit",
+    repo: "Fracital/holyWisp",
+    sha: "1234567890abcdef",
+    branch: "main",
+    verdict: "NEEDS_ATTENTION",
+    riskLevel: "HIGH",
+    safeToShip: false,
+    modelLabel: "ChatGPT 6.2 Sol (high)",
+    summary: "Paragraph one names src/file1.c and handle_req().\n\nParagraph two notes \u2014 missing bounds check.",
+    walkthrough,
+    findings: [
+      {
+        severity: "HIGH",
+        location: "src/file1.c:42",
+        title: "Buffer overflow on header",
+        detail: "Header length is copied without comparing against dst_cap.",
+        fix: "Check if (hdr_len >= dst_cap) return -EINVAL;",
+      },
+    ],
+    checklist: [
+      { item: "Security and secret hygiene", passed: true, note: "No tokens or keys in diff." },
+      { item: "Bounds, memory, and error handling", passed: false, note: "src/file1.c:42 lacks cap check." },
+    ],
+    insights: ["Move cap validation into parse_header()."],
+    ciUrl: "https://ci.eli.gift/runs/99",
+  });
+
+  assert.ok(msg.includes("Paragraph one names src/file1.c and handle_req()."));
+  assert.ok(msg.includes("Paragraph two notes - missing bounds check."));
+  assert.ok(msg.includes("**Walkthrough**"));
+  assert.ok(msg.includes("- `src/file1.c` (`runtime`, impact `HIGH`): Updated handler 1"));
+  assert.ok(msg.includes("- `src/file8.c` (`runtime`, impact `LOW`): Updated handler 8"));
+  assert.ok(!msg.includes("src/file9.c"));
+  assert.ok(msg.includes("**Findings**"));
+  assert.ok(msg.includes("- [HIGH] Buffer overflow on header (`src/file1.c:42`)"));
+  assert.ok(msg.includes("  Detail: Header length is copied without comparing against dst_cap."));
+  assert.ok(msg.includes("  Fix: Check if (hdr_len >= dst_cap) return -EINVAL;"));
+  assert.ok(msg.includes("**Checklist**"));
+  assert.ok(msg.includes("- [PASS] Security and secret hygiene: No tokens or keys in diff."));
+  assert.ok(msg.includes("- [FAIL] Bounds, memory, and error handling: src/file1.c:42 lacks cap check."));
+  assert.ok(msg.includes("**Insights**"));
+  assert.ok(msg.includes("- Move cap validation into parse_header()."));
+  assert.equal(/[^\x09\x0A\x20-\x7E]/.test(msg), false);
 });

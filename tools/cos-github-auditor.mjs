@@ -567,16 +567,16 @@ export function buildCommitAuditPrompt(ctx = {}) {
     '  "verdict": "APPROVED | APPROVED_WITH_NOTES | NEEDS_ATTENTION",',
     '  "safe_to_ship": true,',
     '  "risk_level": "LOW | MEDIUM | HIGH",',
-    '  "summary": "Detailed 2-4 sentence technical summary naming exact files, functions, and behavioral impact.",',
-    '  "walkthrough": [{ "file": "path/to/file", "area": "security|ci|ui|runtime|tests", "impact": "LOW|MEDIUM|HIGH", "summary": "What changed and why" }],',
-    '  "findings": [{ "severity": "HIGH|MEDIUM|LOW|NIT", "location": "path/to/file:line", "title": "Short title", "detail": "Exact failure mode and impact", "fix": "Concrete fix or patch snippet" }],',
+    '  "summary": "Comprehensive multi-paragraph technical analysis naming exact files, functions, data and control flow changes, root cause or architectural tradeoffs, security, performance, and edge-case implications, plus concrete verification evidence.",',
+    '  "walkthrough": [{ "file": "path/to/file", "area": "security|ci|ui|runtime|tests", "impact": "LOW|MEDIUM|HIGH", "summary": "File-by-file symbol-level breakdown naming exact functions/symbols changed, before/after behavior, and why it matters" }],',
+    '  "findings": [{ "severity": "HIGH|MEDIUM|LOW|NIT", "location": "path/to/file:line", "title": "Short title", "detail": "Concrete failure mode, triggering condition, and runtime/security impact", "fix": "Actionable patch snippet or exact command to fix and verify" }],',
     '  "checklist": [',
-    '    { "item": "Security and secret hygiene", "passed": true, "note": "specific note" },',
-    '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific note" },',
-    '    { "item": "Regression risk and tests", "passed": true, "note": "specific note" }',
+    '    { "item": "Security and secret hygiene", "passed": true, "note": "specific evidence note citing inspected lines, auth, or redaction checks" },',
+    '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific evidence note citing bounds, allocations, error paths, or cleanup" },',
+    '    { "item": "Regression risk and tests", "passed": true, "note": "specific evidence note citing tests, CI checks, or untested edge cases" }',
     "  ],",
     '  "follow_up_tasks": [{ "kind": "verify|test|fix|deep_inspect", "title": "Short task title", "target_agent": "' + sanitizeAscii(ownerAgentId) + '", "prompt": "Complete self-contained follow-up prompt naming exact files, lines, and verification commands" }],',
-    '  "insights": ["Concise key takeaway"],',
+    '  "insights": ["Specific technical takeaway backed by diff or code evidence"],',
     '  "workflow_actions": []',
     "}",
     "```"
@@ -665,17 +665,17 @@ export function buildPrAuditPrompt(ctx = {}) {
     '  "verdict": "APPROVED | APPROVED_WITH_NOTES | NEEDS_ATTENTION",',
     '  "safe_to_ship": true,',
     '  "risk_level": "LOW | MEDIUM | HIGH",',
-    '  "summary": "Detailed 2-4 sentence technical summary naming exact files, functions, and behavioral impact.",',
-    '  "walkthrough": [{ "file": "path/to/file", "area": "security|ci|ui|runtime|tests", "impact": "LOW|MEDIUM|HIGH", "summary": "What changed and why" }],',
-    '  "findings": [{ "severity": "HIGH|MEDIUM|LOW|NIT", "location": "path/to/file:line", "title": "Short title", "detail": "Exact failure mode and impact", "fix": "Concrete fix or patch snippet" }],',
+    '  "summary": "Comprehensive multi-paragraph technical analysis naming exact files, functions, data and control flow changes, root cause or architectural tradeoffs, security, performance, and edge-case implications, plus concrete verification evidence.",',
+    '  "walkthrough": [{ "file": "path/to/file", "area": "security|ci|ui|runtime|tests", "impact": "LOW|MEDIUM|HIGH", "summary": "File-by-file symbol-level breakdown naming exact functions/symbols changed, before/after behavior, and why it matters" }],',
+    '  "findings": [{ "severity": "HIGH|MEDIUM|LOW|NIT", "location": "path/to/file:line", "title": "Short title", "detail": "Concrete failure mode, triggering condition, and runtime/security impact", "fix": "Actionable patch snippet or exact command to fix and verify" }],',
     '  "checklist": [',
-    '    { "item": "Security and secret hygiene", "passed": true, "note": "specific note" },',
-    '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific note" },',
-    '    { "item": "Regression risk and tests", "passed": true, "note": "specific note" },',
-    '    { "item": "CI and workflow health", "passed": true, "note": "specific note" }',
+    '    { "item": "Security and secret hygiene", "passed": true, "note": "specific evidence note citing inspected lines, auth, or redaction checks" },',
+    '    { "item": "Bounds, memory, and error handling", "passed": true, "note": "specific evidence note citing bounds, allocations, error paths, or cleanup" },',
+    '    { "item": "Regression risk and tests", "passed": true, "note": "specific evidence note citing tests, CI checks, or untested edge cases" },',
+    '    { "item": "CI and workflow health", "passed": true, "note": "specific evidence note citing workflow files, check results, or rerun guidance" }',
     "  ],",
     '  "follow_up_tasks": [],',
-    '  "insights": ["Concise key takeaway"],',
+    '  "insights": ["Specific technical takeaway backed by diff or code evidence"],',
     '  "workflow_actions": ["none or concrete workflow action"]',
     "}",
     "```"
@@ -1708,7 +1708,9 @@ export function formatAuditChatMessage({
   safeToShip = true,
   modelLabel = "ChatGPT (default)",
   summary = "",
+  walkthrough = [],
   findings = [],
+  checklist = [],
   insights = [],
   followUpDispatches = [],
   checkRunUrl = "",
@@ -1754,17 +1756,49 @@ export function formatAuditChatMessage({
     sections.push(`**Summary**\n\n${sanitizeAscii(summary).trim()}`);
   }
 
-  const topFindings = Array.isArray(findings) ? findings.slice(0, 5) : [];
-  if (topFindings.length > 0) {
-    const bullets = topFindings.map((f) => {
+  const walkItems = Array.isArray(walkthrough) ? walkthrough.filter((w) => w && w.file).slice(0, 8) : [];
+  if (walkItems.length > 0) {
+    const bullets = walkItems.map((w) => {
+      const file = sanitizeAscii(w.file).trim();
+      const area = sanitizeAscii(w.area || "code").trim();
+      const impact = sanitizeAscii(String(w.impact || "MEDIUM")).trim().toUpperCase();
+      const wSum = sanitizeAscii(w.summary || "").trim();
+      return `- \`${file}\` (\`${area}\`, impact \`${impact}\`)${wSum ? `: ${wSum}` : ""}`;
+    });
+    sections.push(`**Walkthrough**\n\n${bullets.join("\n")}`);
+  }
+
+  const findingItems = Array.isArray(findings) ? findings.filter(Boolean) : [];
+  if (findingItems.length > 0) {
+    const bullets = findingItems.map((f) => {
       const sev = sanitizeAscii(String(f.severity || "LOW")).toUpperCase();
-      const loc = f.location ? ` (\`${sanitizeAscii(f.location)}\`)` : "";
-      return `- **\`[${sev}]\`** ${sanitizeAscii(f.title || "Finding")}${loc}`;
+      const loc = f.location ? ` (\`${sanitizeAscii(f.location).trim()}\`)` : "";
+      const title = sanitizeAscii(f.title || "Finding").trim();
+      const lines = [`- [${sev}] ${title}${loc}`];
+      const detail = sanitizeAscii(f.detail || "").trim();
+      const fix = sanitizeAscii(f.fix || "").trim();
+      if (detail) lines.push(`  Detail: ${detail}`);
+      if (fix) lines.push(`  Fix: ${fix}`);
+      return lines.join("\n");
     });
     sections.push(`**Findings**\n\n${bullets.join("\n")}`);
-  } else if (Array.isArray(insights) && insights.length > 0) {
-    const bullets = insights.slice(0, 4).map((item) => `- ${sanitizeAscii(item)}`);
-    sections.push(`**Key Insights**\n\n${bullets.join("\n")}`);
+  }
+
+  const checkItems = Array.isArray(checklist) ? checklist.filter((c) => c && c.item) : [];
+  if (checkItems.length > 0) {
+    const bullets = checkItems.map((c) => {
+      const mark = c.passed ? "[PASS]" : "[FAIL]";
+      const item = sanitizeAscii(c.item).trim();
+      const note = sanitizeAscii(c.note || "").trim();
+      return `- ${mark} ${item}${note ? `: ${note}` : ""}`;
+    });
+    sections.push(`**Checklist**\n\n${bullets.join("\n")}`);
+  }
+
+  const insightItems = Array.isArray(insights) ? insights.map((item) => sanitizeAscii(item).trim()).filter(Boolean) : [];
+  if (insightItems.length > 0) {
+    const bullets = insightItems.map((item) => `- ${item}`);
+    sections.push(`**Insights**\n\n${bullets.join("\n")}`);
   }
 
   if (Array.isArray(followUpDispatches) && followUpDispatches.length > 0) {
@@ -2143,7 +2177,9 @@ export async function auditCommit({
     safeToShip: parsed.safeToShip,
     modelLabel,
     summary: parsed.summary,
+    walkthrough: parsed.walkthrough,
     findings: parsed.findings,
+    checklist: parsed.checklist,
     insights: parsed.insights,
     followUpDispatches,
     checkRunUrl: checkRunRes?.htmlUrl || "",
@@ -2317,10 +2353,13 @@ export async function auditPr({
     prNumber,
     prTitle: ctx.title,
     verdict: parsed.verdict,
+    riskLevel: parsed.riskLevel || "LOW",
     safeToShip: parsed.safeToShip,
     modelLabel,
     summary: parsed.summary,
+    walkthrough: parsed.walkthrough,
     findings: parsed.findings,
+    checklist: parsed.checklist,
     insights: parsed.insights,
     followUpDispatches,
     checkRunUrl: checkRunRes?.htmlUrl || "",

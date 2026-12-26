@@ -8,10 +8,13 @@
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -21,6 +24,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
 
@@ -38,6 +42,9 @@ const VALID_BAR_STATUS = new Set(['shame', 'grinding', 'proud']);
 const ACTIVE_BUILDER_STATUSES = new Set(['working', 'running', 'active', 'in_progress', 'dispatched']);
 const PNG_HEADERS = { 'Cache-Control': 'private, max-age=3600' };
 const MAX_TRANSCRIPT_CACHE = 256;
+const TRANSCRIPT_CHUNK_BYTES = 512 * 1024;
+const MAX_TRANSCRIPT_STEPS = 300;
+const RECENT_BOOK_CACHE_TTL_MS = 15_000;
 const MAX_PASS_TIMESTAMPS = 200;
 const MAX_SWARM_BOARD_MESSAGES = 200;
 const FIVE_MIN_MS = 5 * 60 * 1000;
@@ -65,6 +72,7 @@ const STATIC = {
 };
 
 const transcriptCache = new Map();
+const recentBookConvCache = new Map();
 
 function safeReaddir(dir) {
   try {
@@ -141,6 +149,11 @@ function readPngAsset(rootDir, filePath) {
 }
 
 function findMostRecentBookConvId(appData) {
+  const now = Date.now();
+  const cached = recentBookConvCache.get(appData);
+  if (cached && now - cached.tsMs < RECENT_BOOK_CACHE_TTL_MS) {
+    return cached.convId;
+  }
   const brainRoot = join(appData, 'brain');
   let bestId = '';
   let bestMtime = -1;
@@ -157,6 +170,7 @@ function findMostRecentBookConvId(appData) {
       // ignore missing or unreadable files
     }
   }
+  recentBookConvCache.set(appData, { convId: bestId, tsMs: now });
   return bestId;
 }
 
@@ -415,6 +429,23 @@ function readSwarmMeta(appData, convId) {
   return { swarmMembers, swarmHead, swarmBoard, seqTimes, boardMtimeMs, boardLatestMs };
 }
 
+function capTranscriptSteps(steps, maxSteps = MAX_TRANSCRIPT_STEPS) {
+  if (steps.length <= maxSteps) return steps;
+  const bucketSize = Math.ceil(steps.length / maxSteps);
+  const out = [];
+  for (let i = 0; i < steps.length; i += bucketSize) {
+    const end = Math.min(i + bucketSize, steps.length);
+    let totalTokens = 0;
+    let tsMs = steps[end - 1].tsMs;
+    for (let j = i; j < end; j += 1) {
+      totalTokens += steps[j].tokens;
+      if (steps[j].tsMs > tsMs) tsMs = steps[j].tsMs;
+    }
+    out.push({ tsMs, tokens: totalTokens });
+  }
+  return out;
+}
+
 function readTranscriptStats(filePath) {
   let st;
   try {
@@ -430,52 +461,104 @@ function readTranscriptStats(filePath) {
     return cached;
   }
 
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cacheReadTokens = 0;
-  let firstTsMs = 0;
-  let lastTsMs = 0;
-  const steps = [];
+  const incremental = Boolean(cached && st.size >= cached.offset);
+  let startOffset = incremental ? cached.offset : 0;
+  let remainder = incremental ? cached.remainder : '';
+  let inputTokens = incremental ? cached.inputTokens : 0;
+  let outputTokens = incremental ? cached.outputTokens : 0;
+  let cacheReadTokens = incremental ? cached.cacheReadTokens : 0;
+  let firstTsMs = incremental ? cached.firstTsMs : 0;
+  let lastTsMs = incremental ? cached.lastTsMs : 0;
+  let steps = incremental ? cached.steps.slice() : [];
 
-  try {
-    const content = readFileSync(filePath, 'utf-8');
-    const lines = content.split('\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!obj || typeof obj !== 'object') continue;
-      const inTok = Number(obj.input_tokens);
-      const outTok = Number(obj.output_tokens);
-      const cacheTok = Number(obj.cache_read_tokens);
-      const safeIn = Number.isFinite(inTok) && inTok > 0 ? inTok : 0;
-      const safeOut = Number.isFinite(outTok) && outTok > 0 ? outTok : 0;
-      const safeCache = Number.isFinite(cacheTok) && cacheTok > 0 ? cacheTok : 0;
-      inputTokens += safeIn;
-      outputTokens += safeOut;
-      cacheReadTokens += safeCache;
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    if (
+      !line.includes('"input_tokens"') &&
+      !line.includes('"output_tokens"') &&
+      !line.includes('"created_at"')
+    ) {
+      return;
+    }
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!obj || typeof obj !== 'object') return;
+    const inTok = Number(obj.input_tokens);
+    const outTok = Number(obj.output_tokens);
+    const cacheTok = Number(obj.cache_read_tokens);
+    const safeIn = Number.isFinite(inTok) && inTok > 0 ? inTok : 0;
+    const safeOut = Number.isFinite(outTok) && outTok > 0 ? outTok : 0;
+    const safeCache = Number.isFinite(cacheTok) && cacheTok > 0 ? cacheTok : 0;
+    inputTokens += safeIn;
+    outputTokens += safeOut;
+    cacheReadTokens += safeCache;
 
-      const tsMs = typeof obj.created_at === 'string' ? Date.parse(obj.created_at) : NaN;
-      if (Number.isFinite(tsMs) && tsMs > 0) {
-        if (!firstTsMs || tsMs < firstTsMs) firstTsMs = tsMs;
-        if (tsMs > lastTsMs) lastTsMs = tsMs;
-        if (safeIn + safeOut > 0) {
-          steps.push({ tsMs, tokens: safeIn + safeOut });
+    const tsMs = typeof obj.created_at === 'string' ? Date.parse(obj.created_at) : NaN;
+    if (Number.isFinite(tsMs) && tsMs > 0) {
+      if (!firstTsMs || tsMs < firstTsMs) firstTsMs = tsMs;
+      if (tsMs > lastTsMs) lastTsMs = tsMs;
+      if (safeIn + safeOut > 0) {
+        steps.push({ tsMs, tokens: safeIn + safeOut });
+        if (steps.length > MAX_TRANSCRIPT_STEPS * 2) {
+          steps = capTranscriptSteps(steps, MAX_TRANSCRIPT_STEPS);
         }
       }
     }
-  } catch {
-    return null;
+  };
+
+  let offset = startOffset;
+  if (st.size > startOffset) {
+    let fd = -1;
+    try {
+      fd = openSync(filePath, 'r');
+      const bufSize = Math.min(TRANSCRIPT_CHUNK_BYTES, st.size - startOffset);
+      const buf = Buffer.allocUnsafe(bufSize);
+      const decoder = new StringDecoder('utf8');
+      while (offset < st.size) {
+        const toRead = Math.min(buf.length, st.size - offset);
+        const bytesRead = readSync(fd, buf, 0, toRead, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+        const chunk = decoder.write(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+        const text = remainder + chunk;
+        let lineStart = 0;
+        while (true) {
+          const nlIdx = text.indexOf('\n', lineStart);
+          if (nlIdx === -1) {
+            remainder = text.slice(lineStart);
+            break;
+          }
+          processLine(text.slice(lineStart, nlIdx));
+          lineStart = nlIdx + 1;
+        }
+      }
+      const tail = decoder.end();
+      if (tail) remainder += tail;
+    } catch {
+      return null;
+    } finally {
+      if (fd >= 0) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore close error
+        }
+      }
+    }
   }
+
+  steps = capTranscriptSteps(steps, MAX_TRANSCRIPT_STEPS);
 
   const entry = {
     mtimeMs: st.mtimeMs,
     size: st.size,
+    offset,
+    remainder,
     inputTokens,
     outputTokens,
     cacheReadTokens,
@@ -484,7 +567,7 @@ function readTranscriptStats(filePath) {
     steps,
   };
 
-  if (transcriptCache.size >= MAX_TRANSCRIPT_CACHE) {
+  if (!transcriptCache.has(filePath) && transcriptCache.size >= MAX_TRANSCRIPT_CACHE) {
     const oldestKey = transcriptCache.keys().next().value;
     if (oldestKey !== undefined) transcriptCache.delete(oldestKey);
   }

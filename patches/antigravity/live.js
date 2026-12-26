@@ -1550,6 +1550,14 @@
 
   function enhanceBluntRotationSlashItems(root = document) {
     if (!root || typeof root.querySelectorAll !== "function") return 0;
+    const rootText = root.nodeType === 9 ? root.body?.textContent : root.textContent;
+    if (
+      rootText &&
+      !rootText.toLowerCase().includes("blunt-rotation") &&
+      !root.querySelector?.("[data-agy-blunt-slash]")
+    ) {
+      return 0;
+    }
     let marked = 0;
     const seen = new Set();
 
@@ -24570,7 +24578,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           slashMenuTargets.add(n);
         }
         const role = n.getAttribute?.("role");
-        if (role === "listbox" || role === "menu" || role === "dialog") {
+        if (role === "dialog") {
           isUrgent = true;
         }
       }

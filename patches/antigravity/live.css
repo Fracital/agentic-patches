@@ -2129,17 +2129,14 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   transform: translateZ(0) !important;
 }
 
-/* Keep native tooltips, permission alerts, Radix poppers, and floating portals
+/* Keep permission alerts, active Radix poppers, and open floating portals
    strictly above snow, frost, and custom background layers. */
-[role="tooltip"],
-[data-radix-popper-content-wrapper],
-[data-floating-ui-portal],
+[data-radix-popper-content-wrapper]:not([hidden]):not([data-state="closed"]),
+[data-floating-ui-portal]:not([hidden]):not([data-state="closed"]),
 .react-tooltip,
 [role="alert"]:not(#agy-setup-backdrop *),
-[role="dialog"],
-[role="alertdialog"],
-[role="menu"],
-[role="listbox"] {
+[role="dialog"]:not([hidden]):not([data-state="closed"]),
+[role="alertdialog"]:not([hidden]):not([data-state="closed"]) {
   z-index: 2147482000 !important;
 }
 

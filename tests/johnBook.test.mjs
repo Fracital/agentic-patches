@@ -678,3 +678,268 @@ test("ensureRightSidebarUsageUi keeps adjacent sidebar/Hotbox button unclipped a
   sandbox.setSidebarUsageOpen(true);
   assert.equal(resizeCount, afterStableCount + 2);
 });
+
+function loadJohnBookSidecarHelpers({ nowFn = () => Date.now(), fsOverrides = {} } = {}) {
+  const mainPath = path.join(ROOT, "plugins", "john-book", "sidecars", "john_book", "main.mjs");
+  const src = fs.readFileSync(mainPath, "utf8");
+
+  const extractFn = (name) => {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `Could not find function ${name} in main.mjs`);
+    let depth = 0;
+    let bodyStart = src.indexOf("{", start);
+    assert.ok(bodyStart >= 0, `Could not find body for ${name}`);
+    for (let i = bodyStart; i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}") {
+        depth -= 1;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function ${name}`);
+  };
+
+  const { StringDecoder } = require("node:string_decoder");
+  const snippet = [
+    "const CONV_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;",
+    "const MAX_TRANSCRIPT_CACHE = 256;",
+    "const TRANSCRIPT_CHUNK_BYTES = 512 * 1024;",
+    "const MAX_TRANSCRIPT_STEPS = 300;",
+    "const RECENT_BOOK_CACHE_TTL_MS = 15_000;",
+    "const transcriptCache = new Map();",
+    "const recentBookConvCache = new Map();",
+    extractFn("safeReaddir"),
+    extractFn("isWithinDir"),
+    extractFn("isWithinBrain"),
+    extractFn("findMostRecentBookConvId"),
+    extractFn("capTranscriptSteps"),
+    extractFn("readTranscriptStats"),
+    "this.readTranscriptStats = readTranscriptStats;",
+    "this.findMostRecentBookConvId = findMostRecentBookConvId;",
+    "this.transcriptCache = transcriptCache;",
+    "this.recentBookConvCache = recentBookConvCache;",
+  ].join("\n\n");
+
+  const sandbox = {
+    Buffer,
+    StringDecoder,
+    Date: Object.assign(
+      class MockDate extends Date {
+        static now() {
+          return nowFn();
+        }
+        static parse(s) {
+          return Date.parse(s);
+        }
+      },
+      { parse: Date.parse, now: nowFn }
+    ),
+    join: path.join,
+    sep: path.sep,
+    statSync: fsOverrides.statSync || fs.statSync,
+    openSync: fsOverrides.openSync || fs.openSync,
+    readSync: fsOverrides.readSync || fs.readSync,
+    closeSync: fsOverrides.closeSync || fs.closeSync,
+    readdirSync: fsOverrides.readdirSync || fs.readdirSync,
+    realpathSync: fsOverrides.realpathSync || fs.realpathSync,
+  };
+
+  vm.runInNewContext(snippet, sandbox);
+  return sandbox;
+}
+
+test("readTranscriptStats reads incrementally on append, handles partial lines, and pre-filters", () => {
+  const dir = createTempBrainDir();
+  try {
+    const file = path.join(dir, "transcript.jsonl");
+    let readCalls = 0;
+    const helpers = loadJohnBookSidecarHelpers({
+      fsOverrides: {
+        readSync: (...args) => {
+          readCalls += 1;
+          return fs.readSync(...args);
+        },
+      },
+    });
+
+    const line1 = JSON.stringify({
+      created_at: "2026-12-26T10:00:00.000Z",
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 50,
+    });
+    const irrelevant = JSON.stringify({ type: "meta", note: "skip me", payload: "x".repeat(200) });
+    const line2Full = JSON.stringify({
+      created_at: "2026-12-26T10:05:00.000Z",
+      input_tokens: 300,
+      output_tokens: 40,
+      cache_read_tokens: 10,
+    });
+    const splitAt = Math.floor(line2Full.length / 2);
+
+    fs.writeFileSync(file, `${line1}\n${irrelevant}\n${line2Full.slice(0, splitAt)}`);
+    const r1 = helpers.readTranscriptStats(file);
+    assert.equal(r1.inputTokens, 100);
+    assert.equal(r1.outputTokens, 20);
+    assert.equal(r1.cacheReadTokens, 50);
+    assert.equal(r1.firstTsMs, Date.parse("2026-12-26T10:00:00.000Z"));
+    assert.equal(r1.lastTsMs, Date.parse("2026-12-26T10:00:00.000Z"));
+    assert.equal(r1.steps.length, 1);
+    assert.equal(r1.remainder, line2Full.slice(0, splitAt));
+    assert.equal(readCalls, 1);
+
+    // Calling again with unchanged stat returns cached entry with zero reads.
+    const r1Cached = helpers.readTranscriptStats(file);
+    assert.equal(r1Cached, r1);
+    assert.equal(readCalls, 1);
+
+    // Append remainder of line2 plus line3.
+    const line3 = JSON.stringify({
+      created_at: "2026-12-26T10:06:00.000Z",
+      input_tokens: 50,
+      output_tokens: 5,
+    });
+    const future = new Date(Date.now() + 2000);
+    fs.appendFileSync(file, `${line2Full.slice(splitAt)}\n${line3}\n`);
+    fs.utimesSync(file, future, future);
+
+    const r2 = helpers.readTranscriptStats(file);
+    assert.equal(r2.inputTokens, 450);
+    assert.equal(r2.outputTokens, 65);
+    assert.equal(r2.cacheReadTokens, 60);
+    assert.equal(r2.firstTsMs, Date.parse("2026-12-26T10:00:00.000Z"));
+    assert.equal(r2.lastTsMs, Date.parse("2026-12-26T10:06:00.000Z"));
+    assert.equal(r2.steps.length, 3);
+    assert.equal(r2.remainder, "");
+    assert.equal(readCalls, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readTranscriptStats resets totals and offset when file is truncated", () => {
+  const dir = createTempBrainDir();
+  try {
+    const file = path.join(dir, "transcript.jsonl");
+    const helpers = loadJohnBookSidecarHelpers();
+
+    const bigLines = [];
+    for (let i = 0; i < 10; i += 1) {
+      bigLines.push(
+        JSON.stringify({
+          created_at: `2026-12-26T11:0${i}:00.000Z`,
+          input_tokens: 1000,
+          output_tokens: 100,
+          cache_read_tokens: 50,
+        })
+      );
+    }
+    fs.writeFileSync(file, bigLines.join("\n") + "\n");
+    const r1 = helpers.readTranscriptStats(file);
+    assert.equal(r1.inputTokens, 10_000);
+    assert.equal(r1.outputTokens, 1_000);
+    assert.equal(r1.cacheReadTokens, 500);
+    assert.equal(r1.steps.length, 10);
+
+    // Truncate and replace with a single smaller entry.
+    const small =
+      JSON.stringify({
+        created_at: "2026-12-26T12:00:00.000Z",
+        input_tokens: 77,
+        output_tokens: 3,
+        cache_read_tokens: 2,
+      }) + "\n";
+    fs.writeFileSync(file, small);
+    const future = new Date(Date.now() + 2000);
+    fs.utimesSync(file, future, future);
+
+    const r2 = helpers.readTranscriptStats(file);
+    assert.equal(r2.inputTokens, 77);
+    assert.equal(r2.outputTokens, 3);
+    assert.equal(r2.cacheReadTokens, 2);
+    assert.equal(r2.firstTsMs, Date.parse("2026-12-26T12:00:00.000Z"));
+    assert.equal(r2.lastTsMs, Date.parse("2026-12-26T12:00:00.000Z"));
+    assert.equal(r2.steps.length, 1);
+    assert.equal(r2.offset, Buffer.byteLength(small, "utf8"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readTranscriptStats caps steps to at most 300 entries while preserving token totals", () => {
+  const dir = createTempBrainDir();
+  try {
+    const file = path.join(dir, "transcript.jsonl");
+    const helpers = loadJohnBookSidecarHelpers();
+
+    const baseMs = Date.parse("2026-12-26T00:00:00.000Z");
+    const lines = [];
+    const totalSteps = 1200;
+    for (let i = 0; i < totalSteps; i += 1) {
+      lines.push(
+        JSON.stringify({
+          created_at: new Date(baseMs + i * 1000).toISOString(),
+          input_tokens: 10,
+          output_tokens: 5,
+        })
+      );
+    }
+    fs.writeFileSync(file, lines.join("\n") + "\n");
+    const stats = helpers.readTranscriptStats(file);
+    assert.equal(stats.inputTokens, totalSteps * 10);
+    assert.equal(stats.outputTokens, totalSteps * 5);
+    assert.ok(stats.steps.length <= 300, `expected <= 300 steps, got ${stats.steps.length}`);
+    const summedStepTokens = stats.steps.reduce((acc, s) => acc + s.tokens, 0);
+    assert.equal(summedStepTokens, totalSteps * 15);
+    assert.equal(stats.firstTsMs, baseMs);
+    assert.equal(stats.lastTsMs, baseMs + (totalSteps - 1) * 1000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("findMostRecentBookConvId caches result for 15000ms", () => {
+  const appData = createTempBrainDir();
+  try {
+    const brainDir = path.join(appData, "brain");
+    const convA = path.join(brainDir, "conv_alpha_01");
+    const convB = path.join(brainDir, "conv_beta_02");
+    fs.mkdirSync(convA, { recursive: true });
+    fs.mkdirSync(convB, { recursive: true });
+    const bookA = path.join(convA, "john-book.json");
+    const bookB = path.join(convB, "john-book.json");
+    fs.writeFileSync(bookA, "{}");
+    const t1 = new Date("2026-12-26T10:00:00Z");
+    fs.utimesSync(bookA, t1, t1);
+
+    let nowMs = 1_000_000;
+    let readdirCalls = 0;
+    const helpers = loadJohnBookSidecarHelpers({
+      nowFn: () => nowMs,
+      fsOverrides: {
+        readdirSync: (...args) => {
+          readdirCalls += 1;
+          return fs.readdirSync(...args);
+        },
+      },
+    });
+
+    assert.equal(helpers.findMostRecentBookConvId(appData), "conv_alpha_01");
+    assert.equal(readdirCalls, 1);
+
+    // Add a newer book within the 15s TTL; cache should still return conv_alpha_01 without re-scanning.
+    fs.writeFileSync(bookB, "{}");
+    const t2 = new Date("2026-12-26T12:00:00Z");
+    fs.utimesSync(bookB, t2, t2);
+    nowMs += 14_999;
+    assert.equal(helpers.findMostRecentBookConvId(appData), "conv_alpha_01");
+    assert.equal(readdirCalls, 1);
+
+    // Once 15s passes, it re-scans and picks up conv_beta_02.
+    nowMs += 1;
+    assert.equal(helpers.findMostRecentBookConvId(appData), "conv_beta_02");
+    assert.equal(readdirCalls, 2);
+  } finally {
+    fs.rmSync(appData, { recursive: true, force: true });
+  }
+});
