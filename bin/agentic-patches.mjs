@@ -59,6 +59,11 @@ import {
   resetBudgetUsage,
   setBudgetLimits,
 } from "../core/usage-budget.mjs";
+import {
+  getUnifiedSystemStatus,
+  rollbackUnifiedSetup,
+  runUnifiedSetup,
+} from "../core/unified-setup.mjs";
 import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
 import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
@@ -83,7 +88,8 @@ function printHelp() {
 
 Usage:
   agentic-patches status [--json]
-  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--skip-mcp] [--install <dir>] [--exclude-install <dir>] [--force-include-excluded] [--patch-dir <path>] [--isolated-patch-dir|--shared-patch-dir]
+  agentic-patches apply [--dry-run] [--rollback] [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--skip-mcp] [--skip-tasks] [--config-dir <dir>] [--install <dir>] [--exclude-install <dir>] [--force-include-excluded] [--patch-dir <path>] [--isolated-patch-dir|--shared-patch-dir]
+  agentic-patches setup|init [same flags as apply]
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check] [--force] [--antigravity-only] [--skip-mcp] [--install <dir>] [--isolated-patch-dir]
   agentic-patches guard <run|once|status|install-service|uninstall-service> [--install <dir>] [--isolated-patch-dir] [--skip-mcp] [--close-policy polite|wait|defer] [--poll-ms 5000] [--patch-check-ms 1800000] [--no-auto-update] [--no-relaunch]
@@ -128,6 +134,9 @@ function getFlagValue(argv, flag) {
 
 async function cmdStatus(argv) {
   const asJson = argv.includes("--json");
+  const configDir = getFlagValue(argv, "--config-dir") || getConfigDir();
+  const appStoragePath = getFlagValue(argv, "--app-storage") || getDefaultAppStoragePath();
+  const email = getFlagValue(argv, "--email") || null;
   const cfg = loadConfig();
   const antigravity = getAntigravityStatus();
   const claude = getClaudeStatus();
@@ -135,10 +144,11 @@ async function cmdStatus(argv) {
   const opencode = getOpenCodeStatus();
   const prompt = getPromptSyncStatus();
   const stickers = await auditStickers({ fix: false });
+  const system = getUnifiedSystemStatus({ configDir, appStoragePath, email });
 
   const payload = {
     platform: getPlatform(),
-    configDir: getConfigDir(),
+    configDir,
     dataDir: getDataDir(),
     antigravity,
     claude,
@@ -151,6 +161,7 @@ async function cmdStatus(argv) {
       mismatchedCount: stickers.mismatched.length,
       clean: stickers.clean,
     },
+    system,
     repo: cfg.repo,
   };
 
@@ -170,6 +181,21 @@ async function cmdStatus(argv) {
   if (antigravity.installations.length === 0) {
     console.log("  No Antigravity installation found on standard paths.");
   }
+  console.log(
+    `Plan: ${system.plan.plan} (confidence=${system.plan.confidence}, source=${system.plan.source}, account=${system.plan.account || "none"})`
+  );
+  console.log(
+    `Budget: intensity=${system.budget.savingsIntensity}, level=${system.budget.degradationLevel}, ceiling=${system.budget.ceilingTokens} tok, spend=${system.budget.spendTokens} tok, headroom=${system.budget.headroomTokens} tok`
+  );
+  console.log(
+    `Preferences: ${system.preferences.seededCount} seeded (${system.preferences.totalCount} total) | Prompt block: ${system.promptBlock.exists ? "present" : "missing"} (${system.promptBlock.activeRulesCount}/${system.promptBlock.ruleCap} active rules)`
+  );
+  console.log(
+    `Tasks: ${system.tasks.overseer.name}=${system.tasks.overseer.installed ? "installed" : "missing"}, ${system.tasks.auditor.name}=${system.tasks.auditor.installed ? "installed" : "missing"}`
+  );
+  console.log(
+    `Ledger: ${system.ledger.path} (${system.ledger.exists ? "present" : "missing"}, ${system.ledger.totalEntries} entries)`
+  );
   console.log(
     `Claude Code: root=${claude.claudeRootExists}, prompt-editor=${claude.promptEditorInstalled ? "installed" : "missing"}, enabled=${claude.promptEditorEnabled}`
   );
@@ -213,12 +239,20 @@ function getFlagValues(argv, flag) {
 }
 
 async function cmdApply(argv) {
+  const dryRun = argv.includes("--dry-run");
+  const rollback = argv.includes("--rollback");
   const liveOnly = argv.includes("--live-only");
   const agyOnly = argv.includes("--antigravity-only");
   const claudeOnly = argv.includes("--claude-only");
   const opencodeOnly = argv.includes("--opencode-only");
   const skipLs = argv.includes("--skip-ls");
   const skipMcp = argv.includes("--skip-mcp");
+  const skipTasks = argv.includes("--skip-tasks");
+  const skipSetup = argv.includes("--skip-setup");
+  const asJson = argv.includes("--json");
+  const configDir = getFlagValue(argv, "--config-dir") || getConfigDir();
+  const appStoragePath = getFlagValue(argv, "--app-storage") || getDefaultAppStoragePath();
+  const email = getFlagValue(argv, "--email") || null;
   const includeInstalls = getFlagValues(argv, "--install");
   const excludeInstalls = getFlagValues(argv, "--exclude-install");
   const forceIncludeExcluded = argv.includes("--force-include-excluded");
@@ -229,7 +263,53 @@ async function cmdApply(argv) {
     throw new Error("Choose only one of --antigravity-only, --claude-only or --opencode-only");
   }
 
+  if (rollback) {
+    const rb = rollbackUnifiedSetup({ configDir, dryRun });
+    if (asJson) {
+      console.log(JSON.stringify({ ok: rb.ok, rollback: rb }, null, 2));
+    } else {
+      console.log(`Rollback complete (noop=${Boolean(rb.noop)}, dryRun=${dryRun})`);
+      console.log(`  Removed tasks: ${rb.removedTasks?.join(", ") || "none"}`);
+      console.log(`  Prompt action: ${rb.promptAction || "none"}`);
+      console.log(`  Removed preferences: ${rb.removedPreferencesCount || 0}`);
+      console.log(`  Removed files: ${rb.removedFiles?.join(", ") || "none"}`);
+    }
+    return 0;
+  }
+
   const results = {};
+  if (dryRun) {
+    const setupPreview = skipSetup
+      ? { skipped: true, reason: "skip_setup_flag" }
+      : runUnifiedSetup({
+          configDir,
+          appStoragePath,
+          email,
+          dryRun: true,
+          skipTasks,
+          targetInstalls: includeInstalls,
+        });
+    results.dryRun = true;
+    results.patchesPlanned = {
+      antigravity: !claudeOnly && !opencodeOnly,
+      claude: !agyOnly && !opencodeOnly,
+      opencode: !agyOnly && !claudeOnly,
+      mcp: !opencodeOnly && !skipMcp,
+      liveOnly,
+      skipLs,
+      skipMcp,
+      includeInstalls,
+      excludeInstalls,
+      forceIncludeExcluded,
+      isolatedPatchDir,
+      sharedPatchDir,
+      patchDir: patchDir || null,
+    };
+    results.unifiedSetup = setupPreview;
+    console.log(JSON.stringify(results, null, 2));
+    return 0;
+  }
+
   if (!claudeOnly && !opencodeOnly) {
     results.antigravity = applyAntigravityPatches({
       liveOnly,
@@ -299,6 +379,20 @@ async function cmdApply(argv) {
   const cfg = loadConfig();
   if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {
     results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
+  }
+  if (!skipSetup && !claudeOnly && !opencodeOnly) {
+    const targetedList = results.antigravity?.installations || [];
+    const allExcluded =
+      targetedList.length > 0 && targetedList.every((inst) => inst.skipped && /excluded/i.test(String(inst.reason || "")));
+    results.unifiedSetup = runUnifiedSetup({
+      configDir,
+      appStoragePath,
+      email,
+      dryRun: false,
+      skipTasks,
+      excludedSkip: allExcluded && !forceIncludeExcluded,
+      targetInstalls: includeInstalls,
+    });
   }
   console.log(JSON.stringify(results, null, 2));
   return 0;
@@ -963,7 +1057,7 @@ async function main() {
   }
   const rest = argv.slice(1);
   if (cmd === "status") return cmdStatus(rest);
-  if (cmd === "apply") return cmdApply(rest);
+  if (cmd === "apply" || cmd === "setup" || cmd === "init") return cmdApply(rest);
   if (cmd === "restore") return cmdRestore(rest);
   if (cmd === "update") return cmdUpdate(rest);
   if (cmd === "guard") return cmdGuard(rest);

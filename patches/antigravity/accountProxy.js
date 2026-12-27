@@ -12236,7 +12236,7 @@ class AccountProxyManager {
           stateDir: this.stateDir,
           email: activeProf?.email || null,
           activeProfile: activeName,
-          activeProfilePlan: activeProf?.plan || null,
+          activeProfilePlan: activeProf?.plan || (status.activeProfile === activeName ? status.activePlan : null) || null,
         });
         const coalescer = this.planRequestCoalescer || null;
         const utilization = planBudgetRuntime.computeEffectiveUtilization({
@@ -12510,6 +12510,15 @@ class AccountProxyManager {
           const activeProfForBudget =
             (statusForBudget.profiles || []).find((p) => p.name === activeNameForBudget) || null;
           const cfgDirForBudget = getAgenticConfigDir();
+          if (!this._didPlanBudgetBootstrap) {
+            this._didPlanBudgetBootstrap = true;
+            planBudgetRuntime.ensureFirstRunBootstrap({
+              configDir: cfgDirForBudget,
+              stateDir: this.stateDir,
+              email: activeProfForBudget?.email || null,
+              cfg: cfgForBudget,
+            });
+          }
           const pbStateForBudget =
             planBudgetRuntime.readJsonSafe(path.join(cfgDirForBudget, "plan-budget-state.json")) || {};
           const appStoragePathForBudget = planBudgetRuntime.getDefaultAppStoragePath();
@@ -12522,7 +12531,10 @@ class AccountProxyManager {
             stateDir: this.stateDir,
             email: activeProfForBudget?.email || null,
             activeProfile: activeNameForBudget,
-            activeProfilePlan: activeProfForBudget?.plan || null,
+            activeProfilePlan:
+              activeProfForBudget?.plan ||
+              (statusForBudget.activeProfile === activeNameForBudget ? statusForBudget.activePlan : null) ||
+              null,
           });
           if (!this.planRequestCoalescer) {
             this.planRequestCoalescer = planBudgetRuntime.createRequestCoalescer({ ttlMs: 2_000 });

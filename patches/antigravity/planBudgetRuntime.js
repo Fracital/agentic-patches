@@ -959,10 +959,12 @@ function buildRequestCoalesceKey({ account = "", model = "", path: reqPath = "",
 
 /**
  * Compute real utilization fraction for the target account + model.
- * Priority 1: Live cached v1internal:retrieveUserQuota per-model remainingFraction (0 AI quota cost, read-only).
- * Priority 2: Local accumulated per-account rolling-window spend in plan-budget-state.json.
- * Priority 3: Last known utilization for this account in plan-budget-state.json.
- * Priority 4: Deterministic conservative fallback (0.25) so utilization is never a silent 0 that disables escalation.
+ * Priority 1: Live cached rolling 5h & weekly quota buckets (groups[].buckets[] from /account/usage / retrieveUserQuotaSummary).
+ *             Uses the tightest (highest utilization) valid window; skips disabled/missing buckets without fabricating 0 or 100%.
+ * Priority 2: Live cached v1internal:retrieveUserQuota per-model remainingFraction (0 AI quota cost, read-only).
+ * Priority 3: Local accumulated per-account rolling-window spend in plan-budget-state.json.
+ * Priority 4: Last known utilization for this account in plan-budget-state.json.
+ * Priority 5: Deterministic conservative fallback (0.25) so utilization is never a silent 0 that disables escalation.
  */
 function computeEffectiveUtilization({
   quotaCache = null,
@@ -980,39 +982,92 @@ function computeEffectiveUtilization({
     .filter(Boolean);
   const accountKey = acctCandidates[0] || "default";
 
-  // 1. Live cached v1internal:retrieveUserQuota per-model bucket (no refresh, 0 AI quota cost)
+  // Match target account in local quotaCache (read-only, 0 AI quota cost, no refresh)
   const accounts = quotaCache?.data?.accounts;
-  if (Array.isArray(accounts) && cleanModel) {
-    const matchedAcct =
-      accounts.find((a) => {
+  const matchedAcct = Array.isArray(accounts)
+    ? accounts.find((a) => {
         if (!a || a.error) return false;
         const aName = String(a.name || "").trim().toLowerCase();
         const aEmail = String(a.email || "").trim().toLowerCase();
         return acctCandidates.some((c) => c === aName || c === aEmail);
-      }) ||
-      (accounts.length === 1 && !accounts[0]?.error ? accounts[0] : null);
-    if (matchedAcct && Array.isArray(matchedAcct.models)) {
-      const matchedModel = matchedAcct.models.find(
-        (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
-      );
-      if (
-        matchedModel &&
-        typeof matchedModel.remainingFraction === "number" &&
-        Number.isFinite(matchedModel.remainingFraction)
-      ) {
-        const resetMs = matchedModel.resetTime ? Date.parse(matchedModel.resetTime) : 0;
-        const expired = Number.isFinite(resetMs) && resetMs > 0 && resetMs <= nowMs;
-        if (!expired) {
-          const remaining = Math.max(0, Math.min(1, matchedModel.remainingFraction));
-          const util = Math.max(0, Math.min(1, 1 - remaining));
-          return {
-            utilizationFraction: Number(util.toFixed(4)),
-            source: "retrieveUserQuota",
-            remainingFraction: remaining,
-            resetTime: matchedModel.resetTime || null,
-            accountKey,
-          };
-        }
+      }) || (accounts.length === 1 && !accounts[0]?.error ? accounts[0] : null)
+    : null;
+
+  // 1. Rolling 5h / weekly quota buckets (groups[].buckets[]) — never fabricate missing/disabled buckets
+  if (matchedAcct && Array.isArray(matchedAcct.groups) && matchedAcct.groups.length > 0) {
+    const isThirdParty = /(?:claude|gpt|sonnet|opus|haiku|3p)/i.test(cleanModel);
+    const groupRe = isThirdParty ? /claude|gpt|third[- ]?party|3p/i : /gemini/i;
+    const candidateGroups = cleanModel
+      ? [
+          matchedAcct.groups.find((g) => g && groupRe.test(String(g.displayName || ""))),
+          matchedAcct.groups.find((g) => g && /all models/i.test(String(g.displayName || ""))),
+        ].filter(Boolean)
+      : matchedAcct.groups.filter(Boolean);
+
+    const validWindows = [];
+    for (const grp of candidateGroups) {
+      if (!Array.isArray(grp.buckets)) continue;
+      for (const b of grp.buckets) {
+        if (!b || b.disabled) continue;
+        if (typeof b.remainingFraction !== "number" || !Number.isFinite(b.remainingFraction)) continue;
+        const resetMs = b.resetTime ? Date.parse(b.resetTime) : 0;
+        if (Number.isFinite(resetMs) && resetMs > 0 && resetMs <= nowMs) continue;
+        const rawWin = String(b.window || b.windowId || b.displayName || b.label || "").toLowerCase();
+        const winKind = /5h|five[- ]?hour|session/.test(rawWin)
+          ? "5h"
+          : /weekly|week|7d/.test(rawWin)
+            ? "weekly"
+            : rawWin || "bucket";
+        const remaining = Math.max(0, Math.min(1, b.remainingFraction));
+        const util = Math.max(0, Math.min(1, 1 - remaining));
+        validWindows.push({
+          window: winKind,
+          group: String(grp.displayName || ""),
+          remainingFraction: remaining,
+          utilizationFraction: Number(util.toFixed(4)),
+          resetTime: b.resetTime || null,
+        });
+      }
+      if (cleanModel && validWindows.length > 0) break;
+    }
+
+    if (validWindows.length > 0) {
+      validWindows.sort((a, b) => b.utilizationFraction - a.utilizationFraction);
+      const tightest = validWindows[0];
+      return {
+        utilizationFraction: tightest.utilizationFraction,
+        source: "account_usage_buckets",
+        tightestWindow: tightest.window,
+        remainingFraction: tightest.remainingFraction,
+        resetTime: tightest.resetTime,
+        windows: validWindows,
+        accountKey,
+      };
+    }
+  }
+
+  // 2. Live cached v1internal:retrieveUserQuota per-model bucket (no refresh, 0 AI quota cost)
+  if (matchedAcct && cleanModel && Array.isArray(matchedAcct.models)) {
+    const matchedModel = matchedAcct.models.find(
+      (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
+    );
+    if (
+      matchedModel &&
+      typeof matchedModel.remainingFraction === "number" &&
+      Number.isFinite(matchedModel.remainingFraction)
+    ) {
+      const resetMs = matchedModel.resetTime ? Date.parse(matchedModel.resetTime) : 0;
+      const expired = Number.isFinite(resetMs) && resetMs > 0 && resetMs <= nowMs;
+      if (!expired) {
+        const remaining = Math.max(0, Math.min(1, matchedModel.remainingFraction));
+        const util = Math.max(0, Math.min(1, 1 - remaining));
+        return {
+          utilizationFraction: Number(util.toFixed(4)),
+          source: "retrieveUserQuota",
+          remainingFraction: remaining,
+          resetTime: matchedModel.resetTime || null,
+          accountKey,
+        };
       }
     }
   }
@@ -1339,6 +1394,54 @@ function applyPlanBudgetToGenerateRequest({
   };
 }
 
+/**
+ * Lightweight, idempotent first-run self-healing bootstrap.
+ * Ensures plan-budget-state.json exists inside configDir without network,
+ * quota cost, or running overseer/auditor against any live session.
+ * Never writes outside configDir. Fail-open on any error.
+ */
+function ensureFirstRunBootstrap({ configDir = null, stateDir = null, email = null, cfg = null } = {}) {
+  if (!configDir) return { ok: false, skipped: true, reason: "no_config_dir" };
+  try {
+    const dir = path.resolve(configDir);
+    const pbPath = path.join(dir, "plan-budget-state.json");
+    let createdBudgetState = false;
+    if (!fs.existsSync(pbPath)) {
+      const appStoragePath = getDefaultAppStoragePath();
+      const resolved = resolveAccountPlan({
+        cfg: cfg || readJsonSafe(path.join(dir, "config.json")) || {},
+        pbState: {},
+        appStorage: readJsonSafe(appStoragePath),
+        appStoragePath,
+        configPath: path.join(dir, "config.json"),
+        stateDir,
+        email,
+      });
+      const profile = getPlanBudgetProfile(resolved.plan);
+      const initial = {
+        initializedByBootstrap: true,
+        initializedAt: new Date().toISOString(),
+        detectedPlan: {
+          plan: resolved.plan,
+          confidence: resolved.confidence,
+          source: resolved.source,
+          account: resolved.account || null,
+          savingsIntensity: profile.savingsIntensity,
+        },
+        budgetOverrides: {},
+      };
+      fs.mkdirSync(dir, { recursive: true });
+      const tmpPath = `${pbPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(initial, null, 2), "utf8");
+      fs.renameSync(tmpPath, pbPath);
+      createdBudgetState = true;
+    }
+    return { ok: true, configDir: dir, createdBudgetState };
+  } catch {
+    return { ok: false, skipped: true, reason: "bootstrap_error" };
+  }
+}
+
 module.exports = {
   KNOWN_PLANS,
   DEFAULT_PRIMARY_MODEL,
@@ -1363,6 +1466,7 @@ module.exports = {
   buildRequestCoalesceKey,
   computeEffectiveUtilization,
   recordLocalRequestSpend,
+  ensureFirstRunBootstrap,
   computePlanRetryDecision,
   applyPlanBudgetToGenerateRequest,
 };

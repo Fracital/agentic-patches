@@ -1077,6 +1077,70 @@ test("GAP 2 (3B): real utilization from retrieveUserQuota and local spend escala
     });
     assert.equal(fallbackUtil.source, "conservative_fallback");
     assert.equal(fallbackUtil.utilizationFraction, 0.25);
+
+    // 6. Rolling 5h / weekly quota buckets beat per-model signal; tightest window wins
+    const bucketUtil = planBudgetRuntime.computeEffectiveUtilization({
+      quotaCache: {
+        data: {
+          accounts: [
+            {
+              name: "pro-acct",
+              email: "pro@example.com",
+              groups: [
+                {
+                  displayName: "Gemini",
+                  buckets: [
+                    { window: "5h", remainingFraction: 0.65, resetTime: "2099-01-01T05:00:00Z" },
+                    { window: "weekly", remainingFraction: 0.12, resetTime: "2099-01-07T00:00:00Z" },
+                  ],
+                },
+              ],
+              models: [{ modelId: "gemini-4-neon-medium", remainingFraction: 0.9, resetTime: "2099-01-01T00:00:00Z" }],
+            },
+          ],
+        },
+      },
+      profileName: "pro-acct",
+      email: "pro@example.com",
+      modelId: "gemini-4-neon-medium",
+      plan: "Pro",
+      nowMs,
+    });
+    assert.equal(bucketUtil.source, "account_usage_buckets");
+    assert.equal(bucketUtil.tightestWindow, "weekly");
+    assert.equal(bucketUtil.utilizationFraction, 0.88);
+    assert.equal(bucketUtil.windows.length, 2);
+
+    // 7. Missing or disabled buckets MUST NOT fabricate 0% or 100% — must fall through to per-model
+    const missingBucketUtil = planBudgetRuntime.computeEffectiveUtilization({
+      quotaCache: {
+        data: {
+          accounts: [
+            {
+              name: "pro-acct",
+              email: "pro@example.com",
+              groups: [
+                {
+                  displayName: "Gemini",
+                  buckets: [
+                    { window: "5h", disabled: true, remainingFraction: 0 },
+                    { window: "weekly", remainingFraction: null },
+                  ],
+                },
+              ],
+              models: [{ modelId: "gemini-4-neon-medium", remainingFraction: 0.4, resetTime: "2099-01-01T00:00:00Z" }],
+            },
+          ],
+        },
+      },
+      profileName: "pro-acct",
+      email: "pro@example.com",
+      modelId: "gemini-4-neon-medium",
+      plan: "Pro",
+      nowMs,
+    });
+    assert.equal(missingBucketUtil.source, "retrieveUserQuota", "disabled/null buckets must fall through instead of fabricating 0 or 100");
+    assert.equal(missingBucketUtil.utilizationFraction, 0.6);
   } finally {
     sb.cleanup();
   }

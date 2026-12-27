@@ -16,5 +16,6 @@
   "tests/updateGuard.test.mjs",
   "tests/efficiencySystem.test.mjs",
   "tests/swarmEfficiencyIntegration.test.mjs",
-  "tests/planBudgetSystem.test.mjs"
+  "tests/planBudgetSystem.test.mjs",
+  "tests/unifiedApplySetup.test.mjs"
 ]
