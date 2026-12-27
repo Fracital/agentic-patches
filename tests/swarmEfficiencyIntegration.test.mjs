@@ -22,6 +22,7 @@ import {
 import {
   assertIsolatedTestEnv,
   createIsolatedTestProfile,
+  createLiveTurnBudget,
 } from "../core/test-profile-isolation.mjs";
 
 function makeTempDir(prefix = "agy-swarm-eff-") {
@@ -190,10 +191,15 @@ test("test-profile isolation enforces sandboxed paths by default and blocks real
     assert.equal(check.isolated, true);
     assert.equal(sandbox.env.AGY_TEST_ACCOUNT_MODE, "isolated-test");
 
-    // Attempting to run against real-account config dir without opt-out throws
+    // Attempting to run against real-account config dir or ref profile dir without opt-out throws
     const realConfigDir = path.join(os.homedir(), "AppData", "Roaming", "agentic-patches");
     assert.throws(
       () => assertIsolatedTestEnv({ AGENTIC_PATCHES_CONFIG_DIR: realConfigDir }),
+      /real account|isolated test profile/i
+    );
+    const refProfileDir = path.join(os.homedir(), "AppData", "Local", "agy-ref", "user-data");
+    assert.throws(
+      () => assertIsolatedTestEnv({ AGY_USER_DATA_DIR: refProfileDir }),
       /real account|isolated test profile/i
     );
 
@@ -220,10 +226,61 @@ test("accountProxy exposes read-only /_agy/efficiency/status route for swarm UI 
   );
 });
 
-test("live authenticated cloud-code turn on ref install is skipped until authenticated test profile is provided", (t) => {
+test("live-turn quota budget counter hard-stops mocked client past MAX_LIVE_TURNS (0 live turns)", () => {
+  const budget = createLiveTurnBudget(2);
+  let mockedCalls = 0;
+  const callWithBudget = (model, endpoint) => {
+    budget.consume({ model, endpoint });
+    mockedCalls += 1;
+    return { ok: true, turn: mockedCalls };
+  };
+
+  assert.equal(callWithBudget("flash_lite", "ref-proxy:58635").turn, 1);
+  assert.equal(callWithBudget("flash_lite", "ref-proxy:58635").turn, 2);
+  assert.equal(budget.consumed, 2);
+  assert.equal(budget.remaining(), 0);
+
+  assert.throws(
+    () => callWithBudget("flash_lite", "ref-proxy:58635"),
+    /Live turn quota budget exceeded: attempted turn 3 with hard cap 2/
+  );
+  assert.equal(mockedCalls, 2, "mocked client must never be invoked past the hard cap");
+});
+
+test("live authenticated cloud-code turn on ref install is skipped until authenticated test profile is provided", async (t) => {
   if (process.env.AGY_REF_TEST_PROFILE_AUTHENTICATED !== "1") {
     t.skip("requires authenticated test profile");
     return;
   }
-  assert.ok(true);
+  const maxTurns = Number(process.env.AGY_LIVE_MAX_TURNS || 2);
+  const budget = createLiveTurnBudget(maxTurns);
+  const proxyPort = Number(process.env.AGY_REF_PROXY_PORT || 0);
+  assert.ok(proxyPort > 0 && proxyPort !== 64036 && proxyPort !== 64037 && proxyPort !== 64038, "must target ref proxy port, never main install ports");
+
+  // Local HTTP check (0 quota): verify /_agy/efficiency/status on ref proxy
+  const statusRes = await fetch(`http://127.0.0.1:${proxyPort}/_agy/efficiency/status`);
+  assert.equal(statusRes.status, 200, "ref proxy must serve /_agy/efficiency/status");
+  const statusJson = await statusRes.json();
+  assert.equal(statusJson.ok, true);
+
+  // Live canary turn (consumes 1 turn from hard budget, 0 retries)
+  if (process.env.AGY_REF_LIVE_TURN_ENDPOINT) {
+    const model = process.env.AGY_REF_LIVE_MODEL || "gemini-2.5-flash";
+    const canaryToken = process.env.AGY_REF_CANARY_TOKEN || "[EFF-CANARY-7F3A]";
+    budget.consume({ model, endpoint: process.env.AGY_REF_LIVE_TURN_ENDPOINT });
+    const turnRes = await fetch(process.env.AGY_REF_LIVE_TURN_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        request: {
+          contents: [{ role: "user", parts: [{ text: "Say pong." }] }],
+        },
+      }),
+    });
+    assert.equal(turnRes.status, 200, `live turn failed with HTTP ${turnRes.status} (0 retries)`);
+    const bodyText = await turnRes.text();
+    assert.ok(bodyText.includes(canaryToken), `live reply must echo canary token ${canaryToken}`);
+  }
+  assert.ok(budget.consumed <= maxTurns);
 });

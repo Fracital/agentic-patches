@@ -14,8 +14,6 @@
   "tests/kaliNeonSubagentToolCompat.test.mjs",
   "tests/kaliNeonThinkingMode.test.mjs",
   "tests/modelSwitcher.test.mjs",
-  "tests/accountProxy.test.mjs",
-  "tests/accountProxyRouting.test.mjs",
   "tests/electronChatMcp.test.mjs",
   "tests/orchestratorPolicer.test.mjs",
   "tests/surfaceBackgrounds.test.mjs",

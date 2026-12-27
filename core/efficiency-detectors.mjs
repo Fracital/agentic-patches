@@ -213,7 +213,12 @@ export function detectInefficienciesInTranscript(events, opts = {}) {
   for (const item of timeline) {
     if (!item.targetPath) continue;
     if (WRITE_TOOLS.has(item.toolName)) {
-      readPaths.delete(item.targetPath);
+      const prefix = `${item.targetPath}:`;
+      for (const key of [...readPaths.keys()]) {
+        if (key === item.targetPath || key.startsWith(prefix)) {
+          readPaths.delete(key);
+        }
+      }
       continue;
     }
     if (READ_TOOLS.has(item.toolName)) {

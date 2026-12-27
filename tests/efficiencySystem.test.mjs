@@ -362,6 +362,36 @@ test("all 8 machine-checkable inefficiency detectors fire on real transcript.jso
   }
 });
 
+test("redundant_file_reread invalidates on intervening edit: read->edit->read does NOT fire, read->read DOES fire", () => {
+  const eventsReadEditRead = [
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-27T18:00:00Z", tool_calls: [{ name: "read_file", args: { Path: "c:/repo/src/a.js" } }] },
+    { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-27T18:00:01Z", content: "v1" },
+    { step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-27T18:00:02Z", tool_calls: [{ name: "edit_file", args: { Path: "c:/repo/src/a.js", Target: "v1", Replacement: "v2" } }] },
+    { step_index: 4, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-27T18:00:03Z", content: "edited" },
+    { step_index: 5, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-27T18:00:04Z", tool_calls: [{ name: "read_file", args: { Path: "c:/repo/src/a.js" } }] },
+    { step_index: 6, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-27T18:00:05Z", content: "v2" },
+  ];
+  const findingsOk = detectInefficienciesInTranscript(eventsReadEditRead, { agentId: "a-ok" });
+  assert.equal(
+    findingsOk.some((f) => f.category === "redundant_file_reread"),
+    false,
+    "read -> edit -> read MUST NOT fire redundant_file_reread"
+  );
+
+  const eventsReadRead = [
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-27T18:00:00Z", tool_calls: [{ name: "read_file", args: { Path: "c:/repo/src/b.js" } }] },
+    { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-27T18:00:01Z", content: "v1" },
+    { step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-27T18:00:02Z", tool_calls: [{ name: "read_file", args: { Path: "c:/repo/src/b.js" } }] },
+    { step_index: 4, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-27T18:00:03Z", content: "v1" },
+  ];
+  const findingsBad = detectInefficienciesInTranscript(eventsReadRead, { agentId: "a-bad" });
+  assert.equal(
+    findingsBad.some((f) => f.category === "redundant_file_reread"),
+    true,
+    "read -> read with no intervening edit MUST fire redundant_file_reread"
+  );
+});
+
 test("improvement engine: dedupe, auto-accept, reject, disable, cap/pruning, decay, write-back, rollback, and runtime prompt injection", () => {
   const cfgDir = makeTempDir();
   try {

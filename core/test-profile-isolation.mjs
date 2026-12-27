@@ -15,6 +15,7 @@ export function getRealAccountSensitivePaths(opts = {}) {
     path.join(appData, "agentic-patches"),
     path.join(appData, "Antigravity"),
     path.join(localAppData, "agy-account"),
+    path.join(localAppData, "agy-ref"),
     path.join(localAppData, "antigravity-patch"),
     path.join(localAppData, "Programs", "antigravity"),
   ];
@@ -114,3 +115,48 @@ export function assertIsolatedTestEnv(envObj = process.env, opts = {}) {
     violations: [],
   };
 }
+
+/**
+ * Hard-enforced live-turn quota budget counter for authenticated throwaway-profile tests.
+ * Prevents runaway quota burn by throwing BEFORE a network call when consumed >= maxTurns.
+ */
+export function createLiveTurnBudget(maxTurns = 2) {
+  const cap = Number.isFinite(Number(maxTurns)) ? Math.max(0, Math.floor(Number(maxTurns))) : 2;
+  let consumed = 0;
+  const history = [];
+
+  return {
+    maxTurns: cap,
+    get consumed() {
+      return consumed;
+    },
+    remaining() {
+      return Math.max(0, cap - consumed);
+    },
+    consume(meta = {}) {
+      if (consumed >= cap) {
+        throw new Error(
+          `Live turn quota budget exceeded: attempted turn ${consumed + 1} with hard cap ${cap} (model=${meta.model || "unknown"}, endpoint=${meta.endpoint || "unknown"})`
+        );
+      }
+      consumed += 1;
+      const entry = {
+        turn: consumed,
+        model: String(meta.model || "unknown"),
+        endpoint: String(meta.endpoint || "unknown"),
+        at: new Date().toISOString(),
+      };
+      history.push(entry);
+      return entry;
+    },
+    summary() {
+      return {
+        maxTurns: cap,
+        consumed,
+        remaining: Math.max(0, cap - consumed),
+        history: [...history],
+      };
+    },
+  };
+}
+
