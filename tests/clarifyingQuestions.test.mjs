@@ -1246,3 +1246,54 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   const resolved4 = await p4.promise;
   assert.equal(resolved4.skipped, false, "acked entry must still be answerable within its fresh post-ack window");
 });
+
+test("Per-install proxy port resolution & anchored ASAR capability skew detection", async () => {
+  const os = await import("node:os");
+  const { syncRuntimePatchDir, checkAsarCustomPatchesSkew } = await import("../patches/antigravity/index.mjs");
+  const { writeAsar } = await import("../core/asar.mjs");
+  const mainLive = require(path.join(REPO_ROOT, "patches/antigravity/mainLive.js"));
+
+  // 1. syncRuntimePatchDir must NOT bake a hardcoded port literal into shared live.js
+  const tmpPatchDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-patch-port-"));
+  try {
+    syncRuntimePatchDir(tmpPatchDir);
+    const builtLiveJs = fs.readFileSync(path.join(tmpPatchDir, "live.js"), "utf8");
+    assert.ok(
+      !/window\.__agyDiscoveredProxyPort\s*=\s*\d+/.test(builtLiveJs),
+      "shared live.js must never bake a hardcoded per-install proxy port"
+    );
+
+    // 2. Two independent main processes with different ports each resolve THEIR OWN port via globalThis.__agyLiveCloudCodePort
+    const prevPort = globalThis.__agyLiveCloudCodePort;
+    try {
+      globalThis.__agyLiveCloudCodePort = 61622;
+      assert.equal(await mainLive.readAccountProxyPortAsync(), 61622, "install A must resolve its own live cloudCodePort 61622");
+      globalThis.__agyLiveCloudCodePort = 65471;
+      assert.equal(await mainLive.readAccountProxyPortAsync(), 65471, "install B must resolve its own live cloudCodePort 65471");
+    } finally {
+      globalThis.__agyLiveCloudCodePort = prevPort;
+    }
+
+    // 3. Anchored capability check must NOT be fooled by comments mentioning capability names
+    const fakeAsarPath = path.join(tmpPatchDir, "fake.asar");
+    const commentOnlyJs = Buffer.from(
+      "// comment mentioning __agySupportsAskUserAuth, x-agy-ask-user-token, and askUserQuestion.js\nmodule.exports = {};\n",
+      "utf8"
+    );
+    writeAsar(
+      fakeAsarPath,
+      { files: { dist: { files: { "customPatches.js": { size: commentOnlyJs.length, offset: "0" } } } } },
+      [commentOnlyJs]
+    );
+    const repoCpPath = path.join(REPO_ROOT, "patches/antigravity/customPatches.js");
+    const skew = checkAsarCustomPatchesSkew(fakeAsarPath, repoCpPath);
+    assert.equal(skew.drifted, true);
+    assert.deepEqual(
+      skew.missingCapabilities,
+      ["__agySupportsAskUserAuth", "x-agy-ask-user-token", "askUserQuestion.js"],
+      "comments mentioning capability names must not fool anchored capability regexes"
+    );
+  } finally {
+    fs.rmSync(tmpPatchDir, { recursive: true, force: true });
+  }
+});

@@ -131,6 +131,10 @@ function resolveAccountProxyJsonPath() {
 }
 
 async function readAccountProxyPortAsync() {
+  const livePort = Number(globalThis.__agyLiveCloudCodePort || 0);
+  if (Number.isInteger(livePort) && livePort > 0 && livePort < 65536) {
+    return livePort;
+  }
   const proxyPath = resolveAccountProxyJsonPath();
   try {
     const st = await fs.promises.stat(proxyPath);
@@ -2187,6 +2191,7 @@ module.exports = {
   TRANSIENT_RECONNECT_MAX_ATTEMPTS,
   TRANSIENT_RECONNECT_DELAY_MS,
   extractSafeHubPath,
+  readAccountProxyPortAsync,
   forwardProxyApiHttp,
   installProxyApiIpcBridge,
   injectSwarmCssIntoPluginFrames,

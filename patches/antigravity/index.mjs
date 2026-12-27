@@ -163,24 +163,10 @@ function discoverHubServerLanguageServers() {
   return found;
 }
 
-/** Read the local account proxy port from proxy.json if present so live.js works across origins without restart. */
-function readLocalProxyDiscoveryPort() {
-  const home = process.env.HOME || os.homedir();
-  const stateDir =
-    process.env.AGY_ACCOUNT_STATE_DIR ||
-    process.env.AGY_STATE_DIR ||
-    (process.platform === "win32"
-      ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account")
-      : path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account"));
-  try {
-    const info = JSON.parse(fs.readFileSync(path.join(stateDir, "proxy.json"), "utf8"));
-    const port = Number(info?.port);
-    if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
-  } catch {}
-  return null;
-}
-
-/** Sync live.js (with domBus.js, conversationStore.js, themePresets.js, backgrounds.js, tabStrip.js, tabAutocomplete.js, multiMonitorUi.js, and voiceAgentUi.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
+/** Sync live.js (with domBus.js, conversationStore.js, themePresets.js, backgrounds.js, tabStrip.js, tabAutocomplete.js, multiMonitorUi.js, voiceAgentUi.js, and askUserQuestion.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR.
+ * Note: Proxy ports are NEVER baked into shared live.js because multiple Antigravity installs share PATCH_DIR;
+ * each main process injects its own live mgr.cloudCodePort at executeJavaScript time and via globalThis.__agyLiveCloudCodePort.
+ */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
@@ -190,10 +176,6 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
       const parts = [];
-      const discoveredPort = readLocalProxyDiscoveryPort();
-      if (discoveredPort !== null) {
-        parts.push(Buffer.from(`window.__agyDiscoveredProxyPort = ${discoveredPort};\n`));
-      }
       for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js", "cosUi.js", "voiceAgentUi.js", "askUserQuestion.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {
@@ -376,7 +358,7 @@ export function registerKaliMcp(opts = {}) {
   return { filePath, serverName, updated: true, preserved: false };
 }
 
-function checkAsarCustomPatchesSkew(asarPath, repoCustomPatchesPath) {
+export function checkAsarCustomPatchesSkew(asarPath, repoCustomPatchesPath) {
   try {
     if (!fs.existsSync(asarPath) || !fs.existsSync(repoCustomPatchesPath)) return null;
     const parsed = readAsar(asarPath);
@@ -392,8 +374,14 @@ function checkAsarCustomPatchesSkew(asarPath, repoCustomPatchesPath) {
     if (asarBuf.equals(repoBuf)) return { drifted: false, missingCapabilities: [] };
     const asarTxt = asarBuf.toString("utf8");
     const repoTxt = repoBuf.toString("utf8");
-    const trackedCaps = ["__agySupportsAskUserAuth", "x-agy-ask-user-token", "askUserQuestion.js"];
-    const missingCapabilities = trackedCaps.filter((cap) => repoTxt.includes(cap) && !asarTxt.includes(cap));
+    const trackedCaps = [
+      { name: "__agySupportsAskUserAuth", re: /\.__agySupportsAskUserAuth\s*=\s*true\b/ },
+      { name: "x-agy-ask-user-token", re: /\[["']x-agy-ask-user-token["']\]\s*=/ },
+      { name: "askUserQuestion.js", re: /filename\s*!==\s*["']askUserQuestion\.js["']/ },
+    ];
+    const missingCapabilities = trackedCaps
+      .filter((cap) => cap.re.test(repoTxt) && !cap.re.test(asarTxt))
+      .map((cap) => cap.name);
     return {
       drifted: true,
       asarBytes: asarBuf.length,
@@ -440,25 +428,16 @@ export function applyAntigravityPatches(opts = {}) {
         asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
       } catch (err) {
         if (opts.asarPath) throw err;
+        console.warn(
+          `[antigravity] WARNING: failed to rebuild app.asar (${inst.asarPath}): ${err?.message || err}. ` +
+            `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' to sync app.asar.`
+        );
         asarResults.push({
           status: "error",
           asarPath: inst.asarPath,
           patched: false,
           error: err.message,
         });
-      }
-      const skew = checkAsarCustomPatchesSkew(inst.asarPath, customPatchesPath);
-      if (skew?.drifted) {
-        const capMsg =
-          skew.missingCapabilities && skew.missingCapabilities.length > 0
-            ? ` Missing capabilities in ASAR: ${skew.missingCapabilities.join(", ")}.`
-            : "";
-        const sizeMsg =
-          skew.asarBytes !== undefined ? ` (ASAR=${skew.asarBytes}B vs repo=${skew.repoBytes}B)` : "";
-        console.warn(
-          `[antigravity] WARNING: app.asar/dist/customPatches.js (${inst.asarPath}) differs from repo${sizeMsg}.${capMsg} ` +
-            `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' to sync app.asar.`
-        );
       }
       try {
         patchChromeDevtoolsBrowserManager(inst.resourcesDir);
@@ -472,6 +451,24 @@ export function applyAntigravityPatches(opts = {}) {
         lsCustomModelsResults.push(runCustomModelsPatch(inst.languageServerPath));
         try { runOAuthEndpointRestore(inst.languageServerPath); } catch {}
       }
+    } else {
+      console.warn(
+        `[antigravity] WARNING: --live-only skipped rebuilding app.asar (${inst.asarPath}). ` +
+          `Hot-loaded PATCH_DIR files were synced; re-run without --live-only when Antigravity is closed to update app.asar.`
+      );
+    }
+    const skew = checkAsarCustomPatchesSkew(inst.asarPath, customPatchesPath);
+    if (skew?.drifted) {
+      const capMsg =
+        skew.missingCapabilities && skew.missingCapabilities.length > 0
+          ? ` Missing capabilities in ASAR: ${skew.missingCapabilities.join(", ")}.`
+          : "";
+      const sizeMsg =
+        skew.asarBytes !== undefined ? ` (ASAR=${skew.asarBytes}B vs repo=${skew.repoBytes}B)` : "";
+      console.warn(
+        `[antigravity] WARNING: app.asar/dist/customPatches.js (${inst.asarPath}) differs from repo${sizeMsg}.${capMsg} ` +
+          `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' to sync app.asar.`
+      );
     }
   }
 

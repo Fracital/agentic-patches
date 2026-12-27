@@ -3225,7 +3225,7 @@ async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch 
       if (Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) {
         await withTimeout(
           hubContents.executeJavaScript(
-            `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,
+            `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}"; window.__agyDiscoveredProxyPort = ${localPort};`,
             true
           ),
           LIVE_IPC_TIMEOUT_MS,

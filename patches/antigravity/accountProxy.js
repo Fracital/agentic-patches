@@ -3535,9 +3535,13 @@ class AccountProxyManager {
     this.startPromise = null;
     this.cloudCodeServer = null;
     this.apiServer = null;
+    const prevCloudCodePort = this.cloudCodePort;
     this.port = 0;
     this.cloudCodePort = 0;
     this.apiServerPort = 0;
+    if (prevCloudCodePort && globalThis.__agyLiveCloudCodePort === prevCloudCodePort) {
+      globalThis.__agyLiveCloudCodePort = 0;
+    }
 
     this.autoSwitch = true;
     this.activeProfileOverride = null;
@@ -5704,6 +5708,7 @@ class AccountProxyManager {
       this.cloudCodePort = this.cloudCodeServer.address().port;
       this.apiServerPort = this.apiServer.address().port;
       this.port = this.cloudCodePort;
+      globalThis.__agyLiveCloudCodePort = this.cloudCodePort;
       this.isDaemon = isDaemon;
       this.started = true;
       // Do not clobber a live headless daemon's proxy.json when a transient desktop
@@ -5770,9 +5775,13 @@ class AccountProxyManager {
     await Promise.all([closeServer(this.cloudCodeServer), closeServer(this.apiServer)]);
     this.cloudCodeServer = null;
     this.apiServer = null;
+    const prevCloudCodePort = this.cloudCodePort;
     this.port = 0;
     this.cloudCodePort = 0;
     this.apiServerPort = 0;
+    if (prevCloudCodePort && globalThis.__agyLiveCloudCodePort === prevCloudCodePort) {
+      globalThis.__agyLiveCloudCodePort = 0;
+    }
     this.started = false;
     this.startPromise = null;
     try {
