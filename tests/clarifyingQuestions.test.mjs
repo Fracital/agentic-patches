@@ -1666,11 +1666,147 @@ test("Regression Bug 2: multi-question Next advances to Q2 without wrapping to Q
   assert.equal(continueBtn.textContent, "Continue");
   continueBtn.click();
 
-  // Picker must close immediately and MUST NOT re-open at Q1 on subsequent poll ticks even after POST error!
+  // Picker must close immediately and MUST NOT re-open at Q1 on subsequent poll ticks even after 404!
   assert.equal(bodyChildren.length, 0, "picker must close after answering final question");
   await new Promise((r) => setTimeout(r, 250));
   const reopenedCount = bodyChildren.length;
   mod.stopAskUserPolling();
   assert.ok(answerPostCalls >= 1, "answer POST must have been attempted");
-  assert.equal(reopenedCount, 0, "picker must NEVER re-open at Q1 after the user answered all questions");
+  assert.equal(reopenedCount, 0, "picker must NEVER re-open at Q1 after 404 (entry gone server-side)");
+
+  // Transient failure (HTTP 503) must preserve currentIdx (Q2, NOT Q1!), show Retry affordance, and succeed on retry
+  let transientAttempts = 0;
+  let finalSubmittedAnswers = null;
+  mod.startAskUserPolling({
+    apiFetch: async (apiPath, opts) => {
+      if (apiPath.startsWith("/_agy/ask-user/pending")) {
+        return {
+          ok: true,
+          pending: [{ id: "auq_2q_transient", conversationId: "conv-2q", questions: twoQuestions, acked: false }],
+        };
+      }
+      if (apiPath === "/_agy/ask-user/answer") {
+        transientAttempts += 1;
+        if (transientAttempts <= 2) throw new Error("HTTP 503");
+        finalSubmittedAnswers = opts?.body?.answers || null;
+        return { ok: true };
+      }
+      return { ok: true };
+    },
+    getConversationId: () => "conv-2q",
+    intervalMs: 5000,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(bodyChildren.length, 1);
+  // Advance Q1 -> Q2 and submit
+  findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0].click();
+  findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0].click();
+  // Wait for 1st attempt + 150ms backoff retry -> re-opens at Q2 (NOT Q1!) with visible error + Retry button
+  await new Promise((r) => setTimeout(r, 260));
+  assert.equal(bodyChildren.length, 1, "transient failure must re-open picker so question is not stranded");
+  const retryQ2Texts = findAll(bodyChildren[0], (n) => typeof n.textContent === "string" && n.textContent.includes("Which data?"));
+  assert.equal(retryQ2Texts.length, 1, "transient failure must re-open at SAME index Q2 (NOT Q1)");
+  const errBanner = findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-error"] === "1");
+  assert.equal(errBanner.length, 1, "transient failure must render visible error state");
+  const retryBtn = findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+  assert.equal(retryBtn.textContent, "Retry");
+  // Click Retry -> 3rd attempt succeeds, picker closes permanently
+  retryBtn.click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(bodyChildren.length, 0, "successful Retry must close picker permanently");
+  assert.ok(finalSubmittedAnswers && finalSubmittedAnswers.q1 && finalSubmittedAnswers.q2, "Retry must submit preserved answers");
+  mod.stopAskUserPolling();
+
+  // Enter key with focused option advances Q1 -> Q2, and transient empty activeCid does NOT tear down picker or reset index
+  const keydownListeners = [];
+  fakeDoc.addEventListener = (ev, fn) => { if (ev === "keydown") keydownListeners.push(fn); };
+  fakeDoc.removeEventListener = (ev, fn) => {
+    const idx = keydownListeners.indexOf(fn);
+    if (idx >= 0) keydownListeners.splice(idx, 1);
+  };
+  let transientCid = "conv-transient";
+  mod.startAskUserPolling({
+    apiFetch: async (apiPath) => {
+      if (apiPath.startsWith("/_agy/ask-user/pending")) {
+        return {
+          ok: true,
+          pending: [{ id: "auq_enter_transient", conversationId: "conv-transient", questions: twoQuestions, acked: false }],
+        };
+      }
+      return { ok: true };
+    },
+    getConversationId: () => transientCid,
+    intervalMs: 150,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(bodyChildren.length, 1, "normal chat-A entry must render in chat A");
+  const enterOpts = findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+  enterOpts[1].click();
+  assert.equal(fakeDoc.activeElement, findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-option"] === "1")[1], "option click must preserve focus");
+  // Press Enter while option is focused -> must advance to Q2!
+  for (const fn of [...keydownListeners]) fn({ key: "Enter", preventDefault() {}, stopPropagation() {} });
+  assert.equal(
+    findAll(bodyChildren[0], (n) => typeof n.textContent === "string" && n.textContent.includes("Which data?")).length,
+    1,
+    "Enter with option focused must advance from Q1 to Q2"
+  );
+  // Transient empty activeCid during React re-render -> picker must stay open at Q2 (NOT torn down, NOT reset to Q1)
+  transientCid = "";
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(bodyChildren.length, 1, "transient empty activeCid must NOT tear down open picker");
+  assert.equal(
+    findAll(bodyChildren[0], (n) => typeof n.textContent === "string" && n.textContent.includes("Which data?")).length,
+    1,
+    "transient empty activeCid must NOT reset picker back to Q1"
+  );
+  mod.stopAskUserPolling();
+});
+
+test("Per-install PATCH_DIR isolation & *-ref safety filter: excludes antigravity-ref by default and bakes isolated BAKED_PATCH_DIR without false skew", async () => {
+  const os = await import("node:os");
+  const {
+    filterAntigravityInstallations,
+    bakeCustomPatchesForInstall,
+    checkAsarCustomPatchesSkew,
+  } = await import("../patches/antigravity/index.mjs");
+  const { writeAsar } = await import("../core/asar.mjs");
+
+  const installs = [
+    { resourcesDir: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity\\resources", asarPath: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity\\resources\\app.asar" },
+    { resourcesDir: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity-ref\\resources", asarPath: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity-ref\\resources\\app.asar" },
+  ];
+
+  // Default filter excludes *-ref
+  const def = filterAntigravityInstallations(installs);
+  assert.equal(def.targeted.length, 1);
+  assert.equal(def.targeted[0].resourcesDir, installs[0].resourcesDir);
+  assert.equal(def.excluded.length, 1);
+  assert.equal(def.excluded[0].dirName, "antigravity-ref");
+  assert.match(def.excluded[0].reason, /\*-ref safety guard/);
+
+  // Explicit --install antigravity excludes antigravity-ref as operator request
+  const explicit = filterAntigravityInstallations(installs, { includeInstalls: ["antigravity"] });
+  assert.equal(explicit.targeted.length, 1);
+  assert.equal(explicit.excluded.length, 1);
+  assert.equal(explicit.excluded[0].reason, "excluded by operator request");
+
+  // Baking isolated BAKED_PATCH_DIR into customPatches.js must not trigger false ASAR skew
+  const repoCpPath = path.join(REPO_ROOT, "patches/antigravity/customPatches.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-iso-"));
+  try {
+    const isolatedDir = path.join(tmpDir, "antigravity-patch-antigravity");
+    const bakedSrc = bakeCustomPatchesForInstall(repoCpPath, isolatedDir);
+    assert.ok(bakedSrc.includes(`const BAKED_PATCH_DIR = ${JSON.stringify(path.resolve(isolatedDir))};`));
+    const bakedBuf = Buffer.from(bakedSrc, "utf8");
+    const bakedAsarPath = path.join(tmpDir, "baked.asar");
+    writeAsar(
+      bakedAsarPath,
+      { files: { dist: { files: { "customPatches.js": { size: bakedBuf.length, offset: "0" } } } } },
+      [bakedBuf]
+    );
+    const skew = checkAsarCustomPatchesSkew(bakedAsarPath, repoCpPath);
+    assert.equal(skew.drifted, false, "baked per-install BAKED_PATCH_DIR must not trigger false ASAR skew");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

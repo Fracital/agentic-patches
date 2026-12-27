@@ -982,7 +982,7 @@
     activePickerConversationId = "";
   }
 
-  function openAskUserQuestionPicker({ id = "", conversationId = "", questions = [], onSubmit, onSkip, anchorEl = null } = {}) {
+  function openAskUserQuestionPicker({ id = "", conversationId = "", questions = [], onSubmit, onSkip, anchorEl = null, initialIdx = 0, initialAnswers = null, errorMessage = "" } = {}) {
     if (typeof document === "undefined") return null;
     const valid = validateQuestions(questions);
     if (valid.length === 0) return null;
@@ -1000,9 +1000,12 @@
         answers[q.id] = def;
         defaultAnswers[q.id] = def;
       }
+      if (initialAnswers && typeof initialAnswers === "object" && Object.prototype.hasOwnProperty.call(initialAnswers, q.id)) {
+        answers[q.id] = initialAnswers[q.id];
+      }
     }
 
-    let currentIdx = 0;
+    let currentIdx = Math.max(0, Math.min(valid.length - 1, Math.floor(Number(initialIdx) || 0)));
     const pop = document.createElement("div");
     pop.setAttribute("role", "dialog");
     pop.setAttribute("aria-label", "Clarifying questions");
@@ -1029,15 +1032,18 @@
     const finishSubmit = () => {
       if (submitted) return;
       submitted = true;
+      // Mark completed BEFORE closing so no poll tick can race-reopen while POST is in flight.
+      markCompletedQuestionId(id);
       closeAskUserQuestionPicker();
       if (typeof onSubmit === "function") {
-        onSubmit({ id, answers, skipped: false, formatted: formatAnswersForModel(valid, answers, { skipped: false }) });
+        onSubmit({ id, answers, skipped: false, currentIdx, formatted: formatAnswersForModel(valid, answers, { skipped: false }) });
       }
     };
 
     const finishSkip = () => {
       if (submitted) return;
       submitted = true;
+      markCompletedQuestionId(id);
       closeAskUserQuestionPicker();
       if (typeof onSkip === "function") {
         onSkip({ id, answers: {}, skipped: true, formatted: formatAnswersForModel(valid, {}, { skipped: true }) });
@@ -1123,6 +1129,7 @@
             answers[q.id] = { kind: "preset", value: opt.label };
           }
           renderBody();
+          optionButtons[i]?.focus?.();
         });
 
         optionButtons.push(btn);
@@ -1167,6 +1174,14 @@
       });
       pop.appendChild(customInput);
 
+      if (errorMessage) {
+        const errEl = document.createElement("div");
+        errEl.setAttribute("data-agy-clarify-error", "1");
+        errEl.className = "text-xs text-red-400 font-medium";
+        errEl.textContent = String(errorMessage);
+        pop.appendChild(errEl);
+      }
+
       // Footer actions.
       const footer = document.createElement("div");
       footer.className = "flex items-center justify-between gap-2 pt-1";
@@ -1186,7 +1201,7 @@
       submitBtn.type = "button";
       submitBtn.setAttribute("data-agy-clarify-submit", "1");
       submitBtn.className = "agy-btn-primary text-xs px-3 py-1 rounded-md cursor-pointer font-medium";
-      submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : "Continue";
+      submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : (errorMessage ? "Retry" : "Continue");
       submitBtn.addEventListener("click", (ev) => {
         ev?.preventDefault?.();
         ev?.stopPropagation?.();
@@ -1218,6 +1233,18 @@
           ev.preventDefault?.();
           ev.stopPropagation?.();
           optionButtons[idx]?.click?.();
+        }
+        return;
+      }
+      if (ev.key === "Enter" && optionButtons.includes(document.activeElement)) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        if (currentIdx + 1 < valid.length) {
+          currentIdx += 1;
+          renderBody();
+          optionButtons[0]?.focus?.();
+        } else {
+          finishSubmit();
         }
         return;
       }
@@ -1306,7 +1333,10 @@
         closeAskUserQuestionPicker();
         return;
       }
-      if (!activeCid || !activePickerConversationId || activePickerConversationId !== activeCid) {
+      // Treat a transient empty activeCid (e.g. during a React re-render) as unknown, NOT a chat change,
+      // so an open picker is never torn down mid-flow and reset to Q1.
+      if (!activeCid) return;
+      if (activePickerConversationId && activePickerConversationId !== activeCid) {
         closeAskUserQuestionPicker();
       }
     };
@@ -1333,33 +1363,56 @@
         });
         if (!next) return;
         const anchor = document.querySelector?.(".surface-composer-card, [data-agy-role='composer']") || null;
-        const postAnswerWithRetry = async (payload) => {
-          try {
-            const r = await requestJson("/_agy/ask-user/answer", { method: "POST", body: payload });
-            if (r && r.ok !== false) return;
-          } catch (err) {
-            if (/HTTP 404\b/i.test(String(err?.message || err || ""))) return;
-          }
-          // Single silent background retry on transient failure — never re-open picker at Q1.
-          const t = setTimeout(() => {
-            void requestJson("/_agy/ask-user/answer", { method: "POST", body: payload }).catch(() => {});
-          }, 300);
-          if (typeof t.unref === "function") t.unref();
-        };
-        const opened = openAskUserQuestionPicker({
-          id: next.id,
-          conversationId: next.conversationId || currentCid,
-          questions: next.questions,
-          anchorEl: anchor,
-          onSubmit: async ({ id, answers }) => {
-            markCompletedQuestionId(id);
-            await postAnswerWithRetry({ id, answers, skipped: false });
-          },
-          onSkip: async ({ id }) => {
-            markCompletedQuestionId(id);
-            await postAnswerWithRetry({ id, answers: {}, skipped: true });
-          },
-        });
+        const openForItem = ({ initialIdx = 0, initialAnswers = null, errorMessage = "" } = {}) =>
+          openAskUserQuestionPicker({
+            id: next.id,
+            conversationId: next.conversationId || currentCid,
+            questions: next.questions,
+            anchorEl: anchor,
+            initialIdx,
+            initialAnswers,
+            errorMessage,
+            onSubmit: async ({ id, answers, currentIdx }) => {
+              markCompletedQuestionId(id);
+              const payload = { id, answers, skipped: false };
+              const tryPost = async () => {
+                try {
+                  const r = await requestJson("/_agy/ask-user/answer", { method: "POST", body: payload });
+                  if (r && r.ok !== false) return "ok";
+                  if (r && /not found|expired/i.test(String(r.error || ""))) return "gone";
+                  return "transient";
+                } catch (err) {
+                  const msg = String(err?.message || err || "");
+                  if (/\b(404|410)\b|not found|expired/i.test(msg)) return "gone";
+                  return "transient";
+                }
+              };
+              const first = await tryPost();
+              if (first === "ok" || first === "gone") return;
+              // Single background backoff retry on transient failure before surfacing same-index retry UI.
+              await new Promise((r) => {
+                const t = setTimeout(r, 150);
+                if (typeof t.unref === "function") t.unref();
+              });
+              const second = await tryPost();
+              if (second === "ok" || second === "gone") return;
+              // Preserve currentIdx + answers and show Retry affordance (never wrap back to Q1 and never strand).
+              if (myGen === pollGeneration && getActiveCid() === normPickerConvId(next.conversationId || currentCid)) {
+                openForItem({
+                  initialIdx: currentIdx,
+                  initialAnswers: answers,
+                  errorMessage: "Failed to submit answer. Click Retry to try again.",
+                });
+              }
+            },
+            onSkip: async ({ id }) => {
+              markCompletedQuestionId(id);
+              try {
+                await requestJson("/_agy/ask-user/answer", { method: "POST", body: { id, answers: {}, skipped: true } });
+              } catch {}
+            },
+          });
+        const opened = openForItem();
         // Ack ONLY after the picker DOM is actually mounted and visible.
         if (opened && !next.acked) {
           void requestJson("/_agy/ask-user/ack", {

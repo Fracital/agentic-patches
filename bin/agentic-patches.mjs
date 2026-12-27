@@ -33,7 +33,7 @@ function printHelp() {
 
 Usage:
   agentic-patches status [--json]
-  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls]
+  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--install <dir>] [--exclude-install <dir>] [--patch-dir <path>] [--isolated-patch-dir]
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
@@ -142,19 +142,44 @@ async function cmdStatus(argv) {
   return 0;
 }
 
+function getFlagValues(argv, flag) {
+  const out = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === flag && i + 1 < argv.length) {
+      for (const part of String(argv[i + 1] || "").split(",")) {
+        const trimmed = part.trim();
+        if (trimmed) out.push(trimmed);
+      }
+      i += 1;
+    }
+  }
+  return out;
+}
+
 async function cmdApply(argv) {
   const liveOnly = argv.includes("--live-only");
   const agyOnly = argv.includes("--antigravity-only");
   const claudeOnly = argv.includes("--claude-only");
   const opencodeOnly = argv.includes("--opencode-only");
   const skipLs = argv.includes("--skip-ls");
+  const includeInstalls = getFlagValues(argv, "--install");
+  const excludeInstalls = getFlagValues(argv, "--exclude-install");
+  const patchDir = getFlagValue(argv, "--patch-dir") || undefined;
+  const isolatedPatchDir = argv.includes("--isolated-patch-dir");
   if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
     throw new Error("Choose only one of --antigravity-only, --claude-only or --opencode-only");
   }
 
   const results = {};
   if (!claudeOnly && !opencodeOnly) {
-    results.antigravity = applyAntigravityPatches({ liveOnly, skipLs });
+    results.antigravity = applyAntigravityPatches({
+      liveOnly,
+      skipLs,
+      includeInstalls,
+      excludeInstalls,
+      patchDir,
+      isolatedPatchDir,
+    });
   }
   if (!agyOnly && !opencodeOnly) {
     results.claude = applyClaudePatches({ liveOnly });

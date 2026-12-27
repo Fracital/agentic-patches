@@ -10972,23 +10972,36 @@
 
   function getActiveConversationId(anchorEl = null) {
     try {
-      let cur = anchorEl || document.querySelector?.('button[data-testid="model-selector-trigger"]');
-      for (let depth = 0; cur && depth < 10; depth += 1) {
-        if (typeof cur.getAttribute === "function") {
-          for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-thread-id"]) {
-            const val = cur.getAttribute(attr);
-            if (val) {
-              const m = String(val).match(CONV_UUID_RE);
-              if (m) return m[0].toLowerCase();
+      const scanAncestors = (startEl) => {
+        let cur = startEl;
+        for (let depth = 0; cur && depth < 10; depth += 1) {
+          if (typeof cur.getAttribute === "function") {
+            for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-thread-id"]) {
+              const val = cur.getAttribute(attr);
+              if (val) {
+                const m = String(val).match(CONV_UUID_RE);
+                if (m) return m[0].toLowerCase();
+              }
             }
+            const idMatch = String(cur.id || "").match(CONV_UUID_RE);
+            if (idMatch) return idMatch[0].toLowerCase();
+            const tidMatch = String(cur.getAttribute("data-testid") || "").match(CONV_UUID_RE);
+            if (tidMatch) return tidMatch[0].toLowerCase();
           }
-          const idMatch = String(cur.id || "").match(CONV_UUID_RE);
-          if (idMatch) return idMatch[0].toLowerCase();
-          const tidMatch = String(cur.getAttribute("data-testid") || "").match(CONV_UUID_RE);
-          if (tidMatch) return tidMatch[0].toLowerCase();
+          cur = cur.parentElement;
         }
-        cur = cur.parentElement;
+        return "";
+      };
+
+      // If caller passed an explicit pane anchor element, respect it first.
+      if (anchorEl) {
+        const fromAnchor = scanAncestors(anchorEl);
+        if (fromAnchor) return fromAnchor;
       }
+
+      // Otherwise prefer authoritative active-conversation signals (URL, active tabstrip tab,
+      // active sidebar row) BEFORE DOM-order model-selector-trigger so split panes / multiple
+      // mounted tabs never return Chat A's UUID while the user is viewing Chat B.
       const loc = window.location;
       if (loc) {
         const raw = `${loc.pathname || ""}${loc.search || ""}${loc.hash || ""}`;
@@ -11024,6 +11037,10 @@
           }
         }
       }
+      const fromFocused = document.activeElement ? scanAncestors(document.activeElement) : "";
+      if (fromFocused) return fromFocused;
+      const fromTrigger = scanAncestors(document.querySelector?.('button[data-testid="model-selector-trigger"]'));
+      if (fromTrigger) return fromTrigger;
     } catch {}
     return "";
   }
@@ -26173,6 +26190,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     pendingStickerScan = true;
     const nextConvId = getActiveConversationId();
     const convChanged = nextConvId !== lastActiveConversationId;
+    try {
+      if (typeof window.__agyDomBus?.emitRouteChange === "function") {
+        window.__agyDomBus.emitRouteChange(urlKey);
+      } else if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+        window.dispatchEvent(new CustomEvent("agy:route-change", { detail: { url: urlKey, conversationId: nextConvId } }));
+      }
+    } catch {}
     if (nextConvId && convChanged) {
       scheduleResumeScrollToBottom(nextConvId);
     }

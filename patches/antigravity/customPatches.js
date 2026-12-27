@@ -30,9 +30,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
+const BAKED_PATCH_DIR = "";
+
 function resolvePatchDir() {
   if (process.env.AGY_PATCH_DIR) {
     return path.resolve(process.env.AGY_PATCH_DIR);
+  }
+  if (BAKED_PATCH_DIR) {
+    return path.resolve(BAKED_PATCH_DIR);
   }
   const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
   if (process.platform === "win32") {
