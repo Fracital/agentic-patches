@@ -1003,6 +1003,16 @@
         finishSkip();
         return;
       }
+      const activeTag = String(document.activeElement?.tagName || "").toUpperCase();
+      if (/^[1-4]$/.test(String(ev.key || "")) && activeTag !== "INPUT" && activeTag !== "TEXTAREA") {
+        const idx = Number(ev.key) - 1;
+        if (idx >= 0 && idx < optionButtons.length) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          optionButtons[idx]?.click?.();
+        }
+        return;
+      }
       if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         if (optionButtons.length === 0) return;
         const activeIdx = optionButtons.indexOf(document.activeElement);
@@ -1024,30 +1034,43 @@
     return pop;
   }
 
-  function startAskUserPolling({ fetchImpl, getConversationId } = {}) {
+  function startAskUserPolling({ apiFetch, fetchImpl, getConversationId, intervalMs = 650 } = {}) {
     if (pollTimer || typeof window === "undefined") return;
+    const useApiFetch = typeof apiFetch === "function" ? apiFetch : null;
     const doFetch = fetchImpl || (typeof window.fetch === "function" ? window.fetch.bind(window) : null);
-    if (!doFetch) return;
+    if (!useApiFetch && !doFetch) return;
     const resolveBase = () => {
+      if (typeof window.__agyPersonaProxyBase === "string" && window.__agyPersonaProxyBase.trim()) {
+        return window.__agyPersonaProxyBase.trim().replace(/\/+$/, "");
+      }
       const port = Number(window.__agyDiscoveredProxyPort || 0);
       return port > 0 ? `http://127.0.0.1:${port}` : "";
     };
-    pollTimer = setInterval(async () => {
+    const requestJson = async (apiPath, { method = "GET", body = null } = {}) => {
+      if (useApiFetch) {
+        return useApiFetch(apiPath, body ? { method, body } : { method });
+      }
+      const resp = await doFetch(`${resolveBase()}${apiPath}`, {
+        method,
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!resp?.ok) return null;
+      return resp.json().catch(() => null);
+    };
+    const pollOnce = async () => {
       if (activePickerEl) return;
       try {
         const cid = typeof getConversationId === "function" ? String(getConversationId() || "").trim() : "";
         const qs = cid ? `?conversationId=${encodeURIComponent(cid)}` : "";
-        const resp = await doFetch(`${resolveBase()}/_agy/ask-user/pending${qs}`);
-        if (!resp?.ok) return;
-        const data = await resp.json().catch(() => null);
+        const data = await requestJson(`/_agy/ask-user/pending${qs}`, { method: "GET" });
         const list = Array.isArray(data?.pending) ? data.pending : [];
         const next = list.find((item) => item && item.id && !shownQuestionIds.has(item.id));
         if (!next) return;
         shownQuestionIds.add(next.id);
-        void doFetch(`${resolveBase()}/_agy/ask-user/ack`, {
+        void requestJson("/_agy/ask-user/ack", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: next.id }),
+          body: { id: next.id },
         }).catch(() => {});
         const anchor = document.querySelector?.(".surface-composer-card, [data-agy-role='composer']") || null;
         openAskUserQuestionPicker({
@@ -1056,26 +1079,26 @@
           anchorEl: anchor,
           onSubmit: async ({ id, answers }) => {
             try {
-              await doFetch(`${resolveBase()}/_agy/ask-user/answer`, {
+              await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id, answers, skipped: false }),
+                body: { id, answers, skipped: false },
               });
             } catch {}
           },
           onSkip: async ({ id }) => {
             try {
-              await doFetch(`${resolveBase()}/_agy/ask-user/answer`, {
+              await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id, answers: {}, skipped: true }),
+                body: { id, answers: {}, skipped: true },
               });
             } catch {}
           },
         });
       } catch {}
-    }, 650);
+    };
+    pollTimer = setInterval(pollOnce, Math.max(150, Number(intervalMs) || 650));
     if (typeof pollTimer.unref === "function") pollTimer.unref();
+    void pollOnce();
   }
 
   function stopAskUserPolling() {

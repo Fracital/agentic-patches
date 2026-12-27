@@ -25420,7 +25420,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     const mod = window.__agyAskUserQuestion;
     if (!mod) return null;
     if (isModEnabled("clarifyingQuestions")) {
-      mod.startAskUserPolling?.({ getConversationId: () => getActiveConversationId() });
+      mod.startAskUserPolling?.({
+        apiFetch: personaApiFetch,
+        getConversationId: () => getActiveConversationId(),
+      });
     } else {
       mod.stopAskUserPolling?.();
     }

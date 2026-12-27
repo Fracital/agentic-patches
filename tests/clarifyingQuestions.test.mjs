@@ -544,4 +544,8 @@ test("AskUserQuestion picker z-order, data-agy-own, and FLYOUT_GUARD_EVENTS comp
   const selectorMatch = liveJsSrc.match(/const MODEL_FLYOUT_SELECTOR\s*=\s*[\s\S]*?;/);
   assert.ok(selectorMatch, "MODEL_FLYOUT_SELECTOR must exist in live.js");
   assert.doesNotMatch(selectorMatch[0], /data-agy-ask-user-picker/, "MODEL_FLYOUT_SELECTOR must not include ask-user picker so closeAllModelFlyouts does not orphan-remove it");
+
+  const initMatch = liveJsSrc.match(/function ensureAskUserQuestionUi\([\s\S]*?\n\s*\}/);
+  assert.ok(initMatch, "ensureAskUserQuestionUi must exist in live.js");
+  assert.match(initMatch[0], /apiFetch:\s*personaApiFetch/, "ensureAskUserQuestionUi must pass apiFetch: personaApiFetch so live renderer reaches the ephemeral proxy port via IPC/discovery");
 });
