@@ -113,11 +113,12 @@ test("extractRemoteCredentialBundle writes valid personaFiles, skips unsafe name
 
 test("REMOTE_SYNC_PY compiles cleanly and includes personaFiles", () => {
   assert.ok(accountProxy.REMOTE_SYNC_PY.includes("personaFiles"));
-  const res = spawnSync("python3", ["-c", "import sys; compile(sys.stdin.read(), '<remote_sync>', 'exec')"], {
+  const pyBin = process.platform === "win32" ? "python" : "python3";
+  const res = spawnSync(pyBin, ["-c", "import sys; compile(sys.stdin.read(), '<remote_sync>', 'exec')"], {
     input: accountProxy.REMOTE_SYNC_PY,
     encoding: "utf8",
   });
-  assert.equal(res.status, 0, res.stderr || "python3 compile failed");
+  assert.equal(res.status, 0, res.stderr || "python compile failed");
 });
 
 test("bundled kali-epsilon.json loads from default dirs with empty HOME and syncs to patchDir", async () => {

@@ -7,7 +7,7 @@
   width: min(520px, calc(100vw - 32px));
   max-height: 60vh;
   overflow-y: auto;
-  z-index: 6000;
+  z-index: 2147482050;
 }
 
 .agy-clarify-option {

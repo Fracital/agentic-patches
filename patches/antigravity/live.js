@@ -12038,7 +12038,7 @@ const OPENCODE_LOGO_SVG =
 
   function isTargetInsideAgyFlyout(node) {
     if (!node || typeof node.closest !== "function") return false;
-    return Boolean(node.closest(MODEL_FLYOUT_SELECTOR));
+    return Boolean(node.closest(MODEL_FLYOUT_SELECTOR) || node.closest("[data-agy-ask-user-picker]"));
   }
 
   function isElHovered(el) {

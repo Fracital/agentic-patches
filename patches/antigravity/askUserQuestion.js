@@ -821,8 +821,8 @@
     pop.setAttribute("data-agy-ask-user-picker", "1");
     pop.setAttribute("data-question-request-id", String(id || ""));
     pop.className =
-      "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none flex flex-col p-3 gap-2 agy-effort-flyout agy-ask-user-picker";
-    pop.style.zIndex = "6000";
+      "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none flex flex-col p-3 gap-2 agy-ask-user-picker";
+    pop.style.zIndex = "2147482050";
 
     const optionButtons = [];
 

@@ -525,3 +525,23 @@ test("wrapResWithAskUserQuestionPause: handles text-only fallback, client abort,
     assert.equal(res.endCalls, 1);
   }
 });
+
+test("AskUserQuestion picker z-order, data-agy-own, and FLYOUT_GUARD_EVENTS compatibility", () => {
+  const liveJsSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  const liveCssSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  const auqSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/askUserQuestion.js"), "utf8");
+
+  assert.match(auqSrc, /pop\.setAttribute\("data-agy-own",\s*"1"\)/, "picker must set data-agy-own=1");
+  assert.match(auqSrc, /pop\.setAttribute\("data-agy-ask-user-picker",\s*"1"\)/, "picker must set data-agy-ask-user-picker=1");
+  assert.doesNotMatch(auqSrc, /agy-effort-flyout/, "picker must not carry agy-effort-flyout class");
+  assert.match(auqSrc, /pop\.style\.zIndex\s*=\s*"2147482050"/, "picker z-index must sit below model/effort flyouts (2147482100/2147482200)");
+  assert.match(liveCssSrc, /\.agy-ask-user-picker\s*\{[\s\S]*?z-index:\s*2147482050;/, "CSS z-index must match 2147482050");
+
+  const isTargetMatch = liveJsSrc.match(/function isTargetInsideAgyFlyout\([\s\S]*?\n\s*\}/);
+  assert.ok(isTargetMatch, "isTargetInsideAgyFlyout must exist in live.js");
+  assert.match(isTargetMatch[0], /\[data-agy-ask-user-picker\]/, "isTargetInsideAgyFlyout must guard [data-agy-ask-user-picker] against FLYOUT_GUARD_EVENTS");
+
+  const selectorMatch = liveJsSrc.match(/const MODEL_FLYOUT_SELECTOR\s*=\s*[\s\S]*?;/);
+  assert.ok(selectorMatch, "MODEL_FLYOUT_SELECTOR must exist in live.js");
+  assert.doesNotMatch(selectorMatch[0], /data-agy-ask-user-picker/, "MODEL_FLYOUT_SELECTOR must not include ask-user picker so closeAllModelFlyouts does not orphan-remove it");
+});
