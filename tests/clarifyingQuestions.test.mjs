@@ -1117,12 +1117,14 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
     },
   });
 
+  const keepAlive = setTimeout(() => {}, 500);
   w.writeHead(200, { "Content-Type": "text/event-stream" });
   w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ functionCall: { id: "fc-ua", name: "ask_user_question", args: { questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }] } } }] } }] })}\n\n`);
   w.write("data: [DONE]\n\n");
   w.end();
 
   await finished;
+  clearTimeout(keepAlive);
   assert.equal(resumedPayload?.timedOut, true, "unacked question must auto-release as timedOut");
   assert.equal(resumedPayload?.unacked, true, "unacked question must flag unacked:true");
   assert.equal(endCalls, 1, "held SSE stream must terminate cleanly once");
