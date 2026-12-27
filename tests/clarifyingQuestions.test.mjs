@@ -1224,4 +1224,22 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   assert.equal(resolved3.timedOut, true, "hard maxUnackedLifetimeMs ceiling must release unacked entry despite continuous polling");
   assert.equal(resolved3.unacked, true);
   assert.equal(st3.getPending({ conversationId: "conv-ceil", strict: true }).length, 0);
+
+  // Acked-phase proof: once acked, the unacked ceiling no longer applies and the entry survives past maxUnackedLifetimeMs
+  const st4 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 40, maxUnackedLifetimeMs: 60 });
+  const p4 = st4.createPending({
+    conversationId: "conv-acked",
+    questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
+  });
+  assert.equal(st4.ack(p4.id), true);
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+    st4.getPending({ conversationId: "conv-acked", strict: true });
+  }
+  // > 100ms elapsed (well past 60ms maxUnackedLifetimeMs) — acked entry must still be alive & answerable!
+  assert.equal(st4.getPending({ conversationId: "conv-acked", strict: true }).length, 1, "acked entry must survive past maxUnackedLifetimeMs");
+  const ans4 = st4.submitAnswer({ id: p4.id, answers: { q1: "A" }, skipped: false });
+  assert.equal(ans4.ok, true);
+  const resolved4 = await p4.promise;
+  assert.equal(resolved4.skipped, false, "acked entry must still be answerable after unacked ceiling elapses");
 });
