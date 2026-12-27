@@ -25441,6 +25441,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   let sidecarThemeSyncBound = false;
+  let sidecarThemeReassertTimer = null;
   function postOpaqueThemeToSidecarIframe(iframe) {
     if (!iframe || !iframe.contentWindow || typeof iframe.contentWindow.postMessage !== "function") return false;
     const root = document.documentElement;
@@ -25472,17 +25473,37 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function syncAllSidecarIframesOpaqueTheme() {
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return 0;
+    const iframes = document.querySelectorAll('iframe[data-testid="sidecar-iframe"]');
     let count = 0;
-    for (const iframe of document.querySelectorAll('iframe[data-testid="sidecar-iframe"]')) {
+    for (const iframe of iframes) {
       if (!iframe.__agySidecarThemeLoadBound && typeof iframe.addEventListener === "function") {
         iframe.__agySidecarThemeLoadBound = true;
         iframe.addEventListener("load", () => {
           postOpaqueThemeToSidecarIframe(iframe);
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => postOpaqueThemeToSidecarIframe(iframe));
+          }
           setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 120);
           setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 450);
+          setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 1200);
         });
       }
       if (postOpaqueThemeToSidecarIframe(iframe)) count += 1;
+    }
+    if (iframes.length > 0 && !sidecarThemeReassertTimer && typeof setInterval === "function") {
+      sidecarThemeReassertTimer = setInterval(() => {
+        const cur = document.querySelectorAll?.('iframe[data-testid="sidecar-iframe"]') || [];
+        if (cur.length === 0) {
+          clearInterval(sidecarThemeReassertTimer);
+          sidecarThemeReassertTimer = null;
+          return;
+        }
+        for (const f of cur) postOpaqueThemeToSidecarIframe(f);
+      }, 2000);
+      if (typeof sidecarThemeReassertTimer.unref === "function") sidecarThemeReassertTimer.unref();
+    } else if (iframes.length === 0 && sidecarThemeReassertTimer) {
+      clearInterval(sidecarThemeReassertTimer);
+      sidecarThemeReassertTimer = null;
     }
     return count;
   }

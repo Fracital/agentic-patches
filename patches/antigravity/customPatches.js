@@ -3371,7 +3371,6 @@ function attachHubPatches(win, hubContents) {
   activeHubs.add(entry);
   ensureBlobWorkerCspForSession(hubContents.session);
   ensureWatcher();
-  ensureSwarmSidecarPatcher();
   try {
     getMultiMonitorController(getProxyManager())?.attachWindow?.(win, hubContents);
   } catch {}
@@ -3465,90 +3464,4 @@ function attachHubPatches(win, hubContents) {
   ) {
     onLoad();
   }
-}
-
-let swarmSidecarPatcherInstalled = false;
-const swarmCssKeyByContents = new WeakMap();
-
-function readSwarmSidecarCss() {
-  const candidates = [
-    path.join(PATCH_DIR, "swarm.css"),
-    path.join(__dirname, "swarm.css"),
-  ];
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) {
-        const css = fs.readFileSync(p, "utf8");
-        if (css && css.trim()) return css;
-      }
-    } catch {}
-  }
-  return "";
-}
-
-async function maybeInjectSwarmSidecarCss(wc) {
-  if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function" || typeof wc.insertCSS !== "function") {
-    return;
-  }
-  let isSwarmDoc = false;
-  try {
-    isSwarmDoc = Boolean(
-      await withTimeout(
-        wc.executeJavaScript('Boolean(document.querySelector("#board[data-testid=\\"swarm-board\\"]"))', true),
-        2000,
-        "swarmDetect"
-      )
-    );
-  } catch {
-    return;
-  }
-  if (!isSwarmDoc || wc.isDestroyed?.()) return;
-  const css = readSwarmSidecarCss();
-  if (!css) return;
-  try {
-    const prevKey = swarmCssKeyByContents.get(wc);
-    const nextKey = await withTimeout(wc.insertCSS(css), LIVE_IPC_TIMEOUT_MS, "swarmInsertCSS");
-    if (typeof nextKey === "string" && nextKey) {
-      swarmCssKeyByContents.set(wc, nextKey);
-    }
-    if (prevKey && prevKey !== nextKey && typeof wc.removeInsertedCSS === "function") {
-      await wc.removeInsertedCSS(prevKey).catch(() => undefined);
-    }
-  } catch {}
-}
-
-function attachSwarmSidecarListener(wc) {
-  if (!wc || wc.isDestroyed?.() || typeof wc.on !== "function") return;
-  const onReady = () => {
-    void maybeInjectSwarmSidecarCss(wc);
-  };
-  wc.on("dom-ready", onReady);
-  wc.on("did-finish-load", onReady);
-  wc.once?.("destroyed", () => {
-    try {
-      wc.off?.("dom-ready", onReady);
-      wc.off?.("did-finish-load", onReady);
-    } catch {}
-  });
-  if (typeof wc.isLoadingMainFrame === "function" && !wc.isLoadingMainFrame()) {
-    onReady();
-  }
-}
-
-function ensureSwarmSidecarPatcher() {
-  if (swarmSidecarPatcherInstalled) return;
-  swarmSidecarPatcherInstalled = true;
-  try {
-    const electronMod = require("electron");
-    if (electronMod?.app && typeof electronMod.app.on === "function") {
-      electronMod.app.on("web-contents-created", (_ev, wc) => {
-        attachSwarmSidecarListener(wc);
-      });
-    }
-    if (electronMod?.webContents && typeof electronMod.webContents.getAllWebContents === "function") {
-      for (const wc of electronMod.webContents.getAllWebContents()) {
-        attachSwarmSidecarListener(wc);
-      }
-    }
-  } catch {}
 }

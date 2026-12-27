@@ -109,3 +109,59 @@ test("mainLive.installSwarmIframeCssPatcher injects swarm.css ONLY into plugin:/
   assert.equal(toolbarRule?.decls?.position, "sticky");
   assert.equal(toolbarRule?.decls?.["z-index"], "9");
 });
+
+test("live.js sidecar opaque theme-change re-assert recovers after a late Hub transparent theme-change post, and dead ensureSwarmSidecarPatcher is removed from customPatches.js", () => {
+  const liveSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  const customPatchesSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/customPatches.js"), "utf8");
+
+  // 1. Dead web-contents-created swarm injector must be removed from customPatches.js
+  assert.doesNotMatch(customPatchesSrc, /ensureSwarmSidecarPatcher/, "dead ensureSwarmSidecarPatcher must not remain in customPatches.js");
+
+  // 2. Extract and run postOpaqueThemeToSidecarIframe + syncAllSidecarIframesOpaqueTheme against a simulated late Hub transparent post
+  const fnMatch = liveSrc.match(/let sidecarThemeSyncBound = false;[\s\S]*?return count;\n  \}/);
+  assert.ok(fnMatch, "sidecar opaque theme sync block must exist in live.js");
+
+  const sidecarVars = new Map();
+  const applySidecarThemeChange = (msg) => {
+    if (msg?.type === "theme-change" && msg?.payload?.cssVariables) {
+      for (const [k, v] of Object.entries(msg.payload.cssVariables)) {
+        sidecarVars.set(k, v);
+      }
+    }
+  };
+  const loadListeners = [];
+  const scheduledTimeouts = [];
+  const scheduledIntervals = [];
+  const fakeIframe = {
+    contentWindow: { postMessage: (msg) => applySidecarThemeChange(msg) },
+    addEventListener(ev, fn) { if (ev === "load") loadListeners.push(fn); },
+  };
+  const fakeDoc = {
+    documentElement: { classList: { contains: (c) => c === "agy-bg-active" } },
+    querySelectorAll: (sel) => (sel === 'iframe[data-testid="sidecar-iframe"]' ? [fakeIframe] : []),
+  };
+  const sandbox = {
+    document: fakeDoc,
+    requestAnimationFrame: (fn) => fn(),
+    setTimeout: (fn, ms) => { scheduledTimeouts.push({ fn, ms }); return scheduledTimeouts.length; },
+    setInterval: (fn, ms) => { scheduledIntervals.push({ fn, ms }); return { unref() {} }; },
+    clearInterval() {},
+  };
+  vm.runInNewContext(`${fnMatch[0]}\nthis.sync = syncAllSidecarIframesOpaqueTheme;`, sandbox);
+
+  sandbox.sync();
+  assert.equal(sidecarVars.get("--background"), "#141418");
+  assert.ok(loadListeners.length === 1);
+  loadListeners[0]();
+  assert.ok(scheduledTimeouts.some((t) => t.ms >= 450), "must schedule delayed retry ladder");
+  assert.ok(scheduledIntervals.length === 1 && scheduledIntervals[0].ms === 2000, "must schedule 2s re-assert while sidecar is mounted");
+
+  // Simulate late Hub transparent theme-change overwriting --background AFTER initial load
+  applySidecarThemeChange({ type: "theme-change", payload: { cssVariables: { "--background": "transparent", "--accent": "#7c3aed" } } });
+  assert.equal(sidecarVars.get("--background"), "transparent");
+
+  // Re-assert timer fires -> restores opaque #141418 while preserving --accent
+  scheduledIntervals[0].fn();
+  assert.equal(sidecarVars.get("--background"), "#141418", "re-assert must restore opaque --background after late Hub post");
+  assert.equal(sidecarVars.get("--accent"), "#7c3aed", "partial payload must preserve all other Hub theme variables");
+});
