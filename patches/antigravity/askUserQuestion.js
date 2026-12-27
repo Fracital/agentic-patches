@@ -782,9 +782,15 @@
 
   // ---- Renderer UI half (flyout picker using live.js/live.css conventions) ----
   let activePickerEl = null;
+  let activePickerConversationId = "";
   let activePickerCleanup = null;
   let pollTimer = null;
-  let shownQuestionIds = new Set();
+  let pollNavCleanup = null;
+  let completedQuestionIds = new Set();
+
+  function normPickerConvId(cid) {
+    return String(cid || "").trim().toLowerCase();
+  }
 
   function closeAskUserQuestionPicker() {
     if (typeof activePickerCleanup === "function") {
@@ -795,14 +801,16 @@
       try { activePickerEl.remove(); } catch {}
       activePickerEl = null;
     }
+    activePickerConversationId = "";
   }
 
-  function openAskUserQuestionPicker({ id = "", questions = [], onSubmit, onSkip, anchorEl = null } = {}) {
+  function openAskUserQuestionPicker({ id = "", conversationId = "", questions = [], onSubmit, onSkip, anchorEl = null } = {}) {
     if (typeof document === "undefined") return null;
     const valid = validateQuestions(questions);
     if (valid.length === 0) return null;
     closeAskUserQuestionPicker();
 
+    const convIdNorm = normPickerConvId(conversationId);
     const answers = {};
     for (const q of valid) {
       const rec = q.options.find((o) => o.recommended) || q.options[0];
@@ -820,9 +828,19 @@
     pop.setAttribute("data-agy-own", "1");
     pop.setAttribute("data-agy-ask-user-picker", "1");
     pop.setAttribute("data-question-request-id", String(id || ""));
+    if (convIdNorm) {
+      pop.setAttribute("data-question-conversation-id", convIdNorm);
+    }
     pop.className =
       "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none flex flex-col p-3 gap-2 agy-ask-user-picker";
+    pop.style.position = "fixed";
+    pop.style.left = "50%";
+    pop.style.bottom = "92px";
+    pop.style.transform = "translateX(-50%)";
     pop.style.zIndex = "2147482050";
+    pop.style.visibility = "visible";
+    pop.style.opacity = "1";
+    pop.style.pointerEvents = "auto";
 
     const optionButtons = [];
 
@@ -1024,10 +1042,11 @@
     };
 
     renderBody();
-    const mountParent = anchorEl?.parentNode || document.body;
+    const mountParent = document.body || anchorEl?.parentNode || null;
     mountParent?.appendChild?.(pop);
     document.addEventListener?.("keydown", onKeyDown, true);
     activePickerEl = pop;
+    activePickerConversationId = convIdNorm;
     activePickerCleanup = () => {
       document.removeEventListener?.("keydown", onKeyDown, true);
     };
@@ -1058,26 +1077,50 @@
       if (!resp?.ok) return null;
       return resp.json().catch(() => null);
     };
+    const getActiveCid = () =>
+      normPickerConvId(typeof getConversationId === "function" ? getConversationId() : "");
+    const dismissIfConversationChanged = (activeCid) => {
+      if (!activePickerEl) return;
+      if (activePickerEl.isConnected === false) {
+        closeAskUserQuestionPicker();
+        return;
+      }
+      if (activePickerConversationId && activePickerConversationId !== activeCid) {
+        closeAskUserQuestionPicker();
+      }
+    };
     const pollOnce = async () => {
+      const activeCid = getActiveCid();
+      dismissIfConversationChanged(activeCid);
       if (activePickerEl) return;
       try {
-        const cid = typeof getConversationId === "function" ? String(getConversationId() || "").trim() : "";
-        const qs = cid ? `?conversationId=${encodeURIComponent(cid)}` : "";
+        const qs = activeCid ? `?conversationId=${encodeURIComponent(activeCid)}` : "";
         const data = await requestJson(`/_agy/ask-user/pending${qs}`, { method: "GET" });
+        // Re-check active conversation after async fetch so a fast switch never renders stale picker.
+        const currentCid = getActiveCid();
+        if (currentCid !== activeCid || activePickerEl) return;
         const list = Array.isArray(data?.pending) ? data.pending : [];
-        const next = list.find((item) => item && item.id && !shownQuestionIds.has(item.id));
+        const next = list.find((item) => {
+          if (!item || !item.id || completedQuestionIds.has(item.id)) return false;
+          const itemCid = normPickerConvId(item.conversationId);
+          if (itemCid) return itemCid === currentCid;
+          return true;
+        });
         if (!next) return;
-        shownQuestionIds.add(next.id);
-        void requestJson("/_agy/ask-user/ack", {
-          method: "POST",
-          body: { id: next.id },
-        }).catch(() => {});
+        if (!next.acked) {
+          void requestJson("/_agy/ask-user/ack", {
+            method: "POST",
+            body: { id: next.id },
+          }).catch(() => {});
+        }
         const anchor = document.querySelector?.(".surface-composer-card, [data-agy-role='composer']") || null;
         openAskUserQuestionPicker({
           id: next.id,
+          conversationId: next.conversationId || currentCid,
           questions: next.questions,
           anchorEl: anchor,
           onSubmit: async ({ id, answers }) => {
+            completedQuestionIds.add(id);
             try {
               await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
@@ -1086,6 +1129,7 @@
             } catch {}
           },
           onSkip: async ({ id }) => {
+            completedQuestionIds.add(id);
             try {
               await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
@@ -1096,6 +1140,20 @@
         });
       } catch {}
     };
+    const onRouteChange = () => {
+      dismissIfConversationChanged(getActiveCid());
+      void pollOnce();
+    };
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("agy:route-change", onRouteChange);
+      window.addEventListener("popstate", onRouteChange);
+      window.addEventListener("hashchange", onRouteChange);
+      pollNavCleanup = () => {
+        window.removeEventListener?.("agy:route-change", onRouteChange);
+        window.removeEventListener?.("popstate", onRouteChange);
+        window.removeEventListener?.("hashchange", onRouteChange);
+      };
+    }
     pollTimer = setInterval(pollOnce, Math.max(150, Number(intervalMs) || 650));
     if (typeof pollTimer.unref === "function") pollTimer.unref();
     void pollOnce();
@@ -1105,6 +1163,10 @@
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (typeof pollNavCleanup === "function") {
+      try { pollNavCleanup(); } catch {}
+      pollNavCleanup = null;
     }
     closeAskUserQuestionPicker();
   }

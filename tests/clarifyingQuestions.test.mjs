@@ -549,3 +549,137 @@ test("AskUserQuestion picker z-order, data-agy-own, and FLYOUT_GUARD_EVENTS comp
   assert.ok(initMatch, "ensureAskUserQuestionUi must exist in live.js");
   assert.match(initMatch[0], /apiFetch:\s*personaApiFetch/, "ensureAskUserQuestionUi must pass apiFetch: personaApiFetch so live renderer reaches the ephemeral proxy port via IPC/discovery");
 });
+
+test("AskUserQuestion picker is conversation-scoped: hides on navigate away, reappears on navigate back without re-acking, and resumes same stream", async () => {
+  const auqSrc = fs.readFileSync(ASK_PATH, "utf8");
+  const listeners = new Map();
+  const bodyChildren = [];
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const elListeners = new Map();
+    const el = {
+      tagName: String(tag || "DIV").toUpperCase(),
+      style: {},
+      className: "",
+      textContent: "",
+      value: "",
+      children: [],
+      isConnected: false,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      appendChild(child) {
+        child.parentNode = this;
+        child.isConnected = this.isConnected;
+        this.children.push(child);
+        return child;
+      },
+      remove() {
+        const idx = bodyChildren.indexOf(this);
+        if (idx >= 0) bodyChildren.splice(idx, 1);
+        this.isConnected = false;
+      },
+      addEventListener(evt, fn) {
+        if (!elListeners.has(evt)) elListeners.set(evt, []);
+        elListeners.get(evt).push(fn);
+      },
+      dispatch(evt, evObj = {}) {
+        for (const fn of elListeners.get(evt) || []) fn(evObj);
+      },
+    };
+    return el;
+  };
+  const fakeDoc = {
+    body: {
+      isConnected: true,
+      children: bodyChildren,
+      appendChild(child) {
+        child.parentNode = this;
+        child.isConnected = true;
+        bodyChildren.push(child);
+        return child;
+      },
+    },
+    activeElement: null,
+    createElement: (tag) => makeEl(tag),
+    querySelector: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeWin = {
+    addEventListener(evt, fn) {
+      if (!listeners.has(evt)) listeners.set(evt, []);
+      listeners.get(evt).push(fn);
+    },
+    removeEventListener(evt, fn) {
+      const arr = listeners.get(evt) || [];
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent(evt) {
+      for (const fn of listeners.get(evt) || []) fn();
+    },
+  };
+  const sandbox = { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console };
+  vm.runInNewContext(auqSrc, sandbox);
+  const mod = fakeWin.__agyAskUserQuestion;
+
+  const proxyAuq = require(ASK_PATH);
+  const state = proxyAuq.createQuestionState({ maxRounds: 2, timeoutMs: 30000 });
+  const pendingA = state.createPending({
+    conversationId: "conv-A",
+    questions: [{ id: "q1", header: "A", question: "Question for A?", options: [{ label: "A1", recommended: true }, { label: "A2" }] }],
+  });
+  let ackCountA = 0;
+  let activeCid = "conv-B";
+
+  const apiFetch = async (apiPath, opts = {}) => {
+    if (apiPath.startsWith("/_agy/ask-user/pending")) {
+      const u = new URL(`http://127.0.0.1${apiPath}`);
+      return { ok: true, pending: state.getPending({ conversationId: u.searchParams.get("conversationId") || "" }) };
+    }
+    if (apiPath === "/_agy/ask-user/ack") {
+      if (opts?.body?.id === pendingA.id) ackCountA += 1;
+      return { ok: state.ack(opts?.body?.id) };
+    }
+    if (apiPath === "/_agy/ask-user/answer") {
+      return state.submitAnswer(opts?.body || {});
+    }
+    return { ok: false };
+  };
+
+  mod.startAskUserPolling({ apiFetch, getConversationId: () => activeCid, intervalMs: 5000 });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(bodyChildren.length, 0, "conv-A pending question must not render while active conversation is conv-B");
+  assert.equal(ackCountA, 0, "must not ack conv-A while on conv-B");
+
+  activeCid = "conv-A";
+  fakeWin.dispatchEvent("agy:route-change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(bodyChildren.length, 1, "switching to conv-A must render conv-A picker");
+  assert.equal(bodyChildren[0].getAttribute("data-question-conversation-id"), "conv-a");
+  assert.equal(ackCountA, 1, "first render on conv-A acks once");
+
+  activeCid = "conv-B";
+  fakeWin.dispatchEvent("agy:route-change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(bodyChildren.length, 0, "switching away to conv-B must dismiss conv-A picker");
+  assert.equal(state.getPending({ conversationId: "conv-A" }).length, 1, "switching away must NOT remove pending entry from proxy");
+  assert.equal(ackCountA, 1, "switching away must NOT send another ack");
+
+  activeCid = "conv-A";
+  fakeWin.dispatchEvent("agy:route-change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(bodyChildren.length, 1, "returning to conv-A must re-render the picker");
+  assert.equal(ackCountA, 1, "returning to already-acked question must not double-ack");
+
+  const footer = bodyChildren[0].children[bodyChildren[0].children.length - 1];
+  const submitBtn = footer.children.find((c) => c.getAttribute("data-agy-clarify-submit") === "1");
+  assert.ok(submitBtn, "submit button must exist");
+  submitBtn.dispatch("click", { preventDefault() {}, stopPropagation() {} });
+  const resolved = await pendingA.promise;
+  assert.equal(resolved.skipped, false, "answering after navigating back must resolve the held stream promise");
+  assert.equal(state.getPending({ conversationId: "conv-A" }).length, 0, "answering must remove pending entry from proxy");
+
+  mod.stopAskUserPolling();
+});
