@@ -1486,6 +1486,13 @@ function createChatGptProviderManager({
     return (ready.length > 0 ? ready : ordered).map((a) => ({ ...a }));
   }
 
+  function getAllCredentialedAccounts() {
+    const store = readStore();
+    return store.accounts
+      .filter((a) => a && (a.accessToken || a.cookieHeader))
+      .map((a) => ({ ...a }));
+  }
+
   async function refreshAccountSession(id) {
     const existing = refreshSessionInFlightById.get(id);
     if (existing) return existing;
@@ -1806,6 +1813,7 @@ function createChatGptProviderManager({
     removeAccount,
     markCooldown,
     getCandidates,
+    getAllCredentialedAccounts,
     refreshAccountSession,
     refreshModels,
     startBrowserLogin,

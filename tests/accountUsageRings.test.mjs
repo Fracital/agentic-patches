@@ -90,10 +90,11 @@ test("findUsageAccountForProfile matches cross-host profiles by email when names
 
   assert.match(g5hEl.className, /agy-ring--ok/);
   assert.match(c5hEl.className, /agy-ring--low/);
-  assert.match(c5hEl.className, /agy-ring--empty/);
+  assert.doesNotMatch(c5hEl.className, /agy-ring--empty/);
   assert.doesNotMatch(c5hEl.className, /agy-ring--unknown/);
   assert.match(c5hEl.title, /weekly limit reached/);
-  assert.match(cWkEl.className, /agy-ring--empty/);
+  assert.match(cWkEl.className, /agy-ring--low/);
+  assert.doesNotMatch(cWkEl.className, /agy-ring--empty/);
   assert.doesNotMatch(cWkEl.className, /agy-ring--unknown/);
   assert.match(unknownEl.className, /agy-ring--unknown/);
   assert.match(unknownEl.title, /quota unknown/);
@@ -145,7 +146,9 @@ test("mergeRemoteAndLocalUsage merges by email and prefers live groups over erro
   assert.ok(soloud && soloud.groups.length === 1 && !soloud.error, "local live groups must beat remote error");
 });
 
-test("live.css styles agy-ring--empty distinctly from agy-ring--unknown", () => {
+test("no agy-ring--empty rule or class exists in live.css or live.js", () => {
   const css = fs.readFileSync(path.join(ROOT, "patches/antigravity/live.css"), "utf8");
-  assert.match(css, /\.agy-ring--empty \.agy-ring-track\s*\{[^}]*stroke:\s*var\(--agy-ring-low\)/s);
+  const js = fs.readFileSync(path.join(ROOT, "patches/antigravity/live.js"), "utf8");
+  assert.doesNotMatch(css, /agy-ring--empty/);
+  assert.doesNotMatch(js, /agy-ring--empty/);
 });

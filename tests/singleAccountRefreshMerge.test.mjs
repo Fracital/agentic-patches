@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -128,6 +129,134 @@ test("AccountProxyManager marks single-account cold cache partial and preserves 
   } finally {
     if (origStateDir === undefined) delete process.env.AGY_STATE_DIR;
     else process.env.AGY_STATE_DIR = origStateDir;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("getUsageSummary returns live groups for disabled Antigravity accounts while excluding them from mergedGroups and mergedModels", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-disabled-usage-"));
+  const profilesDir = path.join(tmpRoot, "profiles");
+  fs.mkdirSync(profilesDir, { recursive: true });
+  for (const name of ["default", "tickletickets"]) {
+    const dir = path.join(profilesDir, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        email: `${name}@example.com`,
+        access_token: `tok-${name}`,
+        refresh_token: `ref-${name}`,
+        expiry_date: Date.now() + 3600_000,
+      })
+    );
+  }
+
+  const server = http.createServer((req, res) => {
+    const auth = String(req.headers.authorization || "");
+    const isDisabledAcct = auth.includes("tok-tickletickets");
+    const frac = isDisabledAcct ? 0.9 : 0.25;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/v1internal:retrieveUserQuotaSummary") {
+      res.end(
+        JSON.stringify({
+          groups: [
+            {
+              displayName: "Gemini Models",
+              description: "Gemini",
+              buckets: [
+                {
+                  bucketId: "gemini-5h",
+                  displayName: "5h",
+                  window: "5h",
+                  remainingFraction: frac,
+                  disabled: false,
+                  resetTime: new Date(Date.now() + 3600_000).toISOString(),
+                },
+                {
+                  bucketId: "gemini-weekly",
+                  displayName: "Weekly",
+                  window: "weekly",
+                  remainingFraction: frac,
+                  disabled: false,
+                  resetTime: new Date(Date.now() + 86400_000).toISOString(),
+                },
+              ],
+            },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url === "/v1internal:retrieveUserQuota") {
+      res.end(
+        JSON.stringify({
+          buckets: [
+            {
+              modelId: "gemini-4-neon-medium",
+              tokenType: "REQUESTS",
+              remainingFraction: frac,
+              resetTime: new Date(Date.now() + 3600_000).toISOString(),
+            },
+          ],
+        })
+      );
+      return;
+    }
+    res.end(JSON.stringify({ currentTier: { id: "g1-pro-tier" } }));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const origStateDir = process.env.AGY_STATE_DIR;
+  const origUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE;
+  process.env.AGY_STATE_DIR = tmpRoot;
+  process.env.AGY_UPSTREAM_CLOUD_CODE = `http://127.0.0.1:${port}`;
+  try {
+    const mgr = new AccountProxyManager({ stateDir: tmpRoot, profilesDir, autoSwitch: true });
+    mgr.getFreshAccessToken = async (name) => ({
+      accessToken: `tok-${name}`,
+      email: `${name}@example.com`,
+    });
+    mgr.disabledProfiles.add("tickletickets");
+    const summary = await mgr.getUsageSummary(true);
+
+    const enabledRow = summary.accounts.find((a) => a.name === "default");
+    const disabledRow = summary.accounts.find((a) => a.name === "tickletickets");
+    assert.ok(enabledRow, "enabled account must be present");
+    assert.ok(disabledRow, "disabled account must be present");
+    assert.equal(enabledRow.disabled, false);
+    assert.equal(enabledRow.inPool, true);
+    assert.equal(disabledRow.disabled, true);
+    assert.equal(disabledRow.inPool, false);
+    assert.equal(disabledRow.active, false);
+    assert.equal(disabledRow.groups.length, 1);
+    assert.equal(disabledRow.groups[0].buckets[0].remainingFraction, 0.9);
+
+    const enabledGemCount = summary.accounts.filter(
+      (a) => !a.disabled && a.inPool !== false && a.groups.some((g) => g.displayName === "Gemini Models")
+    ).length;
+    const expectedSum = Math.min(1, enabledGemCount * 0.25);
+
+    const mergedGem = summary.mergedGroups.find((g) => g.displayName === "Gemini Models");
+    assert.ok(mergedGem, "Gemini Models merged group must exist");
+    assert.equal(mergedGem.effectiveRemainingFraction, expectedSum);
+    assert.equal(mergedGem.buckets[0].bestRemainingFraction, 0.25);
+    assert.equal(mergedGem.buckets[0].cumulativeRemainingFraction, expectedSum);
+    assert.ok("default" in mergedGem.buckets[0].perAccount);
+    assert.ok(!("tickletickets" in mergedGem.buckets[0].perAccount));
+
+    const mergedModel = summary.mergedModels.find((m) => m.modelId === "gemini-4-neon-medium");
+    assert.ok(mergedModel, "gemini-4-neon-medium merged model must exist");
+    assert.equal(mergedModel.bestRemainingFraction, 0.25);
+    assert.equal(mergedModel.cumulativeRemainingFraction, expectedSum);
+    assert.ok("default" in mergedModel.perAccount);
+    assert.ok(!("tickletickets" in mergedModel.perAccount));
+  } finally {
+    server.close();
+    if (origStateDir === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = origStateDir;
+    if (origUpstream === undefined) delete process.env.AGY_UPSTREAM_CLOUD_CODE;
+    else process.env.AGY_UPSTREAM_CLOUD_CODE = origUpstream;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

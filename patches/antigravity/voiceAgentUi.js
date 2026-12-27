@@ -70,6 +70,8 @@
   const VOICE_COMPOSER_SEL = '.surface-composer-card, [data-agy-role="composer"]';
   const STOP_AGENT_RE = /\b(?:stop|cancel|halt)\s+(?:the\s+)?agent\b/i;
   const SUMMARIZE_CHAT_RE = /\b(?:summariz(?:e|ing)\s+(?:this\s+)?chat|summary\s+of\s+(?:this\s+)?chat)\b/i;
+  const PRE_MOUNT_GRACE_MS = 5000;
+  const STALE_EVENT_TTL_MS = 30000;
   const ACTIVATION_EVENTS = [
     "pointerdown",
     "pointerup",
@@ -192,6 +194,27 @@
     return String(text || "").replace(/\s+/g, " ").trim();
   }
 
+  function parseEventTimestampMs(ev) {
+    if (!ev || typeof ev !== "object") return null;
+    const raw = ev.ts ?? ev.createdAt ?? ev.timestamp;
+    if (raw === undefined || raw === null || raw === "") return null;
+    if (typeof raw === "number") {
+      if (!Number.isFinite(raw) || raw <= 0) return null;
+      return raw >= 1e9 && raw < 1e11 ? raw * 1000 : raw;
+    }
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      const num = Number(trimmed);
+      if (Number.isFinite(num) && num > 0) {
+        return num >= 1e9 && num < 1e11 ? num * 1000 : num;
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
   function classifyVoiceCommand(rawText, stopPhrase, config) {
     const cleaned = normalizeSpokenText(rawText);
     if (!cleaned) return { kind: "empty", text: "" };
@@ -301,7 +324,10 @@
     let micLevel = 0;
     let busy = false;
     let stateMutationSeq = 0;
+    const getNow = typeof options.now === "function" ? options.now : () => Date.now();
+    const mountedAtMs = getNow();
     let cursor = 0;
+    let cursorPrimed = false;
     let flash = "";
     let flashUntil = 0;
     let lastActivation = 0;
@@ -329,7 +355,6 @@
     let micMeterRaf = null;
     let audioDevices = { inputs: [], outputs: [] };
 
-    const getNow = () => Date.now();
     const isActive = () => !disposed && getModEnabled() !== false;
 
     function getEffectiveVolume(percent) {
@@ -797,7 +822,7 @@
           const transcript = result?.[0]?.transcript || "";
           if (transcript) {
             setLiveFeedback(`Heard: "${transcript}"`);
-            void handleVoiceEvent({ type: "transcript", text: transcript });
+            void handleVoiceEvent({ type: "transcript", text: transcript, ts: getNow() });
           }
         };
         rec.onerror = (ev) => {
@@ -1041,6 +1066,14 @@
       if (!ev || typeof ev !== "object") return { handled: false };
       const type = String(ev.type || "").toLowerCase();
       if (type === "transcript" || type === "command") {
+        // Drop historical pre-mount or expired voice events so reloads never replay stale prompts.
+        const evTs = parseEventTimestampMs(ev);
+        if (evTs !== null) {
+          const now = getNow();
+          if (evTs < mountedAtMs - PRE_MOUNT_GRACE_MS || now - evTs > STALE_EVENT_TTL_MS) {
+            return { handled: false, ignored: true, reason: "stale" };
+          }
+        }
         const cmd = classifyVoiceCommand(ev.text || ev.transcript || "", config.stopPhrase, config);
         if (cmd.kind === "empty") return { handled: false, kind: "empty" };
         if (cmd.kind === "cancel") {
@@ -1073,19 +1106,41 @@
 
     async function pollEvents() {
       if (!isActive() || doc?.hidden || config.enabled === false) return;
+      if (typeof doc?.hasFocus === "function" && !doc.hasFocus()) return;
       try {
         const convId = String(getConversationId() || "");
+        const isPrime = !cursorPrimed;
         const qs = new URLSearchParams();
         qs.set("since", String(cursor));
+        if (isPrime) qs.set("prime", "1");
         if (convId) qs.set("conversationId", convId);
         const res = await apiFetch(`/_agy/voice/events?${qs.toString()}`);
         const events = Array.isArray(res?.events) ? res.events : [];
+        const replyCursor = Number.isFinite(Number(res?.cursor)) ? Number(res.cursor) : cursor;
+        let maxEventId = cursor;
+        for (const ev of events) {
+          const evId = Number(ev?.id);
+          if (Number.isFinite(evId) && evId > maxEventId) maxEventId = evId;
+        }
+        const nextCursor = Math.max(cursor, replyCursor, maxEventId);
+
+        if (isPrime) {
+          // Wait for a healthy companion response before marking primed so offline startup does not replay later.
+          if (res?.error) return;
+          const prevCursor = cursor;
+          cursor = nextCursor;
+          cursorPrimed = true;
+          if (cursor > prevCursor) {
+            await apiFetch("/_agy/voice/events/ack", { method: "POST", body: { cursor } }).catch(() => {});
+          }
+          return;
+        }
+
         let lastAckId = null;
         for (const ev of events) {
           await handleVoiceEvent(ev);
           if (ev?.id !== undefined) lastAckId = ev.id;
         }
-        const nextCursor = Number.isFinite(Number(res?.cursor)) ? Number(res.cursor) : cursor;
         if (events.length > 0 || nextCursor > cursor) {
           cursor = Math.max(cursor, nextCursor);
           const ackBody = { cursor };
@@ -1604,6 +1659,14 @@
       return card;
     }
 
+    function onWindowFocusOrVisible() {
+      if (!isActive() || doc?.hidden || config.enabled === false) return;
+      if (typeof doc?.hasFocus === "function" && !doc.hasFocus()) return;
+      if (!cursorPrimed) {
+        void pollEvents();
+      }
+    }
+
     function bindListeners() {
       if (listenersBound || !win?.addEventListener) return;
       listenersBound = true;
@@ -1611,6 +1674,10 @@
         win.addEventListener(type, onCaptureActivate, true);
       }
       win.addEventListener("keydown", onCaptureKeyDown, true);
+      win.addEventListener("focus", onWindowFocusOrVisible);
+      if (doc?.addEventListener) {
+        doc.addEventListener("visibilitychange", onWindowFocusOrVisible);
+      }
     }
 
     function startTimers() {
@@ -1628,6 +1695,9 @@
       startTimers();
       paint();
       void refreshStatus();
+      if (!cursorPrimed) {
+        void pollEvents();
+      }
     }
 
     function destroy() {
@@ -1642,6 +1712,10 @@
           win.removeEventListener(type, onCaptureActivate, true);
         }
         win.removeEventListener("keydown", onCaptureKeyDown, true);
+        win.removeEventListener("focus", onWindowFocusOrVisible);
+        if (doc?.removeEventListener) {
+          doc.removeEventListener("visibilitychange", onWindowFocusOrVisible);
+        }
         listenersBound = false;
       }
       removeStalePill();
@@ -1678,6 +1752,8 @@
         micLevel,
         busy,
         cursor,
+        cursorPrimed,
+        mountedAtMs,
       }),
     };
   }

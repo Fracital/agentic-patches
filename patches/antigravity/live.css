@@ -4638,11 +4638,6 @@ html.light .agy-acct-nick-input {
   stroke: var(--agy-ring-low);
 }
 
-.agy-ring--empty .agy-ring-track {
-  stroke: var(--agy-ring-low);
-  opacity: 0.5;
-}
-
 .agy-acct-badges {
   display: flex;
   align-items: center;

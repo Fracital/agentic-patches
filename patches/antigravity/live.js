@@ -4911,8 +4911,7 @@
         : null;
     const st = ringStateForFraction(frac);
     const wrap = document.createElement("span");
-    const isEmpty = st.known && st.pct === 0;
-    wrap.className = `agy-ring agy-ring--${st.level}${isEmpty ? " agy-ring--empty" : ""}`;
+    wrap.className = `agy-ring agy-ring--${st.level}`;
     wrap.dataset.ringId = col.id;
     const reset = st.known ? formatResetShort(bucket?.resetTime) : "";
     const tip = isDisabledGated
@@ -6381,9 +6380,7 @@
 
     const rings = document.createElement("span");
     rings.className = "agy-acct-rings";
-    const opencodeUsageEnabled =
-      providerId === "opencode" &&
-      (inPool || cachedProvidersState?.opencode?.freeModelsEnabled === true);
+    const opencodeUsageEnabled = providerId === "opencode";
     const ocQuota = opencodeUsageEnabled ? acct?.quota || acct?.usage || cachedProvidersState?.opencode?.usage : null;
     if (opencodeUsageEnabled && (ocQuota?.fiveHour || ocQuota?.weekly)) {
       const ocCols = [
@@ -6833,7 +6830,7 @@
       void ensurePersonaStateLoaded().then(() => {
         if (opts.onMutate) opts.onMutate(false);
       });
-    } else if (minimaxPooled.some((a) => !a?.quota)) {
+    } else if (minimaxAccounts.some((a) => !a?.quota)) {
       void refreshMinimaxLimitsIfStale(false).then(() => {
         if (opts.onMutate) opts.onMutate(false);
       });
@@ -15633,7 +15630,7 @@ const OPENCODE_LOGO_SVG =
 
     const cgState = cachedProvidersState?.chatgpt;
     const cgAccounts = Array.isArray(cgState?.accounts)
-      ? cgState.accounts.filter((a) => a && a.inPool !== false)
+      ? cgState.accounts.filter((a) => a && typeof a === "object")
       : [];
     if (cgState?.connected || cgAccounts.length > 0) {
       if (!cachedChatGptUsage || Date.now() - lastChatGptUsageFetchAt >= 60_000) {
@@ -15793,12 +15790,17 @@ const OPENCODE_LOGO_SVG =
 
     const ocState = cachedProvidersState?.opencode;
     const ocAccounts = Array.isArray(ocState?.accounts) ? ocState.accounts : [];
-    const ocEnabled = ocAccounts.some((a) => a && a.inPool !== false) || ocState?.freeModelsEnabled === true;
+    const ocEnabled = ocAccounts.length > 0 || ocState?.freeModelsEnabled === true;
     const ocUsage = ocEnabled ? ocState?.usage : null;
 
-    const cgSummary = cachedChatGptUsage && cachedChatGptUsage.connected ? cachedChatGptUsage : null;
+    const cgSummary =
+      cachedChatGptUsage &&
+      (cachedChatGptUsage.connected ||
+        (Array.isArray(cachedChatGptUsage.accounts) && cachedChatGptUsage.accounts.length > 0))
+        ? cachedChatGptUsage
+        : null;
     const cgSourceAccounts = agyStableAccountSort(Array.isArray(cgSummary?.accounts) && cgSummary.accounts.length > 0
-      ? cgSummary.accounts.filter((a) => a && a.inPool !== false)
+      ? cgSummary.accounts.filter((a) => a && typeof a === "object")
       : cgAccounts);
     const cgUsageObj = cgSummary?.usage || cgSourceAccounts[0]?.usage || null;
     const formatCgPlan = (raw) => {

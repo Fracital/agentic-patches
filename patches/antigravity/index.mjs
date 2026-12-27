@@ -15,7 +15,7 @@ import { restoreLanguageServerOAuthEndpoint } from "./patch_ls_oauth_endpoint.mj
 import { registerMcpBridge } from "../bridge/index.mjs";
 
 const require = createRequire(import.meta.url);
-const { applyAntigravityPreferencesToDir } = require("./accountProxy.js");
+const { applyAntigravityPreferencesToDir, importNativeAntigravityAccount } = require("./accountProxy.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SRC_DIR = __dirname;
@@ -383,6 +383,19 @@ export function applyAntigravityPatches(opts = {}) {
   const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
   const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
   const kaliMcp = opts.skipPrefs ? null : registerKaliMcp(opts);
+  let nativeAccountImport = null;
+  if (!opts.skipAccountImport) {
+    try {
+      nativeAccountImport = importNativeAntigravityAccount({
+        ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+        ...(opts.geminiDir ? { geminiDir: opts.geminiDir } : {}),
+        ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+        ...(opts.profilesDir ? { profilesDir: opts.profilesDir } : {}),
+      });
+    } catch (err) {
+      nativeAccountImport = { ok: false, imported: false, error: err?.message || String(err) };
+    }
+  }
 
   const installs = opts.asarPath
     ? [
@@ -454,6 +467,7 @@ export function applyAntigravityPatches(opts = {}) {
     preferences,
     mcpBridge,
     kaliMcp,
+    nativeAccountImport,
     installs: installs.length,
     asarResults,
     lsResults,

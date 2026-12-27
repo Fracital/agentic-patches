@@ -11,7 +11,29 @@ const LOCAL_SESSION_RE = /^local_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 const MAX_REPLY = 8 * 1024 * 1024;
 const MAX_UNCERTAIN = 50;
 const MIN_TOKEN_LENGTH = 32;
+const STALE_EVENT_TTL_MS = 30000;
 const SHARED_KEY = Symbol.for("agentic-patches.voice-agent.main");
+
+function parseEventTimestampMs(ev) {
+  if (!ev || typeof ev !== "object") return null;
+  const raw = ev.ts ?? ev.createdAt ?? ev.timestamp;
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return raw >= 1e9 && raw < 1e11 ? raw * 1000 : raw;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) {
+      return num >= 1e9 && num < 1e11 ? num * 1000 : num;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
 
 const DEFAULT_VOICE_AGENT_CONFIG = Object.freeze({
   enabled: true,
@@ -937,18 +959,61 @@ class VoiceAgentBridge {
     }
   }
 
+  pruneAckedState(ackedCursor = this.cursor) {
+    if (!Number.isInteger(ackedCursor) || ackedCursor < 0) return;
+    if (this.reservation && Number.isInteger(this.reservation.id) && this.reservation.id <= ackedCursor) {
+      this.reservation = null;
+    }
+    if (this.fallback && Number.isInteger(this.fallback.id) && this.fallback.id <= ackedCursor) {
+      this.fallback = null;
+    }
+    if (Array.isArray(this.uncertain) && this.uncertain.length > 0) {
+      this.uncertain = this.uncertain.filter(
+        (item) => !(item && Number.isInteger(item.id) && item.id <= ackedCursor)
+      );
+    }
+  }
+
   async getEvents(params = {}) {
     const rawSince = params.since !== undefined ? Number(params.since) : this.cursor;
     const since = Number.isInteger(rawSince) && rawSince >= 0 ? rawSince : this.cursor;
+    const effectiveSince = Math.max(since, this.cursor);
+    const prime =
+      params.prime === true ||
+      params.prime === 1 ||
+      params.prime === "1" ||
+      params.prime === "true";
     const filterCid = extractConversationId(params.conversationId);
     try {
-      const reply = await this.request("GET", `/events?after=${since}`, undefined, 2500);
+      const reply = await this.request("GET", `/events?after=${effectiveSince}`, undefined, 2500);
       this.companionConnected = true;
       this.serviceError = null;
       const rawEvents = Array.isArray(reply?.events) ? reply.events : [];
+      const replyCursor = Number.isInteger(Number(reply?.cursor)) ? Number(reply.cursor) : effectiveSince;
+      const cursor = Math.max(
+        effectiveSince,
+        replyCursor,
+        ...rawEvents.map((e) => (Number.isInteger(e?.id) ? e.id : 0))
+      );
+      if (prime) {
+        if (cursor > this.cursor) {
+          this.cursor = cursor;
+          this.pruneAckedState(this.cursor);
+          this.saveDispatch();
+        }
+        return { ok: true, cursor, events: [] };
+      }
+      const nowMs = typeof this.opts?.now === "function" ? this.opts.now() : Date.now();
+      let maxStaleId = 0;
       const events = rawEvents
         .filter((ev) => {
           if (!ev || typeof ev !== "object") return false;
+          if (Number.isInteger(ev.id) && ev.id <= effectiveSince) return false;
+          const evTs = parseEventTimestampMs(ev);
+          if (evTs !== null && nowMs - evTs > STALE_EVENT_TTL_MS) {
+            if (Number.isInteger(ev.id) && ev.id > maxStaleId) maxStaleId = ev.id;
+            return false;
+          }
           if (filterCid) {
             const evCid = extractConversationId(ev.target || ev.conversationId);
             if (evCid && evCid !== filterCid) return false;
@@ -965,12 +1030,15 @@ class VoiceAgentBridge {
             acousticNote: note || null,
           };
         });
-      const replyCursor = Number.isInteger(Number(reply?.cursor)) ? Number(reply.cursor) : since;
-      const cursor = Math.max(since, replyCursor, ...rawEvents.map((e) => (Number.isInteger(e?.id) ? e.id : 0)));
+      if (maxStaleId > this.cursor) {
+        this.cursor = maxStaleId;
+        this.pruneAckedState(this.cursor);
+        this.saveDispatch();
+      }
       return { ok: true, cursor, events };
     } catch (error) {
       this.serviceError = String(error?.message || error).slice(0, 500);
-      return { ok: true, cursor: since, events: [], error: this.serviceError };
+      return { ok: true, cursor: effectiveSince, events: [], error: this.serviceError };
     }
   }
 
@@ -978,8 +1046,10 @@ class VoiceAgentBridge {
     const candidate = Number(params.cursor !== undefined ? params.cursor : params.id);
     if (Number.isInteger(candidate) && candidate > this.cursor) {
       this.cursor = candidate;
-      this.reservation = null;
+      this.pruneAckedState(this.cursor);
       this.saveDispatch();
+    } else {
+      this.pruneAckedState(this.cursor);
     }
     return { ok: true, cursor: this.cursor };
   }

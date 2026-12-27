@@ -2959,6 +2959,316 @@ function inspectTokenMeta(dirPath) {
   return hasCreds ? { email, authMethod, expiry, mtimeMs, dirPath } : null;
 }
 
+const NATIVE_ANTIGRAVITY_TOKEN_RELPATHS = [
+  "jetski-standalone-oauth-token",
+  "jetski-standalone-oauth-token-unified",
+  "oauth_creds.json",
+  path.join("antigravity", "oauth_creds.json"),
+];
+
+const NATIVE_ANTIGRAVITY_META_RELPATHS = ["google_accounts.json"];
+
+function isValidNativeOAuthCreds(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  if (isDecoupledSessionToken(obj)) return false;
+  const hasAccess = typeof obj.access_token === "string" && obj.access_token.trim().length > 0;
+  const hasRefresh = typeof obj.refresh_token === "string" && obj.refresh_token.trim().length > 0;
+  const hasIdToken = typeof obj.id_token === "string" && obj.id_token.trim().length > 0;
+  return hasAccess || hasRefresh || hasIdToken;
+}
+
+function isValidNativeJetskiToken(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  if (isDecoupledSessionToken(obj)) return false;
+  if (isSignedOutTokenStub(obj)) return false;
+  return true;
+}
+
+function collectNativeAntigravityCredFiles(dirPath) {
+  const tokenFiles = [];
+  const metaFiles = [];
+  if (!dirPath || !fs.existsSync(dirPath)) {
+    return { tokenFiles, metaFiles };
+  }
+  for (const rel of NATIVE_ANTIGRAVITY_TOKEN_RELPATHS) {
+    const fullPath = path.join(dirPath, rel);
+    try {
+      const st = fs.statSync(fullPath);
+      if (!st.isFile() || st.size === 0) continue;
+      const rawBuf = fs.readFileSync(fullPath);
+      const parsed = JSON.parse(rawBuf.toString("utf8"));
+      const isJetski = rel.startsWith("jetski-standalone-oauth-token");
+      const valid = isJetski ? isValidNativeJetskiToken(parsed) : isValidNativeOAuthCreds(parsed);
+      if (!valid) continue;
+      tokenFiles.push({ rel, fullPath, rawBuf, parsed });
+    } catch {}
+  }
+  for (const rel of NATIVE_ANTIGRAVITY_META_RELPATHS) {
+    const fullPath = path.join(dirPath, rel);
+    try {
+      const st = fs.statSync(fullPath);
+      if (!st.isFile() || st.size === 0) continue;
+      const rawBuf = fs.readFileSync(fullPath);
+      const parsed = JSON.parse(rawBuf.toString("utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      metaFiles.push({ rel, fullPath, rawBuf, parsed });
+    } catch {}
+  }
+  return { tokenFiles, metaFiles };
+}
+
+function extractNativeDirEmail(dirPath, collected = null) {
+  const meta = inspectTokenMeta(dirPath);
+  if (meta && typeof meta.email === "string" && meta.email.trim().includes("@")) {
+    const em = meta.email.trim().toLowerCase();
+    if (em !== DECOUPLED_SESSION_EMAIL) return em;
+  }
+  const files = collected || collectNativeAntigravityCredFiles(dirPath);
+  for (const entry of files.tokenFiles) {
+    const em = extractTokenRecordEmail(entry.parsed);
+    if (em && em.includes("@") && em !== DECOUPLED_SESSION_EMAIL) {
+      return em;
+    }
+  }
+  for (const entry of files.metaFiles) {
+    if (typeof entry.parsed?.active === "string" && entry.parsed.active.trim().includes("@")) {
+      const em = entry.parsed.active.trim().toLowerCase();
+      if (em !== DECOUPLED_SESSION_EMAIL) return em;
+    }
+  }
+  return "";
+}
+
+function buildProfileSlugFromEmail(email) {
+  const clean = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!clean) return "default";
+  const slug = clean.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!slug || slug === "." || slug === ".." || !PROFILE_NAME_RE.test(slug)) {
+    return "default";
+  }
+  return slug;
+}
+
+function hasImportedAntigravityProfiles(profilesDir = getProfilesSnapshotDir()) {
+  try {
+    if (!fs.existsSync(profilesDir)) return false;
+    for (const ent of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !PROFILE_NAME_RE.test(ent.name)) continue;
+      if (ent.name.startsWith("claude")) continue;
+      const dir = path.join(profilesDir, ent.name);
+      const { tokenFiles } = collectNativeAntigravityCredFiles(dir);
+      if (tokenFiles.length > 0) return true;
+    }
+  } catch {}
+  return false;
+}
+
+/**
+ * Idempotently snapshot the user's native logged-in Antigravity credentials from ~/.gemini/
+ * into <profilesDir>/<slug-or-default>/ without mutating ~/.gemini/ or overwriting an existing
+ * profile belonging to a different email. Marks the imported profile enabled/active in
+ * proxy-state.json when no active profile is configured yet.
+ */
+function importNativeAntigravityAccount(opts = {}) {
+  const homeDir = opts.homeDir ? path.resolve(opts.homeDir) : getHome();
+  const geminiDir = opts.geminiDir
+    ? path.resolve(opts.geminiDir)
+    : opts.homeDir
+      ? path.join(homeDir, ".gemini")
+      : process.env.AGY_GEMINI_DIR
+        ? path.resolve(process.env.AGY_GEMINI_DIR)
+        : path.join(homeDir, ".gemini");
+
+  let stateDir;
+  if (opts.stateDir) {
+    stateDir = path.resolve(opts.stateDir);
+  } else if (opts.profilesDir) {
+    stateDir = path.dirname(path.resolve(opts.profilesDir));
+  } else if (opts.homeDir) {
+    stateDir =
+      process.platform === "win32"
+        ? path.join(homeDir, "AppData", "Local", "agy-account")
+        : path.join(homeDir, ".local", "state", "agy-account");
+  } else {
+    stateDir = getStateDir();
+  }
+
+  const profilesDir = opts.profilesDir ? path.resolve(opts.profilesDir) : path.join(stateDir, "profiles");
+  const proxyStateFile = opts.proxyStateFile
+    ? path.resolve(opts.proxyStateFile)
+    : path.join(stateDir, "proxy-state.json");
+
+  const collected = collectNativeAntigravityCredFiles(geminiDir);
+  if (collected.tokenFiles.length === 0) {
+    return {
+      ok: true,
+      imported: false,
+      alreadyImported: false,
+      skipped: false,
+      reason: "no-native-credentials",
+      geminiDir,
+      profilesDir,
+      copiedFiles: [],
+      activated: false,
+    };
+  }
+
+  const email = extractNativeDirEmail(geminiDir, collected);
+  const activateIfUnset = (profileName, profileEmail) => {
+    const existing = readJsonSafe(proxyStateFile, null);
+    const currentActive =
+      typeof existing?.activeProfile === "string" ? existing.activeProfile.trim() : "";
+    if (currentActive && PROFILE_NAME_RE.test(currentActive)) {
+      return false;
+    }
+    const disabledProfiles = Array.isArray(existing?.disabledProfiles)
+      ? existing.disabledProfiles.filter((n) => n !== profileName)
+      : [];
+    const emailKey = profileEmail ? `antigravity:${profileEmail.toLowerCase()}` : "";
+    const disabledEmails = Array.isArray(existing?.disabledEmails)
+      ? existing.disabledEmails.filter((e) => !emailKey || String(e).toLowerCase() !== emailKey)
+      : [];
+    const nextState = {
+      ...(existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {}),
+      autoSwitch: typeof existing?.autoSwitch === "boolean" ? existing.autoSwitch : true,
+      activeProfile: profileName,
+      disabledProfiles,
+      disabledEmails,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(proxyStateFile, nextState, 0o600);
+    return true;
+  };
+
+  if (email && fs.existsSync(profilesDir)) {
+    try {
+      const entries = fs
+        .readdirSync(profilesDir, { withFileTypes: true })
+        .filter((ent) => ent.isDirectory() && PROFILE_NAME_RE.test(ent.name))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of entries) {
+        const existingDir = path.join(profilesDir, ent.name);
+        const existingEmail = extractNativeDirEmail(existingDir);
+        if (existingEmail && existingEmail === email) {
+          const activated = activateIfUnset(ent.name, email);
+          return {
+            ok: true,
+            imported: false,
+            alreadyImported: true,
+            skipped: false,
+            reason: "already-imported",
+            profileName: ent.name,
+            email,
+            profileDir: existingDir,
+            geminiDir,
+            profilesDir,
+            copiedFiles: [],
+            activated,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  const targetName = opts.profileName
+    ? normalizeProfileName(opts.profileName)
+    : buildProfileSlugFromEmail(email);
+  const targetDir = path.join(profilesDir, targetName);
+
+  if (fs.existsSync(targetDir)) {
+    const existingCreds = collectNativeAntigravityCredFiles(targetDir);
+    if (existingCreds.tokenFiles.length > 0) {
+      const existingEmail = extractNativeDirEmail(targetDir, existingCreds);
+      if (existingEmail && existingEmail === email) {
+        const activated = activateIfUnset(targetName, email);
+        return {
+          ok: true,
+          imported: false,
+          alreadyImported: true,
+          skipped: false,
+          reason: "already-imported",
+          profileName: targetName,
+          email,
+          profileDir: targetDir,
+          geminiDir,
+          profilesDir,
+          copiedFiles: [],
+          activated,
+        };
+      }
+      if (!email && !existingEmail) {
+        const allSame = collected.tokenFiles.every((f) => {
+          const dst = path.join(targetDir, f.rel);
+          try {
+            return fs.readFileSync(dst).equals(f.rawBuf);
+          } catch {
+            return false;
+          }
+        });
+        if (allSame) {
+          const activated = activateIfUnset(targetName, "");
+          return {
+            ok: true,
+            imported: false,
+            alreadyImported: true,
+            skipped: false,
+            reason: "already-imported",
+            profileName: targetName,
+            email: null,
+            profileDir: targetDir,
+            geminiDir,
+            profilesDir,
+            copiedFiles: [],
+            activated,
+          };
+        }
+      }
+      return {
+        ok: true,
+        imported: false,
+        alreadyImported: false,
+        skipped: true,
+        reason: "profile-email-mismatch",
+        profileName: targetName,
+        existingEmail: existingEmail || null,
+        email: email || null,
+        profileDir: targetDir,
+        geminiDir,
+        profilesDir,
+        copiedFiles: [],
+        activated: false,
+      };
+    }
+  }
+
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  const copiedFiles = [];
+  for (const file of [...collected.tokenFiles, ...collected.metaFiles]) {
+    const dstPath = path.join(targetDir, file.rel);
+    if (path.resolve(dstPath) === path.resolve(file.fullPath)) continue;
+    writeFileAtomic(dstPath, file.rawBuf, 0o600);
+    copiedFiles.push(file.rel);
+  }
+
+  const activated = activateIfUnset(targetName, email);
+  invalidateDiscoverProfilesCache();
+
+  return {
+    ok: true,
+    imported: true,
+    alreadyImported: false,
+    skipped: false,
+    reason: "imported",
+    profileName: targetName,
+    email: email || null,
+    profileDir: targetDir,
+    geminiDir,
+    profilesDir,
+    copiedFiles,
+    activated,
+  };
+}
+
 function normalizeProviderKey(authMethod) {
   const raw = String(authMethod || "").trim().toLowerCase();
   if (raw === "claude" || raw === "opencode") {
@@ -5720,6 +6030,17 @@ class AccountProxyManager {
         );
       }
       try {
+        if (!hasImportedAntigravityProfiles(getProfilesSnapshotDir())) {
+          const importRes = importNativeAntigravityAccount();
+          if (importRes?.imported && importRes.profileName) {
+            if (!this.activeProfileOverride && importRes.activated) {
+              this.activeProfileOverride = importRes.profileName;
+            }
+            this.disabledProfiles.delete(importRes.profileName);
+          }
+        }
+      } catch {}
+      try {
         ensureDecoupledSessionToken({ force: false });
       } catch {}
       // Re-heal after the language_server signs itself out, otherwise the UI stays on the sign-in screen.
@@ -7273,11 +7594,9 @@ class AccountProxyManager {
     const visibleModels = allModels.filter(
       (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
     );
-    if (fbState.connected) {
+    if (Array.isArray(fbState.accounts) && fbState.accounts.length > 0) {
       const oldestMs = Math.min(
-        ...(Array.isArray(fbState.accounts) && fbState.accounts.length > 0
-          ? fbState.accounts.map((a) => Number(a?.usage?.fetchedAtMs) || 0)
-          : [0])
+        ...fbState.accounts.map((a) => Number(a?.usage?.fetchedAtMs) || 0)
       );
       if (Date.now() - oldestMs > 5 * 60_000) {
         fbMgr.fetchAllUsage().catch(() => {});
@@ -7468,8 +7787,15 @@ class AccountProxyManager {
     const state = cgMgr.listAccounts();
     const accounts = Array.isArray(state?.accounts) ? state.accounts : [];
     const candidates = cgMgr.getCandidates();
-    const primary = candidates[0] || null;
-    const cacheKey = primary ? `${primary.id}:${primary.updatedAtMs || 0}:${accounts.length}` : "none";
+    const allRawAccounts =
+      typeof cgMgr.getAllCredentialedAccounts === "function"
+        ? cgMgr.getAllCredentialedAccounts()
+        : candidates;
+    const primary = candidates[0] || allRawAccounts[0] || null;
+    const cacheKey =
+      allRawAccounts.length > 0
+        ? allRawAccounts.map((a) => `${a.id}:${a.updatedAtMs || 0}:${a.inPool === false ? 0 : 1}`).join("|")
+        : "none";
 
     if (
       !forceRefresh &&
@@ -7503,40 +7829,48 @@ class AccountProxyManager {
         return emptyVal;
       }
 
-      let liveUsage = null;
+      const liveById = new Map();
       let fetchError = "";
-      try {
-        if (typeof chatgptCos.fetchChatGptWebUsage === "function") {
-          liveUsage = await chatgptCos.fetchChatGptWebUsage(primary);
-        }
-      } catch (err) {
-        fetchError = String(err?.message || err);
+      if (typeof chatgptCos.fetchChatGptWebUsage === "function") {
+        await Promise.all(
+          allRawAccounts.map(async (rawAcct) => {
+            try {
+              const u = await chatgptCos.fetchChatGptWebUsage(rawAcct);
+              if (u) liveById.set(rawAcct.id, u);
+            } catch (err) {
+              if (rawAcct.id === primary.id && !fetchError) {
+                fetchError = String(err?.message || err);
+              }
+            }
+          })
+        );
       }
-      const effectiveUsage = liveUsage || primary.usage || null;
+      const primaryUsage = liveById.get(primary.id) || primary.usage || null;
       const sanitizedAccounts = accounts.map((a) => {
         const cdUntil = Number(a.cooldownUntilMs) || 0;
-        const isPrimary = a.id === primary.id;
+        const acctUsage = liveById.get(a.id) || a.usage || null;
         return {
           id: a.id,
           label: a.label || "",
           email: a.email || "",
-          planType: (isPrimary && effectiveUsage?.planType) || a.planType || "",
+          planType: acctUsage?.planType || a.planType || "",
           inPool: a.inPool !== false,
+          disabled: a.inPool === false,
           inCooldown: Boolean(a.inCooldown || cdUntil > nowMs),
           cooldownUntilMs: cdUntil > nowMs ? cdUntil : 0,
-          usage: isPrimary ? effectiveUsage : a.usage || null,
+          usage: acctUsage,
         };
       });
       const value = {
         ok: true,
-        connected: true,
+        connected: pooled.length > 0 && candidates.length > 0,
         activeAccountId: state?.activeId || primary.id || "",
-        planType: effectiveUsage?.planType || primary.planType || "",
-        usage: effectiveUsage,
+        planType: primaryUsage?.planType || primary.planType || "",
+        usage: primaryUsage,
         readyCount,
         totalCount: pooled.length,
         accounts: sanitizedAccounts,
-        fetchedAt: effectiveUsage?.fetchedAt || new Date().toISOString(),
+        fetchedAt: primaryUsage?.fetchedAt || new Date().toISOString(),
         cached: false,
         ...(fetchError ? { error: fetchError } : {}),
       };
@@ -11502,9 +11836,12 @@ class AccountProxyManager {
       }
       const sinceParam = urlObj.searchParams.get("since");
       const conversationId = urlObj.searchParams.get("conversationId") || undefined;
+      const prime =
+        urlObj.searchParams.get("prime") === "1" || urlObj.searchParams.get("prime") === "true";
       const result = await bridge.getEvents({
         since: sinceParam !== null ? Number(sinceParam) : undefined,
         conversationId,
+        prime,
       });
       sendJson(200, result);
       return;
@@ -15738,8 +16075,9 @@ class AccountProxyManager {
 
       const accountResults = await Promise.all(
         disc.profiles
-          .filter((p) => !this.isProfileDisabled(p) && !p.claudeExcluded)
+          .filter((p) => !p.claudeExcluded)
           .map(async (p) => {
+          const isDisabled = this.isProfileDisabled(p);
           let cdUntil = this.getCooldownUntil(p.name);
           if (p.authMethod === "claude" && typeof p.claudeCooldownUntil === "number" && p.claudeCooldownUntil > cdUntil) {
             cdUntil = p.claudeCooldownUntil;
@@ -15758,7 +16096,9 @@ class AccountProxyManager {
               getAccountMapValue(cfgSnapshot.accountPlans, p) ||
               normalizePlanLabel(p.plan) ||
               null,
-            active: p.name === activeName,
+            active: !isDisabled && p.name === activeName,
+            disabled: isDisabled,
+            inPool: !isDisabled,
             hasCredentials: p.hasCredentials,
             inCooldown: cdUntil > Date.now(),
             cooldownUntil: cdUntil > Date.now() ? new Date(cdUntil).toISOString() : null,
@@ -15953,6 +16293,7 @@ class AccountProxyManager {
       };
 
       for (const acct of accountResults) {
+        if (!acct || acct.disabled || acct.inPool === false) continue;
         if (!summaryDescription && acct.summaryDescription) {
           summaryDescription = acct.summaryDescription;
         }
@@ -16254,7 +16595,7 @@ class AccountProxyManager {
         const effFracs = [];
         const groupExhaustedResets = [];
         for (const acct of accountResults) {
-          if (!acct || !acct.name || acct.error) continue;
+          if (!acct || !acct.name || acct.error || acct.disabled || acct.inPool === false) continue;
           const suspended = this.isSuspendedProfile(acct.name) || acct.suspended === true;
           if (suspended) {
             effFracs.push(0);
@@ -19777,6 +20118,7 @@ module.exports = {
   ensureDecoupledSessionToken,
   restoreStockSessionToken,
   isSignedOutTokenStub,
+  importNativeAntigravityAccount,
   clampGeminiMaxOutputTokensInParsedBody,
   parseInputTokenLimitExceeded,
   trimOverLimitGeminiPayload,
