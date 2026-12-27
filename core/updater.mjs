@@ -19,7 +19,7 @@ function execFileAsync(cmd, args, cwd) {
   });
 }
 
-async function resolveTrackingRemoteAndBranch(repoDir, fallbackBranch) {
+export async function resolveTrackingRemoteAndBranch(repoDir, fallbackBranch) {
   try {
     const res = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], repoDir);
     const ref = res.stdout.trim();
@@ -36,7 +36,8 @@ export async function checkForUpdates(opts = {}) {
   const cfg = loadConfig();
   const repoDir = opts.repoDir || REPO_ROOT;
   const fetchFn = opts.fetchImpl || globalThis.fetch;
-  const branch = opts.branch || cfg.branch || "main";
+  let branch = opts.branch || cfg.branch || "main";
+  let remote = opts.remote || "origin";
   const repo = opts.repo || cfg.repo || "Fracital/agentic-patches";
 
   let localSha = null;
@@ -50,16 +51,18 @@ export async function checkForUpdates(opts = {}) {
     if (opts.useGitRemote) {
       try {
         const tracked = await resolveTrackingRemoteAndBranch(repoDir, branch);
-        const remote = opts.remote || tracked.remote;
-        const remoteBranch = opts.branch || tracked.branch;
-        const ls = await execFileAsync("git", ["ls-remote", remote, `refs/heads/${remoteBranch}`], repoDir);
+        remote = opts.remote || tracked.remote;
+        branch = opts.branch || tracked.branch;
+        const ls = await execFileAsync("git", ["ls-remote", remote, `refs/heads/${branch}`], repoDir);
         const sha = ls.stdout.split(/\s+/)[0];
         if (sha && /^[0-9a-f]{40}$/i.test(sha)) remoteSha = sha;
       } catch {}
     }
   }
 
-  if (!remoteSha && typeof fetchFn === "function") {
+  // When useGitRemote is explicitly requested, NEVER fall back to GitHub API Fracital/agentic-patches@main
+  // (which would falsely report updateAvailable=true on forks/branches).
+  if (!opts.useGitRemote && !remoteSha && typeof fetchFn === "function") {
     const res = await fetchFn(`https://api.github.com/repos/${repo}/commits/${branch}`, {
       headers: {
         Accept: "application/vnd.github+json",
@@ -75,6 +78,7 @@ export async function checkForUpdates(opts = {}) {
   const updateAvailable = Boolean(localSha && remoteSha && localSha !== remoteSha);
   return {
     repo,
+    remote,
     branch,
     isGit,
     localSha,
@@ -94,10 +98,29 @@ export async function updateFromGitHub(opts = {}) {
     );
   }
 
+  const toleratedSet = new Set(
+    (Array.isArray(opts.toleratedDirtyFiles) ? opts.toleratedDirtyFiles : []).map((f) =>
+      String(f || "").replace(/\\/g, "/").trim().toLowerCase()
+    )
+  );
+  const toleratedDirty = [];
   if (opts.requireCleanTree) {
-    const dirty = (await execFileAsync("git", ["status", "--porcelain", "--untracked-files=no"], repoDir)).stdout;
-    if (dirty) {
-      throw new Error(`Refusing auto-pull on dirty working tree (${repoDir}): ${dirty.split(/\r?\n/)[0]}`);
+    const dirtyRaw = (await execFileAsync("git", ["status", "--porcelain", "--untracked-files=no"], repoDir)).stdout;
+    if (dirtyRaw) {
+      const blocked = [];
+      for (const line of dirtyRaw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const filePath = trimmed.replace(/^[MADRCU?!]{1,2}\s+/, "").replace(/^"|"$/g, "").replace(/\\/g, "/");
+        if (toleratedSet.has(filePath.toLowerCase())) {
+          toleratedDirty.push(filePath);
+        } else {
+          blocked.push(filePath);
+        }
+      }
+      if (blocked.length > 0) {
+        throw new Error(`Refusing auto-pull on dirty working tree (${repoDir}): ${blocked.join(", ")}`);
+      }
     }
   }
 
@@ -116,5 +139,6 @@ export async function updateFromGitHub(opts = {}) {
     branch,
     before,
     after,
+    toleratedDirty,
   };
 }

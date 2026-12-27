@@ -1190,13 +1190,13 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
 
   // Two-timer proof: when a live renderer IS actively polling (e.g. user on another chat),
   // getPending() extends unackedTimer past unackedTimeoutMs so the user can switch back and still answer!
-  const st2 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 70 });
+  const st2 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 220 });
   const p2 = st2.createPending({
     conversationId: "conv-bg",
     questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
   });
   for (let i = 0; i < 3; i += 1) {
-    await new Promise((r) => setTimeout(r, 35));
+    await new Promise((r) => setTimeout(r, 60));
     // Live renderer polling another conversation keeps unacked deadline extended
     st2.getPending({ conversationId: "conv-other", strict: true });
   }
@@ -1209,14 +1209,14 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   assert.equal(resolved2.skipped, false, "user switching back past unackedTimeoutMs can still answer within the 5-minute window");
 
   // Hard ceiling proof: even with continuous polling, an unacked entry cannot exceed maxUnackedLifetimeMs
-  const st3 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 50, maxUnackedLifetimeMs: 90 });
+  const st3 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 120, maxUnackedLifetimeMs: 220 });
   const p3 = st3.createPending({
     conversationId: "conv-ceil",
     questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
   });
-  const keepAlive3 = setTimeout(() => {}, 500);
+  const keepAlive3 = setTimeout(() => {}, 1000);
   for (let i = 0; i < 4; i += 1) {
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 65));
     st3.getPending({ conversationId: "conv-other", strict: true });
   }
   const resolved3 = await p3.promise;
@@ -1226,20 +1226,20 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   assert.equal(st3.getPending({ conversationId: "conv-ceil", strict: true }).length, 0);
 
   // Acked-phase proof: answer timer starts FRESH at ack(id), NOT at creation, and unacked ceiling does not kill acked entries
-  const st4 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 120, unackedTimeoutMs: 50, maxUnackedLifetimeMs: 250 });
+  const st4 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 360, unackedTimeoutMs: 180, maxUnackedLifetimeMs: 900 });
   const p4 = st4.createPending({
     conversationId: "conv-acked",
     questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
   });
-  // Wait 90ms unacked while polling (almost the entire 120ms timeoutMs if timer had started at creation!)
+  // Wait ~300ms unacked while polling (almost the entire 360ms timeoutMs if timer had started at creation!)
   for (let i = 0; i < 3; i += 1) {
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 100));
     st4.getPending({ conversationId: "conv-other", strict: true });
   }
-  // Now ack at T+90ms -> starts a FRESH 120ms answer window!
+  // Now ack at T+300ms -> starts a FRESH 360ms answer window!
   assert.equal(st4.ack(p4.id), true);
-  // Wait another 60ms (T+150ms > 120ms from creation, but only 60ms from ack!) -> MUST still be alive & answerable!
-  await new Promise((r) => setTimeout(r, 60));
+  // Wait another 140ms (T+440ms > 360ms from creation, but only 140ms from ack!) -> MUST still be alive & answerable!
+  await new Promise((r) => setTimeout(r, 140));
   assert.equal(st4.getPending({ conversationId: "conv-acked", strict: true }).length, 1, "answer timer must start fresh at ack(id), not at creation");
   const ans4 = st4.submitAnswer({ id: p4.id, answers: { q1: "A" }, skipped: false });
   assert.equal(ans4.ok, true);

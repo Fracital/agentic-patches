@@ -435,3 +435,99 @@ test("Update Guard: --dry-run prints complete plan without closing, patching, wr
     sb.cleanup();
   }
 });
+
+test("Update Guard: checkForUpdates(useGitRemote:true) uses tracking remote (no GitHub API) and tolerates only non-guard-managed dirty files", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { checkForUpdates, updateFromGitHub } = await import("../core/updater.mjs");
+  const { DEFAULT_TOLERATED_DIRTY_FILES } = await import("../core/update-guard.mjs");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-git-remote-test-"));
+  const bareDir = path.join(root, "remote.git");
+  const cloneA = path.join(root, "clone-a");
+  const cloneB = path.join(root, "clone-b");
+  const git = (cwd, args) =>
+    execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    }).trim();
+
+  try {
+    fs.mkdirSync(bareDir, { recursive: true });
+    git(bareDir, ["init", "--bare"]);
+
+    fs.mkdirSync(cloneA, { recursive: true });
+    git(cloneA, ["init", "-b", "feature/win32"]);
+    git(cloneA, ["remote", "add", "fork", bareDir]);
+    fs.mkdirSync(path.join(cloneA, "patches", "antigravity"), { recursive: true });
+    fs.writeFileSync(path.join(cloneA, "patches", "antigravity", "remoteSyncHub.js"), "// v1\n", "utf8");
+    fs.writeFileSync(path.join(cloneA, "notes.txt"), "v1\n", "utf8");
+    git(cloneA, ["add", "."]);
+    git(cloneA, ["commit", "-m", "init"]);
+    git(cloneA, ["push", "-u", "fork", "feature/win32"]);
+
+    // 1) Same SHA on tracking remote -> updateAvailable MUST be false and MUST NOT call fetchImpl (GitHub API)
+    const sameRes = await checkForUpdates({
+      repoDir: cloneA,
+      useGitRemote: true,
+      fetchImpl: () => {
+        throw new Error("GitHub API must NOT be called when useGitRemote: true");
+      },
+    });
+    assert.equal(sameRes.remote, "fork");
+    assert.equal(sameRes.branch, "feature/win32");
+    assert.equal(sameRes.updateAvailable, false);
+    assert.equal(sameRes.localSha, sameRes.remoteSha);
+
+    // 2) Push a new commit from cloneB to bare remote -> updateAvailable MUST become true
+    git(root, ["clone", "-b", "feature/win32", bareDir, cloneB]);
+    fs.writeFileSync(path.join(cloneB, "notes.txt"), "v2\n", "utf8");
+    git(cloneB, ["add", "notes.txt"]);
+    git(cloneB, ["commit", "-m", "v2"]);
+    git(cloneB, ["push", "origin", "feature/win32"]);
+
+    const diffRes = await checkForUpdates({
+      repoDir: cloneA,
+      useGitRemote: true,
+      fetchImpl: () => {
+        throw new Error("GitHub API must NOT be called when useGitRemote: true");
+      },
+    });
+    assert.equal(diffRes.updateAvailable, true);
+    assert.notEqual(diffRes.localSha, diffRes.remoteSha);
+
+    // 3) Dirty guard-managed file -> hard refusal
+    fs.writeFileSync(path.join(cloneA, "notes.txt"), "dirty-local\n", "utf8");
+    await assert.rejects(
+      () =>
+        updateFromGitHub({
+          repoDir: cloneA,
+          requireCleanTree: true,
+          toleratedDirtyFiles: DEFAULT_TOLERATED_DIRTY_FILES,
+        }),
+      /Refusing auto-pull on dirty working tree/
+    );
+    git(cloneA, ["checkout", "--", "notes.txt"]);
+
+    // 4) Dirty ONLY tolerated file (patches/antigravity/remoteSyncHub.js) -> warns & pulls cleanly
+    fs.writeFileSync(path.join(cloneA, "patches", "antigravity", "remoteSyncHub.js"), "// parallel agent edit\n", "utf8");
+    const pullRes = await updateFromGitHub({
+      repoDir: cloneA,
+      requireCleanTree: true,
+      toleratedDirtyFiles: DEFAULT_TOLERATED_DIRTY_FILES,
+    });
+    assert.equal(pullRes.updated, true);
+    assert.equal(pullRes.remote, "fork");
+    assert.equal(pullRes.branch, "feature/win32");
+    assert.deepEqual(pullRes.toleratedDirty, ["patches/antigravity/remoteSyncHub.js"]);
+    assert.equal(fs.readFileSync(path.join(cloneA, "notes.txt"), "utf8").trim(), "v2");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

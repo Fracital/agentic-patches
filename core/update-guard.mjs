@@ -27,6 +27,9 @@ export const DEFAULT_PATCH_CHECK_INTERVAL_MS = 30 * 60_000;
 export const DEFAULT_STABILITY_MS = 2_000;
 export const DEFAULT_CLOSE_TIMEOUT_MS = 15_000;
 export const DEFAULT_CLOSE_POLICY = "polite"; // "polite" | "wait" | "defer"
+// Files owned by external parallel workflows (e.g. LowGravity LAN/mDNS v1.1.x) that do not
+// block an auto-pull; all other tracked repo/patch files remain strictly guard-managed.
+export const DEFAULT_TOLERATED_DIRTY_FILES = ["patches/antigravity/remoteSyncHub.js"];
 
 function sleepMs(ms) {
   return new Promise((resolve) => {
@@ -270,16 +273,6 @@ export function acquireGuardLock(lockPath, meta = {}) {
     }
   }
   return { acquired: false, ownerPid: null, lockPath, release: () => {} };
-}
-
-export function readInstallVersion(installDir) {
-  try {
-    const versionFile = path.join(installDir, "version");
-    if (fs.existsSync(versionFile)) {
-      return fs.readFileSync(versionFile, "utf8").trim();
-    }
-  } catch {}
-  return "";
 }
 
 export function readPendingUpdaterInfo(updaterDir) {
@@ -665,7 +658,13 @@ export async function runGuardCycle(opts = {}) {
           repoDir: opts.repoDir || REPO_ROOT,
           remote: opts.remote,
           requireCleanTree: true,
+          toleratedDirtyFiles: opts.toleratedDirtyFiles || DEFAULT_TOLERATED_DIRTY_FILES,
         });
+        if (Array.isArray(pullRes.toleratedDirty) && pullRes.toleratedDirty.length > 0) {
+          log("WARN", "Continuing auto-pull with tolerated non-guard-managed dirty file(s)", {
+            toleratedDirty: pullRes.toleratedDirty,
+          });
+        }
         patchUpdate = { checked: true, updated: Boolean(pullRes.updated), ...pullRes };
         if (pullRes.updated) {
           state.pendingPatchCommit = pullRes.after;
@@ -934,17 +933,21 @@ export async function runGuardCycle(opts = {}) {
   try {
     skewCheck = checkAsarCustomPatchesSkew(target.asarPath, path.join(ANTIGRAVITY_SRC_DIR, "customPatches.js"));
   } catch {}
-  const verified = Boolean(postStatus.patched && postVerifyOk);
+  const verified = Boolean(postStatus.patched && postVerifyOk && skewCheck?.drifted !== true);
   if (!verified) {
     log("ERROR", "Post-apply ASAR verification failed", {
       install: target.installName,
       patched: postStatus.patched,
       valid: postVerifyOk,
+      drifted: Boolean(skewCheck?.drifted),
       error: postVerifyError,
     });
+    state.lastAction = "failed";
+    state.lastCheckedAt = new Date(nowMs).toISOString();
+    writeGuardState(paths.statePath, state);
     return {
       action: "failed",
-      reason: "verify_failed",
+      reason: skewCheck?.drifted ? "skew_detected" : "verify_failed",
       postStatus,
       postVerifyOk,
       postVerifyError,
@@ -985,7 +988,7 @@ export async function runGuardCycle(opts = {}) {
     install: target.installName,
     version: state.lastVersion,
     origReseeded: origReseed.reseeded,
-    skewed: Boolean(skewCheck?.skewed),
+    drifted: Boolean(skewCheck?.drifted),
     rshRestored: rshRestore.restored,
     relaunched: relaunch.launched,
   });
@@ -1079,7 +1082,7 @@ export async function runGuardDaemon(opts = {}) {
 
 /**
  * Install background startup service:
- * - Windows: user-level Scheduled Task (ONLOGON) launching a hidden WScript VBS wrapper (no admin needed).
+ * - Windows: per-user Scheduled Task (`/SC MINUTE /MO 5`, no elevation) launching a hidden WScript VBS wrapper running `guard once`.
  * - Linux: ~/.config/systemd/user/agy-update-guard.service (matching host-diag-mcp convention).
  */
 export function installGuardService(opts = {}) {
