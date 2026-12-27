@@ -912,33 +912,91 @@ test("AskUserQuestion regression: HIGH-2 normal '<a href>' streams immediately w
 });
 
 test("P0 regression: AccountProxyManager onResume invokes handleProxyRequest(upstreamBase, resumeReq, resumeRes) in the exact right argument order", async () => {
-  const proxySrc = fs.readFileSync(PROXY_PATH, "utf8");
-  // Verify the exact call site matches handleProxyRequest(upstreamBase, req, res)
-  assert.match(proxySrc, /async handleProxyRequest\(upstreamBase,\s*req,\s*res\)/);
-  assert.match(proxySrc, /await this\.handleProxyRequest\(upstreamBase,\s*resumeReq,\s*resumeRes\);/);
-  assert.doesNotMatch(proxySrc, /this\.handleProxyRequest\(resumeReq,\s*resumeRes,\s*upstreamBase\)/);
-
-  // Also test readStreamBuffer maxBytes early 413 rejection through real handleProxyRequest
+  // Regression for the earlier swapped-args bug where onResume called handleProxyRequest(resumeReq, resumeRes, upstreamBase),
+  // causing readStreamBuffer(resumeRes) to hang indefinitely on a Writable.
+  const auq = require(ASK_PATH);
   const proxyMod = require(PROXY_PATH);
   const proto = proxyMod.AccountProxyManager?.prototype;
   const fakeMgr = Object.create(proto);
+
+  // Capture the real onResume callback wired inside accountProxy.js by intercepting wrapResWithAskUserQuestionPause
+  const origWrap = auq.wrapResWithAskUserQuestionPause;
+  let capturedOnResume = null;
+  const resumedCallArgs = [];
+  const origHandle = proto.handleProxyRequest;
+
+  // 1. Verify early 413 abort on oversized /_agy/ask-user/* stream through real handleProxyRequest
   const hugeStream = Readable.from([Buffer.alloc(70000, 65)]);
   hugeStream.method = "POST";
   hugeStream.url = "/_agy/ask-user/answer";
   hugeStream.headers = {};
   hugeStream.socket = { remoteAddress: "127.0.0.1" };
-  let status = 0;
-  let endCalls = 0;
-  let body = "";
-  const fakeRes = {
+  let status413 = 0;
+  let endCalls413 = 0;
+  let body413 = "";
+  const fakeRes413 = {
     headersSent: false,
-    writeHead(code) { this.headersSent = true; status = code; },
-    end(c) { endCalls += 1; if (c) body += String(c); },
+    writeHead(code) { this.headersSent = true; status413 = code; },
+    end(c) { endCalls413 += 1; if (c) body413 += String(c); },
   };
-  await fakeMgr.handleProxyRequest("http://127.0.0.1:1", hugeStream, fakeRes);
-  assert.equal(status, 413, "oversized /_agy/ask-user/* stream must be aborted with 413 before full buffering");
-  assert.equal(endCalls, 1);
-  assert.match(body, /Payload too large/i);
+  await fakeMgr.handleProxyRequest("http://127.0.0.1:1", hugeStream, fakeRes413);
+  assert.equal(status413, 413, "oversized /_agy/ask-user/* stream must be aborted with 413 before full buffering");
+  assert.equal(endCalls413, 1);
+  assert.match(body413, /Payload too large/i);
+
+  // 2. Drive the REAL onResume callback from handleProxyRequest and assert runtime argument types/order (arg0=string upstreamBase, arg1=req, arg2=res)
+  const upstreamUrl = "http://127.0.0.1:19999";
+  let callNum = 0;
+  fakeMgr.getAgenticConfig = () => ({ mods: { clarifyingQuestions: true } });
+  fakeMgr.isSubagentQuotaFallbackEnabled = () => false;
+  fakeMgr.askUserQuestionState = auq.createQuestionState({ maxRounds: 2, timeoutMs: 5000 });
+  fakeMgr.handleProxyRequest = async function spyHandle(arg0, arg1, arg2) {
+    callNum += 1;
+    if (callNum === 1) {
+      return origHandle.call(this, arg0, arg1, arg2);
+    }
+    resumedCallArgs.push([arg0, arg1, arg2]);
+    arg2.writeHead(200, { "Content-Type": "text/event-stream" });
+    arg2.end();
+  };
+
+  auq.wrapResWithAskUserQuestionPause = (resObj, opts) => {
+    capturedOnResume = opts.onResume;
+    // Short-circuit after capturing onResume so we do not make an external network call on call 1
+    throw Object.assign(new Error("__STOP_AFTER_CAPTURE__"), { __stopCapture: true });
+  };
+  try {
+    const reqPayload = Buffer.from(
+      JSON.stringify({
+        model: "gemini-4-neon-medium",
+        request: { contents: [{ role: "user", parts: [{ text: "build a dashboard" }] }] },
+      })
+    );
+    const firstReq = Readable.from([reqPayload]);
+    firstReq.method = "POST";
+    firstReq.url = "/v1internal:streamGenerateContent?alt=sse";
+    firstReq.headers = { "content-type": "application/json" };
+    firstReq.socket = { remoteAddress: "127.0.0.1" };
+    const firstRes = { headersSent: false, writeHead() {}, write() { return true; }, end() {}, on() {}, off() {} };
+    try {
+      await fakeMgr.handleProxyRequest(upstreamUrl, firstReq, firstRes);
+    } catch (err) {
+      if (!err?.__stopCapture) throw err;
+    }
+  } finally {
+    auq.wrapResWithAskUserQuestionPause = origWrap;
+  }
+
+  assert.equal(typeof capturedOnResume, "function", "handleProxyRequest must wire a real onResume callback into wrapResWithAskUserQuestionPause");
+  const resumeResStub = { writeHead() {}, write() { return true; }, end() {} };
+  await capturedOnResume({ model: "gemini-4-neon-medium", request: { contents: [] } }, resumeResStub, {});
+  assert.equal(resumedCallArgs.length, 1, "onResume must invoke this.handleProxyRequest once");
+  const [arg0, arg1, arg2] = resumedCallArgs[0];
+  assert.equal(arg0, upstreamUrl, "arg0 must be the upstreamBase URL string");
+  assert.equal(typeof arg1?.on, "function", "arg1 must be a Readable request stream");
+  assert.equal(arg1?.headers?.["x-agy-ask-user-resume"], "1", "arg1 must carry x-agy-ask-user-resume: 1");
+  assert.equal(typeof arg2?.writeHead, "function", "arg2 must be the response object with writeHead");
+  assert.equal(typeof arg2?.end, "function", "arg2 must be the response object with end");
 });
 
 test("AskUserQuestion fallback fetch attaches window.__agyAskUserAuthToken and logs loudly on 401 without leaving streams wedged", async () => {
