@@ -79,6 +79,8 @@ const FREEBUFF_TOOL_SURFACE = Object.freeze({
   lookup_agent_info: "manage_subagents",
   generate_image: "generate_image",
   ask_user: "notify_user",
+  ask_user_question: "notify_user",
+  AskUserQuestion: "notify_user",
   create_plan: "write_file",
   write_todos: "write_file",
   browser_logs: "read_browser_page",

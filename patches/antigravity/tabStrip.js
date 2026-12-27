@@ -1119,12 +1119,37 @@
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      const store = getConversationStore();
+      let nextRev = 0;
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, pinned: false, annotations: { pinned: false } }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
       render();
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
         annotations: { pinned: false },
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, pinned: false, annotations: { pinned: false } },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     function archiveConversation(convId) {
@@ -1140,12 +1165,37 @@
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      const store = getConversationStore();
+      let nextRev = 0;
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, deleted: true }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
       render();
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
         annotations: { archived: true },
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, deleted: true },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     function deleteConversation(convId) {
@@ -1161,11 +1211,36 @@
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      const store = getConversationStore();
+      let nextRev = 0;
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, deleted: true }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
       render();
       void callConversationRpc("DeleteConversation", {
         conversationId: id,
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, deleted: true },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     function getConversationStore() {
@@ -2159,19 +2234,40 @@
       return "";
     }
 
+    const NON_PINNED_SECTION_HEADINGS = new Set([
+      "unread",
+      "recent",
+      "archived",
+      "projects",
+      "running",
+      "idle",
+      "active",
+      "workspaces",
+      "conversations",
+      "completed",
+      "today",
+      "yesterday",
+      "earlier",
+      "older",
+      "other",
+      "all",
+    ]);
+
+    function isNonPinnedSectionLabel(rawText) {
+      const text = String(rawText || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (!text || text === "pinned") return false;
+      if (NON_PINNED_SECTION_HEADINGS.has(text)) return true;
+      // Handle headings with trailing counts like "Running (2)" or "Idle 12".
+      const base = text.replace(/\s*(?:\(\d+\)|\d+)\s*$/, "").trim();
+      return Boolean(base && NON_PINNED_SECTION_HEADINGS.has(base));
+    }
+
     function isInsidePinnedSidebarSection(row) {
       const section = row?.closest?.("[data-sidebar-section-id]");
       if (section) {
         const secId = String(section.getAttribute?.("data-sidebar-section-id") || "").trim().toLowerCase();
         if (secId.includes("pinned")) return true;
-        if (
-          secId.includes("unread") ||
-          secId.includes("recent") ||
-          secId.includes("archived") ||
-          secId.includes("project")
-        ) {
-          return false;
-        }
+        if (secId) return false;
       }
       let cur = row;
       for (let depth = 0; depth < 8 && cur; depth += 1) {
@@ -2179,7 +2275,7 @@
         while (prev) {
           const text = String(prev.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
           if (text === "pinned") return true;
-          if (text === "unread" || text === "recent" || text === "archived" || text === "projects") {
+          if (isNonPinnedSectionLabel(text)) {
             return false;
           }
           // Skip full section containers holding conversation rows so a prior Pinned section never marks later unpinned sections as pinned.
@@ -2193,7 +2289,7 @@
           if (heading) {
             const ht = String(heading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
             if (ht === "pinned") return true;
-            if (ht === "unread" || ht === "recent" || ht === "archived" || ht === "projects") {
+            if (ht && ht !== "pinned") {
               return false;
             }
           }
@@ -2254,13 +2350,7 @@
         const headings = el.querySelectorAll("h2, h3, h4, [role='heading']");
         for (const h of headings) {
           const ht = String(h?.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-          if (
-            ht === "unread" ||
-            ht === "recent" ||
-            ht === "archived" ||
-            ht === "projects" ||
-            ht === "conversations"
-          ) {
+          if (isNonPinnedSectionLabel(ht)) {
             return true;
           }
         }
@@ -2490,13 +2580,17 @@
         if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
           continue;
         }
+        const rowExplicitPinned =
+          row.getAttribute?.("data-pinned") === "true" || isInsidePinnedSidebarSection(row);
         const isPinned = Boolean(
           !pendingRem &&
-            (lsConv?.pinned ||
-              row.getAttribute?.("data-pinned") === "true" ||
-              isInsidePinnedSidebarSection(row) ||
-              knownPinnedTabs.has(id))
+            (lsConv
+              ? Boolean(lsConv.pinned) || row.getAttribute?.("data-pinned") === "true"
+              : rowExplicitPinned || knownPinnedTabs.has(id))
         );
+        if (!isPinned && lsConv && !lsConv.pinned) {
+          knownPinnedTabs.delete(id);
+        }
         const rowAge = extractRowAgeText(row);
         const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || knownPinnedTabs.get(id)?.updatedAt || 0);
         const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
@@ -2578,13 +2672,17 @@
           if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
             continue;
           }
+          const elExplicitPinned =
+            el.getAttribute?.("data-pinned") === "true" || isInsidePinnedSidebarSection(el);
           const isPinned = Boolean(
             !pendingRem &&
-              (lsConv?.pinned ||
-                el.getAttribute?.("data-pinned") === "true" ||
-                isInsidePinnedSidebarSection(el) ||
-                Boolean(known))
+              (lsConv
+                ? Boolean(lsConv.pinned) || el.getAttribute?.("data-pinned") === "true"
+                : elExplicitPinned || Boolean(known))
           );
+          if (!isPinned && lsConv && !lsConv.pinned) {
+            knownPinnedTabs.delete(id);
+          }
           const rowAge = extractRowAgeText(el);
           const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || known?.updatedAt || 0);
           const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
@@ -2651,7 +2749,14 @@
         if (seen.has(pid)) continue;
         if (getPendingRemoval(pid)) continue;
         const lsConv = lsById.get(pid);
-        if (lsConv && !lsConv.pinned) continue;
+        if (lsConv && !lsConv.pinned) {
+          knownPinnedTabs.delete(pid);
+          continue;
+        }
+        if (lsConversations.length > 0 && lsConversations.length < 100 && !lsById.has(pid) && !activeIds.has(pid)) {
+          knownPinnedTabs.delete(pid);
+          continue;
+        }
         seen.add(pid);
         const updatedAt = Number(lsConv?.updatedAt || known.updatedAt || 0);
         tabs.push({
@@ -6382,7 +6487,17 @@
     }
 
     function onStorageChange(ev) {
-      if (!ev || typeof ev.newValue !== "string" || !ev.newValue) {
+      if (!ev) return;
+      if (ev.key === DRAG_STATE_KEY) {
+        try {
+          remoteDragState = ev.newValue ? JSON.parse(ev.newValue) : null;
+        } catch (_err) {
+          remoteDragState = null;
+        }
+        if (!remoteDragState) removeSplitDropOverlay();
+        return;
+      }
+      if (typeof ev.newValue !== "string" || !ev.newValue) {
         return;
       }
       if (ev.key === STORAGE_KEY) {
@@ -6400,15 +6515,6 @@
           syncedMmSpan = nextSpan;
           if (mounted) render();
         }
-        return;
-      }
-      if (ev.key === DRAG_STATE_KEY) {
-        try {
-          remoteDragState = ev.newValue ? JSON.parse(ev.newValue) : null;
-        } catch (_err) {
-          remoteDragState = null;
-        }
-        if (!remoteDragState) removeSplitDropOverlay();
         return;
       }
       if (ev.key === MM_SHARED_TABS_KEY) {

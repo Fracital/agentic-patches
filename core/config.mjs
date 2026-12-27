@@ -8,6 +8,9 @@ export const DEFAULT_CONFIG = {
   stickerReleaseTag: "stickers-v1",
   autoUpdateCheck: true,
   stickerDirs: [],
+  // Naming-convention convenience default (not a safety guarantee): operators should explicitly
+  // list any protected installs (e.g. "antigravity-ref", "antigravity-staging") here or via --exclude-install.
+  excludedInstalls: ["*-ref"],
   promptSync: {
     mode: "auto",
     syncOnApply: false,

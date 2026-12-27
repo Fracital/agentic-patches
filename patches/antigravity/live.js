@@ -325,6 +325,7 @@
     orchestratorQuotaFallback: true,
     tokenmaxxing: true,
     voiceAgent: true,
+    clarifyingQuestions: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -401,6 +402,11 @@
       id: "voiceAgent",
       title: "Hey Agent (Local Voice)",
       description: "Local wake-word ('Hey Agent') dictation, voice commands, and Kokoro TTS via companion.",
+    },
+    {
+      id: "clarifyingQuestions",
+      title: "Clarifying Questions (AskUserQuestion)",
+      description: "Let any model ask 1-4 concise clarifying questions with recommended presets + custom answer when intent is ambiguous.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -10915,9 +10921,19 @@
       const idx = candidates.indexOf(lastWorkingPersonaProxyBase);
       if (idx > 0) candidates.unshift(candidates.splice(idx, 1)[0]);
     }
+    const fetchHeaders = {};
+    if (opts.body) fetchHeaders["Content-Type"] = "application/json";
+    if (
+      (apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) &&
+      typeof window !== "undefined" &&
+      typeof window.__agyAskUserAuthToken === "string" &&
+      window.__agyAskUserAuthToken.trim()
+    ) {
+      fetchHeaders["x-agy-ask-user-token"] = window.__agyAskUserAuthToken.trim();
+    }
     const fetchInit = {
       method: opts.method || "GET",
-      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      headers: Object.keys(fetchHeaders).length > 0 ? fetchHeaders : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     };
     const baseTimeoutMs =
@@ -10974,30 +10990,58 @@
   const CONV_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
   let lastActiveConversationId = "";
 
+  function isDraftChatRoute(loc) {
+    const pathAndHash = `${loc?.pathname || ""}${loc?.hash || ""}`;
+    if (/(?:^|[\/#])(?:new|draft|welcome|home)(?:[\/?#]|$)/i.test(pathAndHash)) return true;
+    try {
+      if (document.querySelector?.('[data-testid="new-chat-draft"], [data-agy-draft="1"]')) return true;
+    } catch {}
+    return false;
+  }
+
   function getActiveConversationId(anchorEl = null) {
     try {
-      let cur = anchorEl || document.querySelector?.('button[data-testid="model-selector-trigger"]');
-      for (let depth = 0; cur && depth < 10; depth += 1) {
-        if (typeof cur.getAttribute === "function") {
-          for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-thread-id"]) {
-            const val = cur.getAttribute(attr);
-            if (val) {
-              const m = String(val).match(CONV_UUID_RE);
-              if (m) return m[0].toLowerCase();
+      const scanAncestors = (startEl) => {
+        let cur = startEl;
+        for (let depth = 0; cur && depth < 10; depth += 1) {
+          if (typeof cur.getAttribute === "function") {
+            for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-thread-id"]) {
+              const val = cur.getAttribute(attr);
+              if (val) {
+                const m = String(val).match(CONV_UUID_RE);
+                if (m) return m[0].toLowerCase();
+              }
             }
+            const idMatch = String(cur.id || "").match(CONV_UUID_RE);
+            if (idMatch) return idMatch[0].toLowerCase();
+            const tidMatch = String(cur.getAttribute("data-testid") || "").match(CONV_UUID_RE);
+            if (tidMatch) return tidMatch[0].toLowerCase();
           }
-          const idMatch = String(cur.id || "").match(CONV_UUID_RE);
-          if (idMatch) return idMatch[0].toLowerCase();
-          const tidMatch = String(cur.getAttribute("data-testid") || "").match(CONV_UUID_RE);
-          if (tidMatch) return tidMatch[0].toLowerCase();
+          cur = cur.parentElement;
         }
-        cur = cur.parentElement;
+        return "";
+      };
+
+      // If caller passed an explicit pane anchor element, respect it first.
+      if (anchorEl) {
+        const fromAnchor = scanAncestors(anchorEl);
+        if (fromAnchor) return fromAnchor;
       }
+
+      // Collect candidates by independent source family so we prefer corroborated IDs
+      // (defeating both New Chat draft stale-URL and just-closed-tab stale-tabStrip hazards).
+      const candidates = [];
+      const pushCand = (family, id) => {
+        if (!id) return;
+        candidates.push({ family, id: String(id).toLowerCase() });
+      };
+
       const loc = window.location;
-      if (loc) {
+      const draftRoute = isDraftChatRoute(loc);
+      if (loc && !draftRoute) {
         const raw = `${loc.pathname || ""}${loc.search || ""}${loc.hash || ""}`;
         const m = raw.match(CONV_UUID_RE);
-        if (m) return m[0].toLowerCase();
+        if (m) pushCand("url", m[0]);
       }
       const activeTab = document.querySelector?.(
         '#agy-browser-tabstrip .agy-tab--active, #agy-browser-tabstrip .agy-tab[data-active="1"], #agy-browser-tabstrip .agy-tab[data-active="true"], #agy-browser-tabstrip .agy-tab[aria-selected="true"], #agy-browser-tabstrip .agy-tab.active'
@@ -11007,14 +11051,14 @@
           const val = activeTab.getAttribute?.(attr);
           if (val) {
             const m = String(val).match(CONV_UUID_RE);
-            if (m) return m[0].toLowerCase();
+            if (m) { pushCand("tabStrip", m[0]); break; }
           }
         }
       }
       const tabStripActiveId = window.__agyTabStrip?.getState?.()?.activeId;
       if (tabStripActiveId) {
         const m = String(tabStripActiveId).match(CONV_UUID_RE);
-        if (m) return m[0].toLowerCase();
+        if (m) pushCand("tabStrip", m[0]);
       }
       const activeSidebarRow = document.querySelector?.(
         '[data-testid="conversation-row-sidebar"][aria-current="page"], [data-testid="conversation-row-sidebar"][data-active="true"], [data-testid="conversation-row-sidebar"][data-selected="true"]'
@@ -11024,10 +11068,28 @@
           const val = activeSidebarRow.getAttribute?.(attr);
           if (val) {
             const m = String(val).match(CONV_UUID_RE);
-            if (m) return m[0].toLowerCase();
+            if (m) { pushCand("sidebar", m[0]); break; }
           }
         }
       }
+      const fromFocused = document.activeElement ? scanAncestors(document.activeElement) : "";
+      if (fromFocused) pushCand("dom", fromFocused);
+      const fromTrigger = scanAncestors(document.querySelector?.('button[data-testid="model-selector-trigger"]'));
+      if (fromTrigger) pushCand("dom", fromTrigger);
+
+      if (candidates.length === 0) return "";
+      const familiesById = new Map();
+      for (const c of candidates) {
+        if (!familiesById.has(c.id)) familiesById.set(c.id, new Set());
+        familiesById.get(c.id).add(c.family);
+      }
+      // Prefer the highest-priority candidate corroborated by >= 2 independent source families.
+      for (const c of candidates) {
+        if ((familiesById.get(c.id)?.size || 0) >= 2) {
+          return c.id;
+        }
+      }
+      return candidates[0].id;
     } catch {}
     return "";
   }
@@ -12053,7 +12115,7 @@ const OPENCODE_LOGO_SVG =
 
   function isTargetInsideAgyFlyout(node) {
     if (!node || typeof node.closest !== "function") return false;
-    return Boolean(node.closest(MODEL_FLYOUT_SELECTOR));
+    return Boolean(node.closest(MODEL_FLYOUT_SELECTOR) || node.closest("[data-agy-ask-user-picker]"));
   }
 
   function isElHovered(el) {
@@ -12349,7 +12411,22 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
+  function isOrchestratorTriggerActive() {
+    const btn = document.querySelector?.('button[data-testid="model-selector-trigger"]');
+    return Boolean(
+      /^\s*orchestrator\b/i.test(String(btn?.getAttribute?.("data-model-label") || "")) ||
+        /^\s*orchestrator\b/i.test(String(btn?.textContent || "")) ||
+        /^\s*orchestrator\b/i.test(String(btn?.dataset?.agyOrigModelText || "")) ||
+        btn?.dataset?.agyOrchPinned === "1" ||
+        btn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"] [data-testid="menu-item-check"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"][aria-selected="true"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"][data-selected="true"]')
+    );
+  }
+
   function clickOrchestratorSelectFallback(popEl) {
+    if (isOrchestratorTriggerActive()) return false;
     const candidates = [
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-default"]') : null,
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-row"]') : null,
@@ -12741,7 +12818,8 @@ const OPENCODE_LOGO_SVG =
       const prevConvId = lastActiveConversationId;
       lastActiveConversationId = curConvId;
       const hit = getCachedPersonaStateForConv(curConvId);
-      let promotedNewThread = false;
+      let promotedDirect = false;
+      let promotedOrch = false;
       if (hit) {
         cachedPersonaState = hit;
       } else if (cachedPersonaState && typeof cachedPersonaState === "object") {
@@ -12753,20 +12831,13 @@ const OPENCODE_LOGO_SVG =
               : {};
         const tv = curConvId && tvMap[curConvId] && typeof tvMap[curConvId] === "object" ? tvMap[curConvId] : null;
         if (curConvId) {
-          const orchTvMap =
-            cachedPersonaState.orchestratorThreadVariants &&
-            typeof cachedPersonaState.orchestratorThreadVariants === "object"
-              ? cachedPersonaState.orchestratorThreadVariants
-              : latestConfig?.personaMod?.orchestratorThreadVariants &&
-                  typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
-                ? latestConfig.personaMod.orchestratorThreadVariants
-                : {};
-          const otv =
-            curConvId && orchTvMap[curConvId] && typeof orchTvMap[curConvId] === "object"
-              ? orchTvMap[curConvId]
-              : null;
+          let nextDirectAv = tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
+          let nextDirectTl = nextDirectAv && typeof tv?.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "";
+          let nextTvMap = tvMap;
+          let nextPendingDirect = cachedPersonaState.pendingNewThreadVariant;
           let promotedDirect = false;
           let promotedOrch = false;
+
           if (prevConvId === "" && !tv) {
             const rawPending =
               cachedPersonaState.pendingNewThreadVariant || latestConfig?.personaMod?.pendingNewThreadVariant || null;
@@ -12782,8 +12853,10 @@ const OPENCODE_LOGO_SVG =
               freshPending && typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "";
             if (promotedVariant) {
               promotedDirect = true;
-              promotedNewThread = true;
-              const nextTvMap = {
+              nextDirectAv = promotedVariant;
+              nextDirectTl = promotedThinking;
+              nextPendingDirect = null;
+              nextTvMap = {
                 ...tvMap,
                 [curConvId]: {
                   activeVariantId: promotedVariant,
@@ -12791,23 +12864,23 @@ const OPENCODE_LOGO_SVG =
                   updatedAtMs: Date.now(),
                 },
               };
-              cachedPersonaState = {
-                ...cachedPersonaState,
-                conversationId: curConvId,
-                activeVariantId: promotedVariant,
-                thinkingLevel: promotedThinking,
-                pendingNewThreadVariant: null,
-                threadVariants: nextTvMap,
-                lastRoute: null,
-              };
-              void savePersonaConfigPatch({
-                scope: "direct",
-                conversationId: curConvId,
-                activeVariantId: promotedVariant,
-                thinkingLevel: promotedThinking,
-              }).catch(() => {});
             }
           }
+
+          const orchTvMap =
+            cachedPersonaState.orchestratorThreadVariants &&
+            typeof cachedPersonaState.orchestratorThreadVariants === "object"
+              ? cachedPersonaState.orchestratorThreadVariants
+              : latestConfig?.personaMod?.orchestratorThreadVariants &&
+                  typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+                ? latestConfig.personaMod.orchestratorThreadVariants
+                : {};
+          const otv =
+            curConvId && orchTvMap[curConvId] && typeof orchTvMap[curConvId] === "object"
+              ? orchTvMap[curConvId]
+              : null;
+          let promotedOrchVariant = "";
+          let promotedOrchThinking = "";
           // Promote pending orchestrator selection (e.g. Kali Neon) onto the new conversation ID
           // so the first send does not lose its orchestrator persona and fall back to Gemini Neon.
           if (prevConvId === "" && !otv) {
@@ -12828,75 +12901,80 @@ const OPENCODE_LOGO_SVG =
               orchSource.activeVariantId.trim() &&
               orchAge >= 0 &&
               orchAge < 10 * 60_000;
-            const promotedOrchVariant = freshOrchPending ? orchSource.activeVariantId.trim() : "";
-            const promotedOrchThinking =
-              freshOrchPending && typeof orchSource.thinkingLevel === "string"
-                ? orchSource.thinkingLevel.trim()
-                : "";
-            if (promotedOrchVariant) {
-              promotedOrch = true;
-              promotedNewThread = true;
-              if (typeof setPinnedOrchestratorVariant === "function") {
-                setPinnedOrchestratorVariant(curConvId, promotedOrchVariant, promotedOrchThinking);
-              }
-              if (typeof clearPinnedOrchestratorVariant === "function") {
-                clearPinnedOrchestratorVariant("");
-              }
-              const nextOrchTvMap = {
-                ...orchTvMap,
-                [curConvId]: {
-                  activeVariantId: promotedOrchVariant,
-                  thinkingLevel: promotedOrchThinking,
-                  updatedAtMs: Date.now(),
-                },
-              };
-              cachedPersonaState = {
-                ...cachedPersonaState,
-                conversationId: curConvId,
-                orchestratorVariantId: promotedOrchVariant,
-                orchestratorThinkingLevel: promotedOrchThinking,
-                pendingNewThreadOrchestratorVariant: null,
-                orchestratorThreadVariants: nextOrchTvMap,
-                lastRoute: null,
-              };
-              void savePersonaConfigPatch({
-                scope: "orchestrator",
-                conversationId: curConvId,
-                orchestratorVariantId: promotedOrchVariant,
-                orchestratorThinkingLevel: promotedOrchThinking,
-              }).catch(() => {});
+            if (freshOrchPending) {
+              promotedOrchVariant = orchSource.activeVariantId.trim();
+              promotedOrchThinking =
+                typeof orchSource.thinkingLevel === "string" ? orchSource.thinkingLevel.trim() : "";
             }
           }
-          if (!promotedDirect || !promotedOrch) {
-            const tvAv = tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
+
+          let nextOrchAv = "";
+          let nextOrchTl = "";
+          let nextOrchTvMap = orchTvMap;
+          let nextPendingOrch = cachedPersonaState.pendingNewThreadOrchestratorVariant;
+          if (promotedOrchVariant) {
+            promotedOrch = true;
+            nextOrchAv = promotedOrchVariant;
+            nextOrchTl = promotedOrchThinking;
+            nextPendingOrch = null;
+            if (typeof setPinnedOrchestratorVariant === "function") {
+              setPinnedOrchestratorVariant(curConvId, promotedOrchVariant, promotedOrchThinking);
+            }
+            if (typeof clearPinnedOrchestratorVariant === "function") {
+              clearPinnedOrchestratorVariant("");
+            }
+            nextOrchTvMap = {
+              ...orchTvMap,
+              [curConvId]: {
+                activeVariantId: promotedOrchVariant,
+                thinkingLevel: promotedOrchThinking,
+                updatedAtMs: Date.now(),
+              },
+            };
+          } else {
             const pinForConv =
               typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
             const otvAv = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
             const otvTs = Number(otv?.updatedAtMs || 0);
             const usePin = Boolean(pinForConv && !otvAv && (!otv || !otvTs || pinForConv.updatedAtMs >= otvTs));
-            cachedPersonaState = {
-              ...cachedPersonaState,
+            nextOrchAv = otvAv || (usePin ? pinForConv.activeVariantId : "");
+            nextOrchTl = otvAv
+              ? typeof otv.thinkingLevel === "string"
+                ? otv.thinkingLevel.trim()
+                : ""
+              : usePin
+                ? pinForConv.thinkingLevel
+                : "";
+          }
+
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            conversationId: curConvId,
+            activeVariantId: nextDirectAv,
+            thinkingLevel: nextDirectTl,
+            pendingNewThreadVariant: nextPendingDirect,
+            threadVariants: nextTvMap,
+            orchestratorVariantId: nextOrchAv,
+            orchestratorThinkingLevel: nextOrchTl,
+            pendingNewThreadOrchestratorVariant: nextPendingOrch,
+            orchestratorThreadVariants: nextOrchTvMap,
+            lastRoute: null,
+          };
+          if (promotedDirect) {
+            void savePersonaConfigPatch({
+              scope: "direct",
               conversationId: curConvId,
-              ...(promotedDirect
-                ? {}
-                : {
-                    activeVariantId: tvAv,
-                    thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
-                  }),
-              ...(promotedOrch
-                ? {}
-                : {
-                    orchestratorVariantId: otvAv || (usePin ? pinForConv.activeVariantId : ""),
-                    orchestratorThinkingLevel: otvAv
-                      ? typeof otv.thinkingLevel === "string"
-                        ? otv.thinkingLevel.trim()
-                        : ""
-                      : usePin
-                        ? pinForConv.thinkingLevel
-                        : "",
-                  }),
-              lastRoute: null,
-            };
+              activeVariantId: nextDirectAv,
+              thinkingLevel: nextDirectTl,
+            }).catch(() => {});
+          }
+          if (promotedOrch) {
+            void savePersonaConfigPatch({
+              scope: "orchestrator",
+              conversationId: curConvId,
+              orchestratorVariantId: nextOrchAv,
+              orchestratorThinkingLevel: nextOrchTl,
+            }).catch(() => {});
           }
         } else {
           const rawPending =
@@ -12937,7 +13015,7 @@ const OPENCODE_LOGO_SVG =
           };
         }
       }
-      if (!promotedNewThread && (!personaStatePromise || personaStateInFlightConvId !== curConvId)) {
+      if (!promotedDirect && !promotedOrch && (!personaStatePromise || personaStateInFlightConvId !== curConvId)) {
         personaStateInFlightConvId = curConvId;
         const p = refreshPersonaStateCache(curConvId).finally(() => {
           if (personaStatePromise === p) {
@@ -13622,7 +13700,7 @@ const OPENCODE_LOGO_SVG =
     const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
     if (personas.length === 0 && catalog.length === 0) return;
 
-    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false) => {
+    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false, extraPatch = null) => {
       if (!popEl?.isConnected || !rowEl?.isConnected || (typeof hasOpenModelSelector === "function" && !hasOpenModelSelector())) {
         closeAllModelFlyouts();
         return;
@@ -13641,7 +13719,8 @@ const OPENCODE_LOGO_SVG =
       closeActiveEffortFlyout();
       if (!popEl || !popEl.isConnected) return;
 
-      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+      const effortScope = isOrchestratorSubmenu ? "orchestrator" : "direct";
+      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId, effortScope);
       const flyEl = document.createElement("div");
       flyEl.setAttribute("role", "menu");
       flyEl.setAttribute("aria-label", "Reasoning effort");
@@ -13700,23 +13779,39 @@ const OPENCODE_LOGO_SVG =
           item.appendChild(checkWrap);
         }
 
+        const applyOptimisticEffort = (patch, scopedFields) => {
+          personaMutationSeq += 1;
+          personaStateFetchGen += 1;
+          const cid = getActiveConversationId();
+          const bm = patch.personaBaseModels ? { ...(cachedPersonaState?.personaBaseModels || {}), ...patch.personaBaseModels } : cachedPersonaState?.personaBaseModels;
+          if (!isOrchestratorSubmenu) recordLocalModelSwitch(cid, targetId, lvl);
+          return { cid, bm, scopedFields };
+        };
+
         const selectLevel = async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
           const rootPop = activeKaliFlyout?.popEl || popEl;
           const scope = isOrchestratorSubmenu ? "orchestrator" : "direct";
-          // Update the cached level first so the trigger label and checkmark are right
-          // the moment the flyout closes, before the save round trip finishes.
+          const scopedFields = isOrchestratorSubmenu
+            ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
+            : { activeVariantId: targetId, thinkingLevel: lvl };
+          const patch = { ...(extraPatch && typeof extraPatch === "object" ? extraPatch : {}), scope, ...scopedFields };
+          if (isOrchestratorSubmenu) delete patch.thinkingLevel;
           try {
-            const p = isOrchestratorSubmenu && !getActiveConversationId() ? { pendingNewThreadOrchestratorVariant: { activeVariantId: targetId, thinkingLevel: lvl, updatedAtMs: Date.now() } } : {};
-            cachedPersonaState = { ...(cachedPersonaState || {}), ...(isOrchestratorSubmenu ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl, ...p } : { activeVariantId: targetId, thinkingLevel: lvl }) };
+            const { cid, bm } = applyOptimisticEffort(patch, scopedFields);
+            const pendingNewOrch =
+              isOrchestratorSubmenu && !cid
+                ? { pendingNewThreadOrchestratorVariant: { activeVariantId: targetId, thinkingLevel: lvl, updatedAtMs: Date.now() } }
+                : {};
+            cachedPersonaState = { ...(cachedPersonaState || {}), conversationId: cid, ...(bm ? { personaBaseModels: bm } : {}), ...scopedFields, ...pendingNewOrch };
+            lastActiveConversationId = cid;
+            setCachedPersonaStateForConv(cid, cachedPersonaState);
           } catch {}
           suppressNativePersonaClearUntil = Date.now() + 1200;
           if (isOrchestratorSubmenu) {
             setTriggerOrchPinned(true);
-            if (typeof setPinnedOrchestratorVariant === "function") {
-              setPinnedOrchestratorVariant(getActiveConversationId(), targetId, lvl);
-            }
+            setPinnedOrchestratorVariant?.(getActiveConversationId(), targetId, lvl);
             clickOrchestratorSelectFallback(rootPop);
           } else {
             setTriggerOrchPinned(false);
@@ -13724,12 +13819,19 @@ const OPENCODE_LOGO_SVG =
           }
           closeAllModelFlyouts();
           dismissModelSelectorPopover(rootPop);
-          await savePersonaConfigPatch(
-            isOrchestratorSubmenu
-              ? { scope, orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
-              : { scope, activeVariantId: targetId, thinkingLevel: lvl }
-          ).catch(() => {});
-          syncComposerModelTriggerLabel();
+          await savePersonaConfigPatch(patch).catch(() => {});
+          syncComposerModelTriggerLabel({ generation: ++composerTriggerWriteGen });
+          enhanceOpenModelDropdown(true);
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => syncComposerModelTriggerLabel());
+          if (rootPop?.isConnected) {
+            try { rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch {}
+          }
+          if (isOrchestratorSubmenu) {
+            const outer = document.querySelector?.('[data-testid="model-selector-scroll-container"]')?.closest?.('[role="menu"], [role="listbox"]');
+            if (outer?.isConnected && outer !== rootPop) {
+              try { outer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch {}
+            }
+          }
         };
 
         item.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
@@ -13844,7 +13946,8 @@ const OPENCODE_LOGO_SVG =
       row.appendChild(labelSpan);
 
       if (hasEffort || inlineBaseLabel) {
-        const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId) : "";
+        const rowScope = isOrchestratorSubmenu ? "orchestrator" : "direct";
+        const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId, rowScope) : "";
         const effortPart = currentLevel && THINKING_LEVEL_LABELS[currentLevel] ? THINKING_LEVEL_LABELS[currentLevel] : "";
         const combined = [inlineBaseLabel, effortPart].filter(Boolean).join(" ");
         if (combined) {
@@ -13903,11 +14006,11 @@ const OPENCODE_LOGO_SVG =
       }
 
       if (hasEffort) {
-        row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
-        row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false, extraPatch));
+        row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false, extraPatch));
         row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout());
         row.addEventListener("mouseleave", () => scheduleCloseEffortFlyout());
-        row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false, extraPatch));
       }
 
       const activateRow = async (ev) => {
@@ -13993,6 +14096,19 @@ const OPENCODE_LOGO_SVG =
         if (typeof requestAnimationFrame === "function") {
           requestAnimationFrame(() => syncComposerModelTriggerLabel());
         }
+        if (rootPop && rootPop.isConnected) {
+          try {
+            rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          } catch {}
+        }
+        if (isOrchestratorSubmenu) {
+          const outerMenu = document.querySelector?.('[data-testid="model-selector-scroll-container"]')?.closest?.('[role="menu"], [role="listbox"]');
+          if (outerMenu && outerMenu.isConnected && outerMenu !== rootPop) {
+            try {
+              outerMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            } catch {}
+          }
+        }
       };
 
       row.addEventListener("pointerdown", (ev) => {
@@ -14024,7 +14140,7 @@ const OPENCODE_LOGO_SVG =
         if (hasEffort && ev.key === "ArrowRight") {
           ev.preventDefault();
           ev.stopPropagation();
-          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, true);
+          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, true, extraPatch);
           return;
         }
         if (ev.key === "Enter" || ev.key === " ") {
@@ -14161,10 +14277,13 @@ const OPENCODE_LOGO_SVG =
         const enabledKey = toggleInfo.toggleable ? Array.from(toggleInfo.enabledSet || []).sort().join(",") : "";
         sigParts.push(`${pid}:${isConnected ? "1" : "0"}:${pModels.map((m) => m?.id || m?.key || "").join(",")}:${enabledKey}`);
       }
+      const personaScope = isOrchestratorSubmenu ? "orchestrator" : "direct";
       for (const persona of pickerPersonas) {
-        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const chosenBase = scopedActiveVariant.startsWith(`${persona.id}@`)
+          ? scopedActiveVariant.slice(persona.id.length + 1)
+          : getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
-        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId, personaScope);
         sigParts.push(`p:${persona.id}:${persona.name || ""}:${chosenBase}:${personaLevel || ""}`);
       }
       const listSig = sigParts.join("|");
@@ -14610,11 +14729,13 @@ const OPENCODE_LOGO_SVG =
 
       let kaliInsertBefore = listEl.firstChild || null;
       for (const persona of pickerPersonas) {
-        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const chosenBase = activeVariant.startsWith(`${persona.id}@`)
+          ? activeVariant.slice(persona.id.length + 1)
+          : getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
-        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId, personaScope);
         const personaEffortLabel = personaLevel && THINKING_LEVEL_LABELS[personaLevel] ? THINKING_LEVEL_LABELS[personaLevel] : "";
         const inlineBase = [baseLabel, personaEffortLabel].filter(Boolean).join(" ");
         const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, inlineBase, true);
@@ -14638,8 +14759,8 @@ const OPENCODE_LOGO_SVG =
             openKaliBaseModelFlyout(pRow, persona, pop);
           });
         }
-        // The base-model flyout stays the row's hover target. The inline effort text is a
-        // separate affordance that opens the effort flyout for the persona's chosen base.
+        // The base-model flyout stays the row's hover target. Clicking the inline effort text
+        // opens the effort flyout for the persona's chosen base without hijacking row hover.
         const pEffortLbl = pRow.querySelector?.('[data-agy-effort-inline-label="1"]');
         if (pEffortLbl && typeof pEffortLbl.addEventListener === "function" && getAvailableThinkingLevels(cachedPersonaState, targetId).length > 0) {
           pEffortLbl.style.cursor = "pointer";
@@ -25906,9 +26027,115 @@ html.agy-custom-theme-active .agy-btn-primary {
     return voiceAgentHandle;
   }
 
+  function ensureAskUserQuestionUi() {
+    const mod = window.__agyAskUserQuestion;
+    if (!mod) return null;
+    if (isModEnabled("clarifyingQuestions")) {
+      const cid = getActiveConversationId();
+      try {
+        mod.hydrateTranscriptEntries?.(cid);
+      } catch {}
+      mod.startAskUserPolling?.({
+        apiFetch: personaApiFetch,
+        getConversationId: () => getActiveConversationId(),
+      });
+    } else {
+      mod.stopAskUserPolling?.();
+    }
+    return mod;
+  }
+
+  let sidecarThemeSyncBound = false;
+  let sidecarThemeReassertTimer = null;
+  function postOpaqueThemeToSidecarIframe(iframe) {
+    if (!iframe || !iframe.contentWindow || typeof iframe.contentWindow.postMessage !== "function") return false;
+    const root = document.documentElement;
+    if (!root || !root.classList?.contains("agy-bg-active")) return false;
+    const isLight = root.classList.contains("agy-theme-light") || root.classList.contains("light");
+    const bgHex = isLight ? "#f7f7f8" : "#141418";
+    const cardHex = isLight ? "#ffffff" : "#1b1c22";
+    try {
+      iframe.contentWindow.postMessage(
+        {
+          type: "theme-change",
+          payload: {
+            themeType: isLight ? "light" : "dark",
+            cssVariables: {
+              "--background": bgHex,
+              "--card": cardHex,
+              "--sw-bg": bgHex,
+              "--sw-card": cardHex,
+            },
+          },
+        },
+        "*"
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function syncAllSidecarIframesOpaqueTheme() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return 0;
+    const iframes = document.querySelectorAll('iframe[data-testid="sidecar-iframe"]');
+    let count = 0;
+    for (const iframe of iframes) {
+      if (!iframe.__agySidecarThemeLoadBound && typeof iframe.addEventListener === "function") {
+        iframe.__agySidecarThemeLoadBound = true;
+        iframe.addEventListener("load", () => {
+          postOpaqueThemeToSidecarIframe(iframe);
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => postOpaqueThemeToSidecarIframe(iframe));
+          }
+          setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 120);
+          setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 450);
+          setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 1200);
+        });
+      }
+      if (postOpaqueThemeToSidecarIframe(iframe)) count += 1;
+    }
+    if (iframes.length > 0 && !sidecarThemeReassertTimer && typeof setInterval === "function") {
+      sidecarThemeReassertTimer = setInterval(() => {
+        const cur = document.querySelectorAll?.('iframe[data-testid="sidecar-iframe"]') || [];
+        if (cur.length === 0) {
+          clearInterval(sidecarThemeReassertTimer);
+          sidecarThemeReassertTimer = null;
+          return;
+        }
+        for (const f of cur) postOpaqueThemeToSidecarIframe(f);
+      }, 2000);
+      if (typeof sidecarThemeReassertTimer.unref === "function") sidecarThemeReassertTimer.unref();
+    } else if (iframes.length === 0 && sidecarThemeReassertTimer) {
+      clearInterval(sidecarThemeReassertTimer);
+      sidecarThemeReassertTimer = null;
+    }
+    return count;
+  }
+
+  function ensureSidecarOpaqueThemeSync() {
+    syncAllSidecarIframesOpaqueTheme();
+    if (sidecarThemeSyncBound || typeof MutationObserver !== "function" || typeof document === "undefined") return;
+    sidecarThemeSyncBound = true;
+    try {
+      const htmlObs = new MutationObserver(() => {
+        syncAllSidecarIframesOpaqueTheme();
+      });
+      if (document.documentElement) {
+        htmlObs.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-agy-theme", "data-theme"] });
+      }
+      const domBus = ensureAgyDomBus();
+      domBus?.subscribeChildList?.(() => {
+        syncAllSidecarIframesOpaqueTheme();
+      });
+    } catch {}
+  }
+
   let tabStripAndMmBound = false;
   function initMultiMonitorAndTabStrip() {
     ensureVoiceAgentUi();
+    ensureAskUserQuestionUi();
+    ensureSidecarOpaqueThemeSync();
     if (isModEnabled("multiMonitor") && window.__agyMultiMonitorUi?.init) {
       window.__agyMultiMonitorUi.setCallbacks?.({
         onStateChange: () => {
@@ -26551,6 +26778,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     pendingStickerScan = true;
     const nextConvId = getActiveConversationId();
     const convChanged = nextConvId !== lastActiveConversationId;
+    try {
+      if (typeof window.__agyDomBus?.emitRouteChange === "function") {
+        window.__agyDomBus.emitRouteChange(urlKey);
+      } else if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+        window.dispatchEvent(new CustomEvent("agy:route-change", { detail: { url: urlKey, conversationId: nextConvId } }));
+      }
+    } catch {}
     if (nextConvId && convChanged) {
       scheduleResumeScrollToBottom(nextConvId);
     }

@@ -3,7 +3,8 @@ import os from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
+import { applyAsarPatch, inspectAsarStatus, readAsar, restoreAsarPatch } from "../../core/asar.mjs";
+import { loadConfig } from "../../core/config.mjs";
 import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
 import {
@@ -38,8 +39,11 @@ const RUNTIME_ASSETS = [
   "cosUi.js",
   "voiceAgentMain.js",
   "voiceAgentUi.js",
+  "askUserQuestion.js",
+  "swarm.css",
   "mainLive.js",
   "accountProxy.js",
+  "planBudgetRuntime.js",
   "systemPromptPreamble.js",
   "toolCompat.js",
   "chatgptCos.js",
@@ -50,6 +54,7 @@ const RUNTIME_ASSETS = [
   "realBrowserAuth.js",
   "remoteSyncHub.js",
   "customPatches.js",
+  "agy-agents.mjs",
   "package.json",
   "icon-2.0.png",
   "avatar.png",
@@ -162,24 +167,10 @@ function discoverHubServerLanguageServers() {
   return found;
 }
 
-/** Read the local account proxy port from proxy.json if present so live.js works across origins without restart. */
-function readLocalProxyDiscoveryPort() {
-  const home = process.env.HOME || os.homedir();
-  const stateDir =
-    process.env.AGY_ACCOUNT_STATE_DIR ||
-    process.env.AGY_STATE_DIR ||
-    (process.platform === "win32"
-      ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account")
-      : path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account"));
-  try {
-    const info = JSON.parse(fs.readFileSync(path.join(stateDir, "proxy.json"), "utf8"));
-    const port = Number(info?.port);
-    if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
-  } catch {}
-  return null;
-}
-
-/** Sync live.js (with domBus.js, conversationStore.js, themePresets.js, backgrounds.js, tabStrip.js, tabAutocomplete.js, multiMonitorUi.js, and voiceAgentUi.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
+/** Sync live.js (with domBus.js, conversationStore.js, themePresets.js, backgrounds.js, tabStrip.js, tabAutocomplete.js, multiMonitorUi.js, voiceAgentUi.js, and askUserQuestion.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR.
+ * Note: Proxy ports are NEVER baked into shared live.js because multiple Antigravity installs share PATCH_DIR;
+ * each main process injects its own live mgr.cloudCodePort at executeJavaScript time and via globalThis.__agyLiveCloudCodePort.
+ */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
@@ -189,11 +180,7 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
       const parts = [];
-      const discoveredPort = readLocalProxyDiscoveryPort();
-      if (discoveredPort !== null) {
-        parts.push(Buffer.from(`window.__agyDiscoveredProxyPort = ${discoveredPort};\n`));
-      }
-      for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js", "cosUi.js", "voiceAgentUi.js"]) {
+      for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js", "cosUi.js", "voiceAgentUi.js", "askUserQuestion.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {
           parts.push(fs.readFileSync(depSrc), Buffer.from("\n;\n"));
@@ -375,16 +362,143 @@ export function registerKaliMcp(opts = {}) {
   return { filePath, serverName, updated: true, preserved: false };
 }
 
+export function getInstallDirName(inst) {
+  const resDir = inst?.resourcesDir || (inst?.asarPath ? path.dirname(path.resolve(inst.asarPath)) : "");
+  if (!resDir) return "";
+  return path.basename(path.dirname(resDir));
+}
+
+function matchesInstallPattern(dirName, pattern) {
+  const name = String(dirName || "").trim().toLowerCase();
+  const pat = String(pattern || "").trim().toLowerCase();
+  if (!name || !pat) return false;
+  if (!pat.includes("*")) return name === pat;
+  const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(name);
+}
+
+export function filterAntigravityInstallations(
+  installs,
+  { includeInstalls = [], excludeInstalls = [], configExcludedInstalls = [], forceIncludeExcluded = false } = {}
+) {
+  const inc = new Set((includeInstalls || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
+  const excPatterns = [
+    ...(Array.isArray(configExcludedInstalls) ? configExcludedInstalls : []),
+    ...(Array.isArray(excludeInstalls) ? excludeInstalls : []),
+  ]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  const targeted = [];
+  const excluded = [];
+  const forcedOverrides = [];
+  for (const inst of installs || []) {
+    const dirName = getInstallDirName(inst);
+    const key = dirName.toLowerCase();
+    const matchedExclusion = excPatterns.find((p) => matchesInstallPattern(dirName, p)) || "";
+    if (matchedExclusion) {
+      if (inc.has(key) && forceIncludeExcluded === true) {
+        targeted.push(inst);
+        forcedOverrides.push({ inst, dirName, matchedExclusion });
+      } else {
+        excluded.push({
+          inst,
+          dirName,
+          reason: inc.has(key)
+            ? `excluded by operator/config policy (${matchedExclusion}); pass --force-include-excluded to override`
+            : `excluded by operator/config policy (${matchedExclusion})`,
+        });
+      }
+      continue;
+    }
+    if (inc.size > 0) {
+      if (inc.has(key)) {
+        targeted.push(inst);
+      } else {
+        excluded.push({ inst, dirName, reason: "excluded by operator request" });
+      }
+    } else {
+      targeted.push(inst);
+    }
+  }
+  return { targeted, excluded, forcedOverrides };
+}
+
+export function resolveInstallPatchDir(
+  inst,
+  {
+    defaultPatchDir = getAntigravityPatchDir(),
+    patchDir = "",
+    isolatedPatchDir = false,
+    sharedPatchDir = false,
+    totalDiscoveredCount = 1,
+  } = {}
+) {
+  if (patchDir) return path.resolve(patchDir);
+  const shouldIsolate = Boolean(isolatedPatchDir || (totalDiscoveredCount > 1 && !sharedPatchDir));
+  if (!shouldIsolate) return path.resolve(defaultPatchDir);
+  const dirName = getInstallDirName(inst);
+  if (!dirName) {
+    throw new Error(
+      `[antigravity] Cannot determine install directory name for ${inst?.asarPath || "unknown install"}; refusing to fall back to shared PATCH_DIR.`
+    );
+  }
+  return path.join(path.dirname(path.resolve(defaultPatchDir)), `${path.basename(path.resolve(defaultPatchDir))}-${dirName}`);
+}
+
+export function bakeCustomPatchesForInstall(repoCustomPatchesPath, bakedPatchDir) {
+  const src = fs.readFileSync(repoCustomPatchesPath, "utf8");
+  if (!bakedPatchDir) return src;
+  return src.replace(
+    /^const BAKED_PATCH_DIR = "";$/m,
+    () => `const BAKED_PATCH_DIR = ${JSON.stringify(path.resolve(bakedPatchDir))};`
+  );
+}
+
+function normalizeBakedPatchDirForSkew(txt) {
+  return String(txt || "").replace(/^const BAKED_PATCH_DIR = ".*";$/m, 'const BAKED_PATCH_DIR = "";');
+}
+
+export function checkAsarCustomPatchesSkew(asarPath, repoCustomPatchesPath) {
+  try {
+    if (!fs.existsSync(asarPath) || !fs.existsSync(repoCustomPatchesPath)) return null;
+    const parsed = readAsar(asarPath);
+    const entry = parsed.header?.files?.dist?.files?.["customPatches.js"];
+    if (!entry) {
+      return { drifted: true, reason: "dist/customPatches.js missing from app.asar", missingCapabilities: [] };
+    }
+    const asarBuf = parsed.raw.subarray(
+      parsed.dataOffset + Number(entry.offset),
+      parsed.dataOffset + Number(entry.offset) + Number(entry.size)
+    );
+    const repoBuf = fs.readFileSync(repoCustomPatchesPath);
+    if (asarBuf.equals(repoBuf)) return { drifted: false, missingCapabilities: [] };
+    const asarTxt = asarBuf.toString("utf8");
+    const repoTxt = repoBuf.toString("utf8");
+    if (normalizeBakedPatchDirForSkew(asarTxt) === normalizeBakedPatchDirForSkew(repoTxt)) {
+      return { drifted: false, missingCapabilities: [] };
+    }
+    const trackedCaps = [
+      { name: "__agySupportsAskUserAuth", re: /\.__agySupportsAskUserAuth\s*=\s*true\b/ },
+      { name: "x-agy-ask-user-token", re: /\[["']x-agy-ask-user-token["']\]\s*=/ },
+      { name: "askUserQuestion.js", re: /filename\s*!==\s*["']askUserQuestion\.js["']/ },
+    ];
+    const missingCapabilities = trackedCaps
+      .filter((cap) => cap.re.test(repoTxt) && !cap.re.test(asarTxt))
+      .map((cap) => cap.name);
+    return {
+      drifted: true,
+      asarBytes: asarBuf.length,
+      repoBytes: repoBuf.length,
+      missingCapabilities,
+    };
+  } catch (err) {
+    return { drifted: true, reason: err?.message || String(err), missingCapabilities: [] };
+  }
+}
+
 /** Apply Antigravity runtime files + app.asar hooks + language_server ELF patches. */
 export function applyAntigravityPatches(opts = {}) {
-  const patchDir = opts.patchDir || getAntigravityPatchDir();
-  const runtime = syncRuntimePatchDir(patchDir);
-  const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(patchDir);
-  const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
-  const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
-  const kaliMcp = opts.skipPrefs ? null : registerKaliMcp(opts);
-
-  const installs = opts.asarPath
+  const discoveredInstalls = opts.asarPath
     ? [
         {
           asarPath: path.resolve(opts.asarPath),
@@ -398,6 +512,54 @@ export function applyAntigravityPatches(opts = {}) {
       ]
     : discoverAntigravityInstallations();
 
+  const configExcludedInstalls = Array.isArray(opts.configExcludedInstalls)
+    ? opts.configExcludedInstalls
+    : (loadConfig()?.excludedInstalls || []);
+
+  const { targeted: installs, excluded: excludedInstalls, forcedOverrides } = opts.asarPath
+    ? { targeted: discoveredInstalls, excluded: [], forcedOverrides: [] }
+    : filterAntigravityInstallations(discoveredInstalls, {
+        includeInstalls: opts.includeInstalls,
+        excludeInstalls: opts.excludeInstalls,
+        configExcludedInstalls,
+        forceIncludeExcluded: Boolean(opts.forceIncludeExcluded),
+      });
+
+  for (const ov of forcedOverrides) {
+    console.warn(
+      `[antigravity] WARNING: --force-include-excluded overriding exclusion (${ov.matchedExclusion}) for ${ov.dirName} (${ov.inst.asarPath})!`
+    );
+  }
+
+  const defaultPatchDir = getAntigravityPatchDir();
+  const totalDiscoveredCount = discoveredInstalls.length;
+  const resolvedPatchDirs = new Map();
+  for (const inst of installs) {
+    const instPatchDir = resolveInstallPatchDir(inst, {
+      defaultPatchDir,
+      patchDir: opts.patchDir,
+      isolatedPatchDir: Boolean(opts.isolatedPatchDir),
+      sharedPatchDir: Boolean(opts.sharedPatchDir),
+      totalDiscoveredCount,
+    });
+    resolvedPatchDirs.set(inst, instPatchDir);
+  }
+  const uniquePatchDirs = [...new Set(resolvedPatchDirs.values())];
+  const fallbackPatchDir = opts.patchDir ? path.resolve(opts.patchDir) : defaultPatchDir;
+  const syncedRuntimes =
+    uniquePatchDirs.length > 0
+      ? uniquePatchDirs.map((pd) => syncRuntimePatchDir(pd))
+      : [syncRuntimePatchDir(fallbackPatchDir)];
+  const runtime = syncedRuntimes[0];
+  const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(runtime.patchDir);
+  const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
+  const mcpBridge = opts.skipPrefs || opts.skipMcp ? null : registerMcpBridge();
+  const kaliMcp = opts.skipPrefs || opts.skipMcp ? null : registerKaliMcp(opts);
+
+  for (const ex of excludedInstalls) {
+    console.warn(`[antigravity] INFO: skipping ${ex.dirName} (${ex.inst.asarPath}) — ${ex.reason}.`);
+  }
+
   const asarResults = [];
   const lsResults = [];
   const lsCustomModelsResults = [];
@@ -405,29 +567,69 @@ export function applyAntigravityPatches(opts = {}) {
   const iconPath = path.join(SRC_DIR, "icon-2.0.png");
 
   for (const inst of installs) {
-    if (!opts.liveOnly) {
-      try {
-        asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
-      } catch (err) {
-        if (opts.asarPath) throw err;
-        asarResults.push({
-          status: "error",
-          asarPath: inst.asarPath,
-          patched: false,
-          error: err.message,
-        });
-      }
-      try {
-        patchChromeDevtoolsBrowserManager(inst.resourcesDir);
-      } catch {}
-      if (inst.languageServerPath && fs.existsSync(inst.languageServerPath) && !opts.skipLs) {
+    const instPatchDir = resolvedPatchDirs.get(inst) || fallbackPatchDir;
+    const shouldBakePatchDir = path.resolve(instPatchDir) !== path.resolve(defaultPatchDir);
+    let customPatchesForInst = customPatchesPath;
+    let tmpCustomPatches = null;
+    if (shouldBakePatchDir && !opts.liveOnly) {
+      tmpCustomPatches = path.join(
+        os.tmpdir(),
+        `agy-customPatches-${process.pid}-${Math.random().toString(36).slice(2, 8)}.js`
+      );
+      fs.writeFileSync(tmpCustomPatches, bakeCustomPatchesForInstall(customPatchesPath, instPatchDir), "utf8");
+      customPatchesForInst = tmpCustomPatches;
+    }
+    try {
+      if (!opts.liveOnly) {
         try {
-          lsResults.push(patchLanguageServer(inst.languageServerPath));
+          asarResults.push(applyAsarPatch(inst.asarPath, customPatchesForInst, iconPath));
         } catch (err) {
-          lsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
+          if (opts.asarPath) throw err;
+          console.warn(
+            `[antigravity] WARNING: failed to rebuild app.asar (${inst.asarPath}): ${err?.message || err}. ` +
+              `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' to sync app.asar.`
+          );
+          asarResults.push({
+            status: "error",
+            asarPath: inst.asarPath,
+            patched: false,
+            error: err.message,
+          });
         }
-        lsCustomModelsResults.push(runCustomModelsPatch(inst.languageServerPath));
-        try { runOAuthEndpointRestore(inst.languageServerPath); } catch {}
+        try {
+          patchChromeDevtoolsBrowserManager(inst.resourcesDir);
+        } catch {}
+        if (inst.languageServerPath && fs.existsSync(inst.languageServerPath) && !opts.skipLs) {
+          try {
+            lsResults.push(patchLanguageServer(inst.languageServerPath));
+          } catch (err) {
+            lsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
+          }
+          lsCustomModelsResults.push(runCustomModelsPatch(inst.languageServerPath));
+          try { runOAuthEndpointRestore(inst.languageServerPath); } catch {}
+        }
+      } else {
+        console.warn(
+          `[antigravity] WARNING: --live-only skipped rebuilding app.asar (${inst.asarPath}). ` +
+            `Hot-loaded PATCH_DIR files were synced; re-run without --live-only when Antigravity is closed to update app.asar.`
+        );
+      }
+      const skew = checkAsarCustomPatchesSkew(inst.asarPath, customPatchesPath);
+      if (skew?.drifted) {
+        const capMsg =
+          skew.missingCapabilities && skew.missingCapabilities.length > 0
+            ? ` Missing capabilities in ASAR: ${skew.missingCapabilities.join(", ")}.`
+            : "";
+        const sizeMsg =
+          skew.asarBytes !== undefined ? ` (ASAR=${skew.asarBytes}B vs repo=${skew.repoBytes}B)` : "";
+        console.warn(
+          `[antigravity] WARNING: app.asar/dist/customPatches.js (${inst.asarPath}) differs from repo${sizeMsg}.${capMsg} ` +
+            `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' to sync app.asar.`
+        );
+      }
+    } finally {
+      if (tmpCustomPatches) {
+        try { fs.unlinkSync(tmpCustomPatches); } catch {}
       }
     }
   }
@@ -455,6 +657,7 @@ export function applyAntigravityPatches(opts = {}) {
     mcpBridge,
     kaliMcp,
     installs: installs.length,
+    excludedInstalls: excludedInstalls.map((e) => ({ dirName: e.dirName, asarPath: e.inst.asarPath, reason: e.reason })),
     asarResults,
     lsResults,
     lsCustomModelsResults,

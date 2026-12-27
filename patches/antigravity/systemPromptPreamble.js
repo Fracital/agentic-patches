@@ -1,11 +1,68 @@
 "use strict";
 
+const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const AGENT_MISTAKES_LEDGER_FILENAME = "AGENT_MISTAKES.md";
 const AGENTIC_PREAMBLE_MARKER = "## Agentic operator preamble";
+const LEARNED_RULES_START_MARKER = "<!-- AGENTIC_EFFICIENCY_RULES:START -->";
+const LEARNED_RULES_END_MARKER = "<!-- AGENTIC_EFFICIENCY_RULES:END -->";
 const DEFAULT_LINUX_STICKER_MANIFEST_PATH = "/home/dev/NekoWaifu-gif/stickers.json";
+
+function resolveLearnedRulesPromptPath(opts = {}) {
+  if (typeof opts?.learnedRulesPath === "string" && opts.learnedRulesPath.trim()) {
+    return opts.learnedRulesPath.trim();
+  }
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.join(path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR), "learned-rules-prompt.md");
+  }
+  const platform = opts?.platform || process.platform;
+  const home = opts?.homeDir || process.env.USERPROFILE || process.env.HOME || os.homedir();
+  if (platform === "win32") {
+    const appData = opts?.appData || process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    return path.join(appData, "agentic-patches", "learned-rules-prompt.md");
+  }
+  if (platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "agentic-patches", "learned-rules-prompt.md");
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  return path.join(xdg, "agentic-patches", "learned-rules-prompt.md");
+}
+
+function readLearnedRulesBlock(opts = {}) {
+  if (typeof opts?.learnedRulesBlock === "string") {
+    return opts.learnedRulesBlock.trim();
+  }
+  const filePath = resolveLearnedRulesPromptPath(opts);
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return "";
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw || raw.includes("- (no active rules)")) return "";
+    return raw;
+  } catch {
+    return "";
+  }
+}
+
+function upsertLearnedRulesBlock(systemText, blockText) {
+  const existing = typeof systemText === "string" ? systemText : "";
+  const block = typeof blockText === "string" ? blockText.trim() : "";
+  const startIdx = existing.indexOf(LEARNED_RULES_START_MARKER);
+  const endIdx = existing.indexOf(LEARNED_RULES_END_MARKER);
+
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const before = existing.slice(0, startIdx).trimEnd();
+    const after = existing.slice(endIdx + LEARNED_RULES_END_MARKER.length).trimStart();
+    if (!block) {
+      return [before, after].filter(Boolean).join("\n\n");
+    }
+    return [before, block, after].filter(Boolean).join("\n\n");
+  }
+
+  if (!block) return existing;
+  return existing ? `${existing}\n\n${block}` : block;
+}
 
 function resolveStickerManifestPath(opts = {}) {
   if (typeof opts?.stickerManifestPath === "string" && opts.stickerManifestPath.trim()) {
@@ -96,18 +153,25 @@ const AGENTIC_SYSTEM_PROMPT_PREAMBLE = buildAgenticSystemPromptPreamble();
 
 function injectAgenticSystemPromptPreamble(systemText, opts = {}) {
   const existing = typeof systemText === "string" ? systemText : "";
-  if (existing.includes(AGENTIC_PREAMBLE_MARKER)) {
-    return existing;
+  let next = existing;
+  if (!existing.includes(AGENTIC_PREAMBLE_MARKER)) {
+    const artifactDir =
+      typeof opts?.artifactDir === "string" && opts.artifactDir.trim()
+        ? opts.artifactDir.trim()
+        : extractArtifactDirFromSystemText(existing);
+    const preamble = buildAgenticSystemPromptPreamble({
+      ...opts,
+      ...(artifactDir ? { artifactDir } : {}),
+    });
+    next = existing ? `${existing}\n\n${preamble}` : preamble;
   }
-  const artifactDir =
-    typeof opts?.artifactDir === "string" && opts.artifactDir.trim()
-      ? opts.artifactDir.trim()
-      : extractArtifactDirFromSystemText(existing);
-  const preamble = buildAgenticSystemPromptPreamble({
-    ...opts,
-    ...(artifactDir ? { artifactDir } : {}),
-  });
-  return existing ? `${existing}\n\n${preamble}` : preamble;
+  if (opts?.includeLearnedRules !== false) {
+    const learnedBlock = readLearnedRulesBlock(opts);
+    if (learnedBlock) {
+      next = upsertLearnedRulesBlock(next, learnedBlock);
+    }
+  }
+  return next;
 }
 
 function extractGeminiSystemText(target) {
@@ -157,8 +221,13 @@ module.exports = {
   AGENT_MISTAKES_LEDGER_FILENAME,
   AGENTIC_PREAMBLE_MARKER,
   AGENTIC_SYSTEM_PROMPT_PREAMBLE,
+  LEARNED_RULES_START_MARKER,
+  LEARNED_RULES_END_MARKER,
   DEFAULT_LINUX_STICKER_MANIFEST_PATH,
   resolveStickerManifestPath,
+  resolveLearnedRulesPromptPath,
+  readLearnedRulesBlock,
+  upsertLearnedRulesBlock,
   extractArtifactDirFromSystemText,
   buildAgenticSystemPromptPreamble,
   injectAgenticSystemPromptPreamble,

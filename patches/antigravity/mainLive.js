@@ -130,7 +130,39 @@ function resolveAccountProxyJsonPath() {
   return path.join(stateDir, "proxy.json");
 }
 
-async function readAccountProxyPortAsync() {
+function getLiveProxyManagerPort(managerOverride = null) {
+  try {
+    if (managerOverride && typeof managerOverride === "object") {
+      const p = Number(managerOverride.cloudCodePort || managerOverride.port || 0);
+      if (Number.isInteger(p) && p > 0 && p < 65536) return p;
+    }
+    const cache = require.cache || {};
+    for (const key of Object.keys(cache)) {
+      if (!/[\\/]accountProxy\.js$/i.test(key)) continue;
+      const exp = cache[key]?.exports;
+      if (exp && typeof exp.getManager === "function") {
+        const mgr = exp.getManager();
+        const p = Number(mgr?.cloudCodePort || mgr?.port || 0);
+        if (Number.isInteger(p) && p > 0 && p < 65536) return p;
+      }
+    }
+  } catch {}
+  return 0;
+}
+
+async function readAccountProxyPortAsync(opts = {}) {
+  // Priority 1: live AccountProxyManager singleton in this process's require.cache
+  // (version-independent: works even on an older in-memory accountProxy.js before restart).
+  const mgrPort = getLiveProxyManagerPort(opts?.managerOverride || null);
+  if (mgrPort > 0) return mgrPort;
+
+  // Priority 2: per-process global published by accountProxy.js on listen.
+  const livePort = Number(globalThis.__agyLiveCloudCodePort || 0);
+  if (Number.isInteger(livePort) && livePort > 0 && livePort < 65536) {
+    return livePort;
+  }
+
+  // Priority 3: shared proxy.json discovery file (fallback only).
   const proxyPath = resolveAccountProxyJsonPath();
   try {
     const st = await fs.promises.stat(proxyPath);
@@ -146,6 +178,14 @@ async function readAccountProxyPortAsync() {
       return port;
     }
   } catch {}
+
+  // Priority 4: never silently forward to a wrong default port; log loudly.
+  try {
+    console.error(
+      `[MainLive] Unable to resolve live proxy port (checked live manager, globalThis.__agyLiveCloudCodePort, and ${proxyPath}).`
+    );
+  } catch {}
+  if (opts?.strict) return 0;
   return DEFAULT_TAB_COMPLETE_PROXY_PORT;
 }
 
@@ -1356,6 +1396,12 @@ function forwardProxyApiHttp(port, opts = {}) {
     }
     let payload = null;
     const headers = {};
+    if (apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) {
+      if (typeof globalThis.__agyAskUserAuthToken !== "string" || !globalThis.__agyAskUserAuthToken) {
+        globalThis.__agyAskUserAuthToken = crypto.randomBytes(24).toString("hex");
+      }
+      headers["x-agy-ask-user-token"] = globalThis.__agyAskUserAuthToken;
+    }
     if (opts.body !== undefined && opts.body !== null && method !== "GET" && method !== "HEAD") {
       try {
         payload = Buffer.from(typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body), "utf8");
@@ -1454,7 +1500,16 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
         return { ok: true, clickedId };
       }
       if (provider === "__agy_proxy_api__") {
+        const reqApiPath = typeof opts?.apiPath === "string" ? opts.apiPath.trim() : "";
         const orig = globalThis.__agyOrigListProviderModelsHandler;
+        const isAskUser = reqApiPath === "/_agy/ask-user" || reqApiPath.startsWith("/_agy/ask-user/");
+        if (isAskUser) {
+          if (typeof orig === "function" && orig.__agySupportsAskUserAuth === true) {
+            return orig(event, provider, opts);
+          }
+          const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync({ strict: true });
+          return forwardProxyApiHttp(port, opts || {});
+        }
         if (typeof orig === "function" && orig.__agySupportsProxyApi === true) {
           return orig(event, provider, opts);
         }
@@ -1469,6 +1524,7 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
     };
     wrappedHandler.__agyProxyApiWrapper = true;
     wrappedHandler.__agySupportsProxyApi = true;
+    wrappedHandler.__agySupportsAskUserAuth = true;
     wrappedHandler.__agySupportsNativeContextMenu = true;
     try { ipcMain.removeHandler(channel); } catch {}
     ipcMain.handle(channel, wrappedHandler);
@@ -2049,6 +2105,11 @@ if (typeof process !== "undefined" && process.versions?.electron) {
     installRemoteTransientReconnectGuard(findCachedModuleBySuffix("/remote/remoteManager.js"));
   } catch {}
   try {
+    installSwarmIframeCssPatcher();
+    installLiveProxyPortPatcher();
+  } catch {}
+
+  try {
     const voiceAgentMod = require(path.join(__dirname, "voiceAgentMain.js"));
     if (typeof voiceAgentMod?.ensureVoiceAgentBridge === "function") {
       voiceAgentMod.ensureVoiceAgentBridge({
@@ -2068,6 +2129,156 @@ if (typeof process !== "undefined" && process.versions?.electron) {
   }
 }
 
+let swarmIframePatcherInstalled = false;
+
+function readSwarmIframeCss(cssPathOverride = "") {
+  const candidates = [
+    cssPathOverride,
+    path.join(__dirname, "swarm.css"),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const css = fs.readFileSync(p, "utf8");
+        if (css && css.trim()) return css;
+      }
+    } catch {}
+  }
+  return "";
+}
+
+async function injectSwarmCssIntoPluginFrames(wc, cssPathOverride = "") {
+  if (!wc || wc.isDestroyed?.()) return 0;
+  const frames = wc.mainFrame?.framesInSubtree;
+  if (!Array.isArray(frames) || frames.length === 0) return 0;
+  const css = readSwarmIframeCss(cssPathOverride);
+  if (!css) return 0;
+  const injectScript = `(() => {
+    try {
+      if (!document.querySelector('#board[data-testid="swarm-board"]')) return false;
+      let st = document.getElementById('agy-swarm-fix');
+      if (!st) {
+        st = document.createElement('style');
+        st.id = 'agy-swarm-fix';
+        (document.head || document.documentElement).appendChild(st);
+      }
+      st.textContent = ${JSON.stringify(css)};
+      return true;
+    } catch { return false; }
+  })()`;
+  let injected = 0;
+  for (const frame of frames) {
+    if (!frame || typeof frame.executeJavaScript !== "function") continue;
+    const url = String(frame.url || "");
+    if (!url.startsWith("plugin://")) continue;
+    try {
+      const ok = await frame.executeJavaScript(injectScript, true);
+      if (ok) injected += 1;
+    } catch {}
+  }
+  return injected;
+}
+
+function attachSwarmIframeListener(wc, cssPathOverride = "") {
+  if (!wc || wc.isDestroyed?.() || typeof wc.on !== "function") return;
+  if (wc.__agySwarmIframeListenerBound) return;
+  wc.__agySwarmIframeListenerBound = true;
+  const onFrameLoad = () => {
+    void injectSwarmCssIntoPluginFrames(wc, cssPathOverride);
+  };
+  wc.on("did-frame-finish-load", onFrameLoad);
+  wc.on("dom-ready", onFrameLoad);
+  wc.once?.("destroyed", () => {
+    try {
+      wc.off?.("did-frame-finish-load", onFrameLoad);
+      wc.off?.("dom-ready", onFrameLoad);
+    } catch {}
+  });
+  onFrameLoad();
+}
+
+function installSwarmIframeCssPatcher(electronOverride = null, cssPathOverride = "") {
+  const electronMod = electronOverride || tryRequireElectron();
+  if (!electronMod) return false;
+  if (!electronOverride && swarmIframePatcherInstalled) return true;
+  if (!electronOverride) swarmIframePatcherInstalled = true;
+  try {
+    if (electronMod.app && typeof electronMod.app.on === "function") {
+      electronMod.app.on("web-contents-created", (_ev, wc) => {
+        attachSwarmIframeListener(wc, cssPathOverride);
+      });
+    }
+    if (electronMod.webContents && typeof electronMod.webContents.getAllWebContents === "function") {
+      for (const wc of electronMod.webContents.getAllWebContents()) {
+        attachSwarmIframeListener(wc, cssPathOverride);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let liveProxyPortPatcherInstalled = false;
+
+async function injectLiveProxyPortIntoWebContents(wc, portOverride = null) {
+  if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") return false;
+  // Use ONLY an explicit override, this process's live AccountProxyManager instance, or
+  // globalThis.__agyLiveCloudCodePort; never fall back to shared proxy.json or 29413.
+  const port =
+    portOverride !== null
+      ? Number(portOverride)
+      : getLiveProxyManagerPort() || Number(globalThis.__agyLiveCloudCodePort || 0);
+  if (!Number.isInteger(port) || port <= 0 || port >= 65536) return false;
+  try {
+    await wc.executeJavaScript(
+      `window.__agyPersonaProxyBase = "http://127.0.0.1:${port}"; window.__agyDiscoveredProxyPort = ${port};`,
+      true
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function attachLiveProxyPortListener(wc, portOverride = null) {
+  if (!wc || wc.isDestroyed?.() || typeof wc.on !== "function") return;
+  if (wc.__agyLiveProxyPortListenerBound) return;
+  wc.__agyLiveProxyPortListenerBound = true;
+  const onReady = () => {
+    void injectLiveProxyPortIntoWebContents(wc, portOverride);
+  };
+  wc.on("dom-ready", onReady);
+  wc.once?.("destroyed", () => {
+    try {
+      wc.off?.("dom-ready", onReady);
+    } catch {}
+  });
+  onReady();
+}
+
+function installLiveProxyPortPatcher(electronOverride = null, portOverride = null) {
+  const electronMod = electronOverride || tryRequireElectron();
+  if (!electronMod) return false;
+  if (!electronOverride && liveProxyPortPatcherInstalled) return true;
+  if (!electronOverride) liveProxyPortPatcherInstalled = true;
+  try {
+    if (electronMod.app && typeof electronMod.app.on === "function") {
+      electronMod.app.on("web-contents-created", (_ev, wc) => {
+        attachLiveProxyPortListener(wc, portOverride);
+      });
+    }
+    if (electronMod.webContents && typeof electronMod.webContents.getAllWebContents === "function") {
+      for (const wc of electronMod.webContents.getAllWebContents()) {
+        attachLiveProxyPortListener(wc, portOverride);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   HOT_STATE_FILENAME,
   LOCAL_APPEARANCE_FILENAME,
@@ -2077,8 +2288,14 @@ module.exports = {
   TRANSIENT_RECONNECT_MAX_ATTEMPTS,
   TRANSIENT_RECONNECT_DELAY_MS,
   extractSafeHubPath,
+  getLiveProxyManagerPort,
+  readAccountProxyPortAsync,
   forwardProxyApiHttp,
   installProxyApiIpcBridge,
+  injectSwarmCssIntoPluginFrames,
+  installSwarmIframeCssPatcher,
+  injectLiveProxyPortIntoWebContents,
+  installLiveProxyPortPatcher,
   discoverLiveSharedLanguageServer,
   installSharedLsStartupAttach,
   scheduleSharedLsReattach,

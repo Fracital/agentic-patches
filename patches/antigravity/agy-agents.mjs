@@ -85,7 +85,15 @@ function extractWorkspacePath(projectData) {
       const folderUri = res?.[key]?.folderUri;
       if (folderUri) {
         const uri = String(folderUri);
-        return uri.startsWith("file://") ? decodeURIComponent(uri.slice(7)) : uri;
+        if (!/^file:\/\//i.test(uri)) return uri;
+        if (process.platform === "win32") {
+          const winDriveMatch = uri.match(/^file:\/\/\/?([a-zA-Z]:[\\/].*)$/i);
+          if (winDriveMatch) return decodeURIComponent(winDriveMatch[1]);
+          try {
+            return fileURLToPath(uri);
+          } catch {}
+        }
+        return decodeURIComponent(uri.slice(7));
       }
     }
   }
@@ -114,7 +122,7 @@ function loadProjects() {
   return projects;
 }
 
-function enrichConversation(conv, projects, selfId) {
+export function enrichConversation(conv, projects, selfId) {
   const cid = String(conv.id || "");
   const meta = conv.metadata || {};
   const ann = conv.annotations || {};
@@ -126,6 +134,31 @@ function enrichConversation(conv, projects, selfId) {
   const displayTitle = title || (summary ? summary.split(/\r?\n/)[0].slice(0, 80) : "(untitled)");
   const runState = String(state.runState || "RUN_STATE_UNSPECIFIED");
   const shortState = runState.startsWith("RUN_STATE_") ? runState.slice("RUN_STATE_".length) : runState || "UNKNOWN";
+  const rawTranscript =
+    Array.isArray(conv.askUserTranscript)
+      ? conv.askUserTranscript
+      : Array.isArray(ann.askUserTranscript)
+        ? ann.askUserTranscript
+        : Array.isArray(meta.askUserTranscript)
+          ? meta.askUserTranscript
+          : [];
+  const askUserTranscript = rawTranscript
+    .filter((e) => e && typeof e === "object" && e.kind)
+    .slice()
+    .sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0))
+    .map((e) => ({
+      kind: e.kind,
+      id: String(e.id || ""),
+      conversationId: String(e.conversationId || cid),
+      source: String(e.source || "tool"),
+      skipped: Boolean(e.skipped),
+      seq: Number(e.seq) || 0,
+      timestamp: String(e.timestamp || ""),
+      label: String(e.label || ""),
+      text: String(e.text || ""),
+      questions: Array.isArray(e.questions) ? e.questions : [],
+      answers: e.answers ?? null,
+    }));
   return {
     conversationId: cid,
     title: displayTitle,
@@ -141,6 +174,7 @@ function enrichConversation(conv, projects, selfId) {
     archived: Boolean(ann.archived),
     tags: ann.tags || meta.tags || [],
     summary,
+    askUserTranscript,
     isSelf: Boolean(selfId && cid === selfId),
   };
 }

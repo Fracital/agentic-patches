@@ -285,14 +285,16 @@ function readCosCookiesSafe(dirs = getCosConfigDirs()) {
         }
       }
       const pyScript = [
-        "import json, sqlite3, sys",
+        "import json, pathlib, sqlite3, sys",
         "p = sys.argv[1]",
-        "con = sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
+        "u = pathlib.Path(p).as_uri()",
+        "con = sqlite3.connect(f'{u}?mode=ro', uri=True)",
         "rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%chatgpt.com%' OR host_key LIKE '%openai.com%'\").fetchall()",
         "con.close()",
         "print(json.dumps(rows))",
       ].join("\n");
-      const res = spawnSync("python3", ["-c", pyScript, tmpDb], {
+      const pyBin = process.platform === "win32" ? "python" : "python3";
+      const res = spawnSync(pyBin, ["-c", pyScript, tmpDb], {
         encoding: "utf8",
         timeout: 5000,
         maxBuffer: 4 * 1024 * 1024,

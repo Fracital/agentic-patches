@@ -16,9 +16,11 @@ const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 const cosBridgePath = path.join(path.dirname(personaModPath), "cosBridge.js");
 const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
+const askUserQuestion = require("./askUserQuestion.js");
 const freebuffProvider = require("./freebuffProvider.js");
 const realBrowserAuth = require("./realBrowserAuth.js");
 const systemPromptPreamble = require("./systemPromptPreamble.js");
+const planBudgetRuntime = require("./planBudgetRuntime.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedCosBridge = null;
@@ -182,7 +184,7 @@ const personaMod = new Proxy(
 const DEFAULT_CLOUD_CODE_UPSTREAM = "https://daily-cloudcode-pa.googleapis.com";
 const DEFAULT_API_SERVER_UPSTREAM = "https://generativelanguage.googleapis.com";
 const DEFAULT_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.42.0 (aidev_client; os_type=linux; arch=amd64)";
+const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.43.1 (aidev_client; os_type=linux; arch=amd64)";
 // Outside Linux's default ephemeral range (32768-60999) so persistent SSH language_server
 // processes keep a stable --cloud_code_endpoint across daemon restarts.
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
@@ -346,6 +348,9 @@ function isRemoteSyncSelf(configuredHost) {
 function getPatchDir() {
   if (process.env.AGY_PATCH_DIR) {
     return path.resolve(process.env.AGY_PATCH_DIR);
+  }
+  if (typeof __dirname === "string" && /^antigravity-patch(?:[-_][^\\/]+)?$/i.test(path.basename(__dirname))) {
+    return path.resolve(__dirname);
   }
   const home = getHome();
   if (process.platform === "win32") {
@@ -3535,9 +3540,13 @@ class AccountProxyManager {
     this.startPromise = null;
     this.cloudCodeServer = null;
     this.apiServer = null;
+    const prevCloudCodePort = this.cloudCodePort;
     this.port = 0;
     this.cloudCodePort = 0;
     this.apiServerPort = 0;
+    if (prevCloudCodePort && globalThis.__agyLiveCloudCodePort === prevCloudCodePort) {
+      globalThis.__agyLiveCloudCodePort = 0;
+    }
 
     this.autoSwitch = true;
     this.activeProfileOverride = null;
@@ -3569,6 +3578,7 @@ class AccountProxyManager {
     this.debugErrorSeq = 0;
     this.syncHub = null;
     this.pinnedOrchestratorModels = new Map();
+    this.askUserQuestionState = askUserQuestion.createQuestionState();
     this._agenticConfigCache = null;
     this._agenticConfigRev = 0;
     this._lastRouteRev = 0;
@@ -5310,7 +5320,7 @@ class AccountProxyManager {
           const curPendingTs = Number(curPm.pendingNewThreadVariant?.updatedAtMs || 0);
           const nextPendingTs = Number(bundle.personaMod.pendingNewThreadVariant.updatedAtMs || 0);
           const ageMs = Date.now() - nextPendingTs;
-          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 120_000 && nextPendingTs >= curPendingTs) {
+          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 10 * 60_000 && nextPendingTs >= curPendingTs) {
             pmPatch.pendingNewThreadVariant = bundle.personaMod.pendingNewThreadVariant;
           }
         }
@@ -5318,7 +5328,7 @@ class AccountProxyManager {
           const curPendingTs = Number(curPm.pendingNewThreadOrchestratorVariant?.updatedAtMs || 0);
           const nextPendingTs = Number(bundle.personaMod.pendingNewThreadOrchestratorVariant.updatedAtMs || 0);
           const ageMs = Date.now() - nextPendingTs;
-          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 120_000 && nextPendingTs >= curPendingTs) {
+          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 10 * 60_000 && nextPendingTs >= curPendingTs) {
             pmPatch.pendingNewThreadOrchestratorVariant = bundle.personaMod.pendingNewThreadOrchestratorVariant;
           }
         }
@@ -5703,6 +5713,7 @@ class AccountProxyManager {
       this.cloudCodePort = this.cloudCodeServer.address().port;
       this.apiServerPort = this.apiServer.address().port;
       this.port = this.cloudCodePort;
+      globalThis.__agyLiveCloudCodePort = this.cloudCodePort;
       this.isDaemon = isDaemon;
       this.started = true;
       // Do not clobber a live headless daemon's proxy.json when a transient desktop
@@ -5769,9 +5780,13 @@ class AccountProxyManager {
     await Promise.all([closeServer(this.cloudCodeServer), closeServer(this.apiServer)]);
     this.cloudCodeServer = null;
     this.apiServer = null;
+    const prevCloudCodePort = this.cloudCodePort;
     this.port = 0;
     this.cloudCodePort = 0;
     this.apiServerPort = 0;
+    if (prevCloudCodePort && globalThis.__agyLiveCloudCodePort === prevCloudCodePort) {
+      globalThis.__agyLiveCloudCodePort = 0;
+    }
     this.started = false;
     this.startPromise = null;
     try {
@@ -11048,19 +11063,27 @@ class AccountProxyManager {
     const stickersManifestPath = manifestCandidates.find((p) => {
       try { return fs.statSync(p).isFile(); } catch { return false; }
     }) || manifestCandidates[0];
-    const agyAgentsBinCandidates = [
-      path.join(getHome(), ".local", "bin", "agy-agents"),
-      path.join(__dirname, "agy-agents.mjs"),
-    ];
+    const isWin = process.platform === "win32";
+    const winLocalApp = process.env.LOCALAPPDATA || path.join(getHome(), "AppData", "Local");
+    const agyAgentsBinCandidates = isWin
+      ? [
+          path.join(__dirname, "agy-agents.mjs"),
+          path.join(getPatchDir(), "agy-agents.mjs"),
+          path.join(winLocalApp, "agentic-patches", "bin", "agy-agents.cmd"),
+        ]
+      : [
+          path.join(getHome(), ".local", "bin", "agy-agents"),
+          path.join(__dirname, "agy-agents.mjs"),
+        ];
     const agyAgentsBin = agyAgentsBinCandidates.find((p) => {
       try { return fs.existsSync(p); } catch { return false; }
-    }) || agyAgentsBinCandidates[1];
+    }) || agyAgentsBinCandidates[0];
     this.remoteMcpManager = mod.createRemoteMcpManager({
       configPath: path.join(getStateDir(), "remote-mcp.json"),
       stickersManifestPath,
       stickerDirs: getDefaultStickerDirs(),
       agyAgentsBin,
-      defaultAllowedRoots: [path.join(getHome(), "src")],
+      defaultAllowedRoots: [isWin ? path.join(process.env.USERPROFILE || getHome(), "Documents") : path.join(getHome(), "src")],
     });
     return this.remoteMcpManager;
   }
@@ -11526,6 +11549,167 @@ class AccountProxyManager {
     sendJson(404, { ok: false, error: "Unknown voice endpoint" });
   }
 
+  async handleAskUserApiRequest(earlyPath, req, res, reqBody) {
+    const baseHeaders = {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, baseHeaders);
+      res.end(JSON.stringify(payload));
+    };
+    const originHeader = String(req.headers?.origin || req.headers?.Origin || "").trim();
+    const isAllowedElectronOrigin =
+      !originHeader ||
+      originHeader === "null" ||
+      /^(file|app|plugin|vscode-file|vscode-webview):\/\//i.test(originHeader);
+    if (!isAllowedElectronOrigin) {
+      sendJson(403, { ok: false, error: "Cross-origin browser requests forbidden" });
+      return;
+    }
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, baseHeaders);
+      res.end();
+      return;
+    }
+    const remoteAddr = String(req.socket?.remoteAddress || "").trim();
+    if (
+      remoteAddr &&
+      remoteAddr !== "127.0.0.1" &&
+      remoteAddr !== "::1" &&
+      remoteAddr !== "::ffff:127.0.0.1"
+    ) {
+      sendJson(403, { ok: false, error: "Loopback access only" });
+      return;
+    }
+    if (!this.askUserAuthToken) {
+      this.askUserAuthToken =
+        (typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) ||
+        crypto.randomBytes(24).toString("hex");
+      globalThis.__agyAskUserAuthToken = this.askUserAuthToken;
+    }
+    const providedToken = String(
+      req.headers?.["x-agy-ask-user-token"] ||
+        String(req.headers?.authorization || "").replace(/^Bearer\s+/i, "") ||
+        ""
+    ).trim();
+    const expectedBuf = Buffer.from(this.askUserAuthToken, "utf8");
+    const providedBuf = Buffer.from(providedToken, "utf8");
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      sendJson(401, { ok: false, error: "Unauthorized" });
+      return;
+    }
+    const MAX_ASK_USER_BODY_BYTES = 65536;
+    if (reqBody && reqBody.length > MAX_ASK_USER_BODY_BYTES) {
+      sendJson(413, { ok: false, error: "Payload too large" });
+      return;
+    }
+    const state = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+    if (earlyPath === "/_agy/ask-user/pending" && req.method === "GET") {
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || "/_agy/ask-user/pending", "http://127.0.0.1");
+      } catch {
+        urlObj = new URL("http://127.0.0.1/_agy/ask-user/pending");
+      }
+      const conversationId = String(urlObj.searchParams.get("conversationId") || "").trim();
+      if (!conversationId) {
+        sendJson(200, { ok: true, pending: [] });
+        return;
+      }
+      sendJson(200, { ok: true, pending: state.getPending({ conversationId, strict: true }) });
+      return;
+    }
+    if (earlyPath === "/_agy/ask-user/ack" && req.method === "POST") {
+      let body = {};
+      try { body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {}; } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.id !== "string" || !body.id.trim() || body.id.length > 128) {
+        sendJson(400, { ok: false, error: "Invalid question id" });
+        return;
+      }
+      sendJson(200, { ok: true, acked: state.ack(body.id) });
+      return;
+    }
+    if (earlyPath === "/_agy/ask-user/answer" && req.method === "POST") {
+      let body = {};
+      try { body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {}; } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.id !== "string" || !body.id.trim() || body.id.length > 128) {
+        sendJson(400, { ok: false, error: "Invalid question id" });
+        return;
+      }
+      if (body.answers !== undefined && (!body.answers || typeof body.answers !== "object" || Array.isArray(body.answers))) {
+        sendJson(400, { ok: false, error: "Invalid answers payload" });
+        return;
+      }
+      const result = state.submitAnswer({ id: body.id, answers: body.answers, skipped: Boolean(body.skipped) });
+      sendJson(result.ok ? 200 : 404, result);
+      return;
+    }
+    if (earlyPath === "/_agy/ask-user/transcript") {
+      if (req.method !== "GET") {
+        sendJson(405, { ok: false, error: "Method not allowed; transcript endpoint is read-only" });
+        return;
+      }
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || "/_agy/ask-user/transcript", "http://127.0.0.1");
+      } catch {
+        urlObj = new URL("http://127.0.0.1/_agy/ask-user/transcript");
+      }
+      const conversationId = String(urlObj.searchParams.get("conversationId") || "").trim().toLowerCase();
+      if (!conversationId) {
+        sendJson(200, { ok: true, conversationId: "", entries: [] });
+        return;
+      }
+      const rawEntries = typeof state.getTranscript === "function" ? state.getTranscript(conversationId) : [];
+      const entries = rawEntries
+        .slice()
+        .sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0))
+        .map((e) => ({
+          kind: e.kind,
+          id: e.id,
+          conversationId: e.conversationId,
+          source: e.source,
+          skipped: Boolean(e.skipped),
+          seq: e.seq,
+          timestamp: e.timestamp,
+          label: e.label,
+          text: e.text,
+          questions: e.questions,
+          answers: e.answers,
+        }));
+      sendJson(200, { ok: true, conversationId, entries });
+      return;
+    }
+    sendJson(404, { ok: false, error: "Unknown ask-user endpoint" });
+  }
+
+  async handleAskUserQuestionPause(origReqObj, functionCall, opts = {}) {
+    const state = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+    const pending = state.createPending({
+      conversationId: opts.conversationId || "",
+      questions: functionCall?.args?.questions || [],
+      modelHint: opts.modelHint || "",
+    });
+    if (!pending) return null;
+    const answersPayload = await pending.promise;
+    return {
+      id: pending.id,
+      round: pending.round,
+      answersPayload,
+      resumedReqObj: askUserQuestion.buildResumedGeminiRequest(origReqObj, functionCall, answersPayload),
+    };
+  }
+
   async handleFallbackApiRequest(_earlyPath, req, res, reqBody) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -11934,21 +12118,23 @@ class AccountProxyManager {
   }
 
   async handleProxyRequest(upstreamBase, req, res) {
-    let reqBody;
-    try {
-      reqBody = await readStreamBuffer(req);
-    } catch (err) {
-      if (!res.headersSent) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Failed to read request body" }));
-      }
-      return;
-    }
-
     let earlyPath = "";
     try {
       earlyPath = new URL(req.url || "/", "http://127.0.0.1").pathname;
     } catch {}
+
+    const maxBodyBytes = earlyPath === "/_agy/ask-user" || earlyPath.startsWith("/_agy/ask-user/") ? 65536 : 0;
+    let reqBody;
+    try {
+      reqBody = await readStreamBuffer(req, { maxBytes: maxBodyBytes });
+    } catch (err) {
+      if (!res.headersSent) {
+        const isTooLarge = err && err.code === "PAYLOAD_TOO_LARGE";
+        res.writeHead(isTooLarge ? 413 : 400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: isTooLarge ? "Payload too large" : "Failed to read request body" }));
+      }
+      return;
+    }
 
     if (earlyPath.startsWith("/_agy/persona/")) {
       if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
@@ -12031,8 +12217,104 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/plan/status" || earlyPath === "/_agy/budget/status" || earlyPath === "/_agy/account/status") {
+      try {
+        const cfg = this.getAgenticConfig();
+        const status = this.getStatus();
+        const activeName = status.activeProfile || "default";
+        const activeProf = (status.profiles || []).find((p) => p.name === activeName) || null;
+        const cfgDir = getAgenticConfigDir();
+        const pbState = planBudgetRuntime.readJsonSafe(path.join(cfgDir, "plan-budget-state.json")) || {};
+        const appStoragePath = planBudgetRuntime.getDefaultAppStoragePath();
+        const appStorage = planBudgetRuntime.readJsonSafe(appStoragePath);
+        const resolved = planBudgetRuntime.resolveAccountPlan({
+          cfg,
+          pbState,
+          appStorage,
+          appStoragePath,
+          configPath: path.join(cfgDir, "config.json"),
+          stateDir: this.stateDir,
+          email: activeProf?.email || null,
+          activeProfile: activeName,
+          activeProfilePlan: activeProf?.plan || (status.activeProfile === activeName ? status.activePlan : null) || null,
+        });
+        const coalescer = this.planRequestCoalescer || null;
+        const utilization = planBudgetRuntime.computeEffectiveUtilization({
+          quotaCache: this.quotaCache,
+          profileName: activeName,
+          email: activeProf?.email || resolved.account || null,
+          modelId: "",
+          pbState,
+          plan: resolved.plan,
+          budgetOverrides: pbState?.budgetOverrides || null,
+        });
+        const payload = {
+          ok: true,
+          activeProfile: activeName,
+          account: resolved.account || null,
+          plan: resolved.plan,
+          confidence: resolved.confidence,
+          inferred: resolved.inferred,
+          source: resolved.source,
+          missingAccountKey: resolved.missingAccountKey || null,
+          savingsIntensity: planBudgetRuntime.getSavingsIntensityForPlan(resolved.plan),
+          utilization,
+          evidence: resolved.evidence,
+          accountPlans: cfg.accountPlans || {},
+          quotaCachePresent: Boolean(this.quotaCache?.data),
+          budgetOverrides: pbState?.budgetOverrides || {},
+          coalescerStats: coalescer ? coalescer.stats() : null,
+        };
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify(payload));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
+    if (earlyPath === "/_agy/efficiency/status") {
+      try {
+        const cfgDir =
+          process.env.AGENTIC_PATCHES_CONFIG_DIR ||
+          (process.platform === "win32"
+            ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "agentic-patches")
+            : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agentic-patches"));
+        const readJson = (name, fallback) => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(cfgDir, name), "utf8"));
+          } catch {
+            return fallback;
+          }
+        };
+        const effState = readJson("efficiency-state.json", { rules: [], scorecards: {} });
+        const swarmRoster = readJson("swarm-roster.json", { agents: [], recentEfficiencyFeed: [] });
+        const payload = {
+          ok: true,
+          activeRulesCount: (effState.rules || []).filter((r) => r.status === "accepted" && !r.prunedByBudget).length,
+          ruleCap: effState.ruleCap || 25,
+          lastPromptWriteBackAt: effState.lastPromptWriteBackAt || null,
+          lastAuditAt: effState.lastAuditAt || null,
+          lastTerminationAt: effState.lastTerminationAt || null,
+          swarmRoster,
+        };
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify(payload));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
     if (earlyPath === "/_agy/debug-errors") {
       await this.handleDebugErrorsApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/ask-user" || earlyPath.startsWith("/_agy/ask-user/")) {
+      await this.handleAskUserApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
@@ -12158,6 +12440,8 @@ class AccountProxyManager {
 
     let requestConversationId = "";
     let resolvedRequestModel = "";
+    let budgetPolicyForRequest = null;
+    let budgetAccountKey = "";
     if (isGenerateEndpoint) {
       if (isBareGoalClearRequest(reqBody)) {
         const clearMsg = "Goal cleared.\n\n<!-- GOAL_CANCELLED -->";
@@ -12213,12 +12497,186 @@ class AccountProxyManager {
           bodyWasRewritten = true;
         }
       }
+      // FIX 3: Wire plan-gated usage-saving mechanisms into the live generate-request path.
+      // Fail-open & inert by default when the plan is undetected (byte-identical to baseline).
+      if (parsedReqObj) {
+        try {
+          const cfgForBudget = typeof this.getAgenticConfig === "function" ? this.getAgenticConfig() : {};
+          const statusForBudget =
+            this.profiles && typeof this.getStatus === "function"
+              ? this.getStatus()
+              : { activeProfile: "default", profiles: [] };
+          const activeNameForBudget = statusForBudget.activeProfile || "default";
+          const activeProfForBudget =
+            (statusForBudget.profiles || []).find((p) => p.name === activeNameForBudget) || null;
+          const cfgDirForBudget = getAgenticConfigDir();
+          if (!this._didPlanBudgetBootstrap) {
+            this._didPlanBudgetBootstrap = true;
+            planBudgetRuntime.ensureFirstRunBootstrap({
+              configDir: cfgDirForBudget,
+              stateDir: this.stateDir,
+              email: activeProfForBudget?.email || null,
+              cfg: cfgForBudget,
+            });
+          }
+          const pbStateForBudget =
+            planBudgetRuntime.readJsonSafe(path.join(cfgDirForBudget, "plan-budget-state.json")) || {};
+          const appStoragePathForBudget = planBudgetRuntime.getDefaultAppStoragePath();
+          const resolvedPlanForBudget = planBudgetRuntime.resolveAccountPlan({
+            cfg: cfgForBudget,
+            pbState: pbStateForBudget,
+            appStorage: planBudgetRuntime.readJsonSafe(appStoragePathForBudget),
+            appStoragePath: appStoragePathForBudget,
+            configPath: path.join(cfgDirForBudget, "config.json"),
+            stateDir: this.stateDir,
+            email: activeProfForBudget?.email || null,
+            activeProfile: activeNameForBudget,
+            activeProfilePlan:
+              activeProfForBudget?.plan ||
+              (statusForBudget.activeProfile === activeNameForBudget ? statusForBudget.activePlan : null) ||
+              null,
+          });
+          if (!this.planRequestCoalescer) {
+            this.planRequestCoalescer = planBudgetRuntime.createRequestCoalescer({ ttlMs: 2_000 });
+          }
+          if (!this.planSeenToolCaches) {
+            this.planSeenToolCaches = new Map();
+          }
+          const convKey = conversationId || "__default__";
+          let seenToolCache = this.planSeenToolCaches.get(convKey);
+          if (!seenToolCache) {
+            seenToolCache = new Map();
+            this.planSeenToolCaches.set(convKey, seenToolCache);
+          }
+          const targetModelForBudget = cleanRequestModel || planBudgetRuntime.DEFAULT_PRIMARY_MODEL;
+          budgetAccountKey = String(
+            resolvedPlanForBudget.account || activeProfForBudget?.email || activeNameForBudget || "default"
+          )
+            .trim()
+            .toLowerCase();
+          const utilizationInfo = planBudgetRuntime.computeEffectiveUtilization({
+            quotaCache: this.quotaCache,
+            profileName: activeNameForBudget,
+            email: activeProfForBudget?.email || resolvedPlanForBudget.account || null,
+            modelId: targetModelForBudget,
+            pbState: pbStateForBudget,
+            plan: resolvedPlanForBudget.plan,
+            budgetOverrides: pbStateForBudget?.budgetOverrides || null,
+          });
+          let effectiveUtil = utilizationInfo.utilizationFraction;
+          let effectiveUtilSource = utilizationInfo.source;
+          if (planBudgetRuntime.normalizePlanName(resolvedPlanForBudget.plan)) {
+            const estInputTokens = Math.max(1, Math.ceil((reqBody?.length || 0) / 4));
+            const updatedState = planBudgetRuntime.recordLocalRequestSpend({
+              configDir: cfgDirForBudget,
+              accountKey: budgetAccountKey,
+              model: targetModelForBudget,
+              inputTokens: estInputTokens,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              utilizationFraction: effectiveUtil,
+              utilizationSource: effectiveUtilSource,
+            });
+            if (effectiveUtilSource !== "retrieveUserQuota" && updatedState) {
+              const recomputed = planBudgetRuntime.computeEffectiveUtilization({
+                quotaCache: this.quotaCache,
+                profileName: activeNameForBudget,
+                email: activeProfForBudget?.email || resolvedPlanForBudget.account || null,
+                modelId: targetModelForBudget,
+                pbState: updatedState,
+                plan: resolvedPlanForBudget.plan,
+                budgetOverrides: updatedState?.budgetOverrides || null,
+              });
+              effectiveUtil = recomputed.utilizationFraction;
+              effectiveUtilSource = recomputed.source;
+            }
+          }
+          const budgetApplyRes = planBudgetRuntime.applyPlanBudgetToGenerateRequest({
+            parsedReqObj,
+            reqBody,
+            planStatus: resolvedPlanForBudget,
+            budgetOverrides: pbStateForBudget?.budgetOverrides || null,
+            utilizationFraction: effectiveUtil,
+            primaryModel: targetModelForBudget,
+            seenToolCache,
+          });
+          budgetPolicyForRequest = budgetApplyRes.policy || null;
+          if (budgetApplyRes.changed) {
+            reqBody = budgetApplyRes.reqBody;
+            parsedReqObj = budgetApplyRes.parsedReqObj;
+            parsedGenerateObj = parsedReqObj;
+            bodyWasRewritten = true;
+          }
+        } catch (budgetErr) {
+          // Fail-open: never break a live generate request if budget hook errors.
+          try {
+            console.error("[accountProxy] planBudgetRuntime error:", budgetErr?.message || budgetErr);
+          } catch {}
+        }
+      }
       const requestRole = /orchestrator/i.test(cleanRequestModel) ||
         (!isUtilityOrWorker && cleanRequestModel !== "gemini-flash-worker-agy" && isNativeOrchestratorPlanTurn(parsedReqObj))
         ? "planner"
         : cleanRequestModel === "gemini-flash-worker-agy"
           ? "executor"
           : "direct";
+
+      if (parsedReqObj && !isUtilityOrWorker) {
+        const cfgForAskUser = this.getAgenticConfig();
+        const askEnabled = cfgForAskUser?.mods?.clarifyingQuestions !== false;
+        const askState = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+        const isAskUserResume = String(req.headers?.["x-agy-ask-user-resume"] || "") === "1";
+        if (!isAskUserResume && conversationId) {
+          askState.resetRounds(conversationId);
+        }
+        const inj = askUserQuestion.injectAskUserQuestionIntoGeminiRequest(parsedReqObj, {
+          enabled: askEnabled,
+          isUtility: isUtilityOrWorker,
+          round: askState.getRounds(conversationId),
+        });
+        if (inj.changed) {
+          reqBody = Buffer.from(JSON.stringify(parsedReqObj), "utf8");
+          parsedGenerateObj = parsedReqObj;
+          bodyWasRewritten = true;
+        }
+        if (askEnabled) {
+          const origReqSnapshot = JSON.parse(JSON.stringify(parsedReqObj));
+          res = askUserQuestion.wrapResWithAskUserQuestionPause(res, {
+            req,
+            origReqObj: origReqSnapshot,
+            conversationId,
+            modelHint: cleanRequestModel,
+            state: askState,
+            onResume: async (resumedReqObj, resumeRes, resumeOpts = {}) => {
+              const resumedBuf = Buffer.from(JSON.stringify(resumedReqObj), "utf8");
+              const resumeReq = require("stream").Readable.from([resumedBuf]);
+              resumeReq.method = req.method;
+              resumeReq.url = req.url;
+              resumeReq.headers = {
+                ...(req.headers || {}),
+                "content-length": String(resumedBuf.length),
+                "x-agy-ask-user-resume": "1",
+              };
+              resumeReq.socket = req.socket;
+              const sig = resumeOpts?.signal;
+              const onAbortResume = () => {
+                resumeReq.aborted = true;
+                try { resumeReq.emit("aborted"); } catch {}
+                try { resumeReq.destroy(); } catch {}
+              };
+              if (sig) {
+                if (sig.aborted) onAbortResume();
+                else sig.addEventListener("abort", onAbortResume, { once: true });
+              }
+              try {
+                await this.handleProxyRequest(upstreamBase, resumeReq, resumeRes);
+              } finally {
+                if (sig) sig.removeEventListener("abort", onAbortResume);
+              }
+            },
+          });
+        }
+      }
 
       if (
         parsedReqObj &&
@@ -12531,7 +12989,7 @@ class AccountProxyManager {
                 thinkingLevel: pSettings.thinkingLevel,
                 conversationId,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 skipWriteOnStatus: [401, 402, 403, 409, 410, 429, 500, 502, 503, 504],
                 attempt: 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -13604,7 +14062,7 @@ class AccountProxyManager {
               thinkingLevel: pSettings.thinkingLevel,
               conversationId,
               req,
-              res,
+              res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
               skipWriteOnStatus: [],
               attempt: 1,
               onDebugError: this.makeDebugErrorEmitter({
@@ -14380,12 +14838,66 @@ class AccountProxyManager {
         await this.switchProfile(profileName, { clearCooldown: false }).catch(() => {});
       }
 
-      let attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
-        authMethod: discEntry?.authMethod,
-        clientRes: res,
-        inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
-        rejectEmptyBody: isGenerateEndpoint,
-      });
+      const shouldCoalesceRequest =
+        isGenerateEndpoint &&
+        Boolean(budgetPolicyForRequest?.enableRequestCoalescing) &&
+        Boolean(this.planRequestCoalescer);
+      let attempt;
+      if (shouldCoalesceRequest) {
+        const coalesceKey = planBudgetRuntime.buildRequestCoalesceKey({
+          account: profileName || budgetAccountKey,
+          model: nativeRequestedModel || resolvedRequestModel,
+          path: earlyPath,
+          reqBody,
+        });
+        const sharedAttempt = await this.planRequestCoalescer.run(coalesceKey, async () => {
+          const leadAttempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
+            authMethod: discEntry?.authMethod,
+            inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
+            rejectEmptyBody: isGenerateEndpoint,
+          });
+          if (!leadAttempt || leadAttempt.networkError || !leadAttempt.stream) {
+            return leadAttempt;
+          }
+          // Buffer once so both leader and coalesced waiter(s) receive identical complete bytes.
+          const bufParts = [];
+          if (leadAttempt.initialRawBuffer && leadAttempt.initialRawBuffer.length > 0) {
+            bufParts.push(leadAttempt.initialRawBuffer);
+          }
+          try {
+            await new Promise((resolveStream, rejectStream) => {
+              leadAttempt.stream.on("data", (chunk) => bufParts.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+              leadAttempt.stream.on("end", resolveStream);
+              leadAttempt.stream.on("error", rejectStream);
+              leadAttempt.stream.resume?.();
+            });
+          } catch (streamErr) {
+            return {
+              ...leadAttempt,
+              networkError: streamErr?.message || "coalesced stream read error",
+              stream: null,
+              abort: () => {},
+            };
+          }
+          const fullBuf = bufParts.length === 0 ? Buffer.alloc(0) : bufParts.length === 1 ? bufParts[0] : Buffer.concat(bufParts);
+          const enc = String(leadAttempt.headers?.["content-encoding"] || "").toLowerCase();
+          return {
+            ...leadAttempt,
+            initialRawBuffer: fullBuf,
+            initialDecodedText: decodeMaybeGzip(fullBuf, enc),
+            stream: null,
+            abort: () => {},
+          };
+        });
+        attempt = sharedAttempt ? { ...sharedAttempt, abort: () => {} } : sharedAttempt;
+      } else {
+        attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
+          authMethod: discEntry?.authMethod,
+          clientRes: res,
+          inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
+          rejectEmptyBody: isGenerateEndpoint,
+        });
+      }
       if (attempt.statusCode === 401) {
         try {
           const refreshed = await this.getFreshAccessToken(profileName, true);
@@ -14573,7 +15085,36 @@ class AccountProxyManager {
           transientBurstMs <= 3_000
       );
       const prevShortRetries = transientRetried.get(profileName) || 0;
+      let planRetryAllowed = true;
+      let planRetryDelayMs = null;
+      if (attempt.statusCode === 429 || attempt.statusCode === 529) {
+        try {
+          const cfgRetry = this.getAgenticConfig();
+          const pbRetry =
+            planBudgetRuntime.readJsonSafe(path.join(getAgenticConfigDir(), "plan-budget-state.json")) || {};
+          const appStoragePathRetry = planBudgetRuntime.getDefaultAppStoragePath();
+          const resolvedRetryPlan = planBudgetRuntime.resolveAccountPlan({
+            cfg: cfgRetry,
+            pbState: pbRetry,
+            appStorage: planBudgetRuntime.readJsonSafe(appStoragePathRetry),
+            appStoragePath: appStoragePathRetry,
+            stateDir: this.stateDir,
+            activeProfile: profileName,
+          });
+          if (resolvedRetryPlan.plan && resolvedRetryPlan.plan !== "undetected") {
+            const decision = planBudgetRuntime.computePlanRetryDecision({
+              statusCode: attempt.statusCode,
+              attempt: prevShortRetries,
+              plan: resolvedRetryPlan.plan,
+              retryAfterMs: quotaResetInfo?.delayMs || transientBurstMs || 0,
+            });
+            planRetryAllowed = decision.shouldRetry;
+            planRetryDelayMs = decision.delayMs;
+          }
+        } catch {}
+      }
       const canRetrySameAccount =
+        planRetryAllowed &&
         (isShortRateLimit || isTransient503Burst) &&
         (this.autoSwitch || quotaResetInfo !== null || isTransient503Burst) &&
         // Fail over to another healthy account instead of sleeping on this one.
@@ -14581,7 +15122,10 @@ class AccountProxyManager {
         prevShortRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
 
       if (canRetrySameAccount) {
-        const backoffMs = computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs);
+        const backoffMs =
+          planRetryDelayMs !== null
+            ? Math.max(planRetryDelayMs, computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs))
+            : computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs);
         transientRetried.set(profileName, prevShortRetries + 1);
         this.recordDebugError({
           conversationId: requestConversationId,
@@ -16527,9 +17071,11 @@ function isLoopbackRemoteAddress(remoteAddress) {
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
-function readStreamBuffer(stream) {
+function readStreamBuffer(stream, opts = {}) {
+  const maxBytes = Number.isFinite(Number(opts?.maxBytes)) && Number(opts.maxBytes) > 0 ? Math.floor(Number(opts.maxBytes)) : 0;
   return new Promise((resolve, reject) => {
     const chunks = [];
+    let totalBytes = 0;
     let settled = false;
     const cleanup = () => {
       stream.off?.("data", onData);
@@ -16538,7 +17084,21 @@ function readStreamBuffer(stream) {
       stream.off?.("aborted", onAborted);
       stream.off?.("close", onClose);
     };
-    const onData = (c) => chunks.push(c);
+    const onData = (c) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      totalBytes += buf.length;
+      if (maxBytes > 0 && totalBytes > maxBytes) {
+        const err = new Error("Payload too large");
+        err.code = "PAYLOAD_TOO_LARGE";
+        settled = true;
+        cleanup();
+        try { stream.destroy?.(); } catch {}
+        reject(err);
+        return;
+      }
+      chunks.push(buf);
+    };
     const onEnd = () => {
       if (settled) return;
       settled = true;
@@ -16866,21 +17426,23 @@ function readClaudeDesktopCookies(configDir = getClaudeDesktopConfigDir()) {
   if (dbEntries.length === 0) return null;
 
   const pyScript = [
-    "import json, sqlite3, sys",
+    "import json, pathlib, sqlite3, sys",
     "p = sys.argv[1]",
+    "u = pathlib.Path(p).as_uri()",
     "try:",
-    "  con = sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
+    "  con = sqlite3.connect(f'{u}?mode=ro', uri=True)",
     "  rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%'\").fetchall()",
     "  con.close()",
     "except sqlite3.OperationalError:",
-    "  con = sqlite3.connect(f'file:{p}?mode=ro&immutable=1', uri=True)",
+    "  con = sqlite3.connect(f'{u}?mode=ro&immutable=1', uri=True)",
     "  rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%'\").fetchall()",
     "  con.close()",
     "print(json.dumps(rows))",
   ].join("\n");
 
+  const pyBin = process.platform === "win32" ? "python" : "python3";
   for (const { dbPath, mtimeMs } of dbEntries) {
-    const res = spawnSync("python3", ["-c", pyScript, dbPath], {
+    const res = spawnSync(pyBin, ["-c", pyScript, dbPath], {
       encoding: "utf8",
       timeout: 5000,
       maxBuffer: 4 * 1024 * 1024,

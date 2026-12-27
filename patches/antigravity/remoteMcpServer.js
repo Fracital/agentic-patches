@@ -311,10 +311,22 @@ function writeConfigFile(configPath, data) {
 function defaultStickersManifestPath() {
   const repoManifest = path.resolve(__dirname, "..", "..", "stickers", "manifest.json");
   if (fs.existsSync(repoManifest)) return repoManifest;
+  if (process.platform === "win32") {
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(localApp, "antigravity-patch", "stickers", "stickers.json");
+  }
   return path.join(os.homedir(), ".local", "share", "antigravity-patch", "stickers", "stickers.json");
 }
 
 function defaultStickerDirs() {
+  if (process.platform === "win32") {
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return [
+      path.join(localApp, "antigravity-patch", "stickers"),
+      path.join(localApp, "agentic-patches", "stickers"),
+      path.resolve(__dirname, "..", "..", "stickers"),
+    ];
+  }
   return [
     path.join(os.homedir(), ".local", "share", "antigravity-patch", "stickers"),
     path.join(os.homedir(), ".local", "share", "agentic-patches", "stickers"),
@@ -323,16 +335,26 @@ function defaultStickerDirs() {
 }
 
 function execFilePromise(bin, args, opts = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
+    let runBin = bin;
+    let runArgs = Array.isArray(args) ? [...args] : [];
+    const execOpts = {
+      maxBuffer: opts.maxBuffer || 1024 * 1024,
+      timeout: opts.timeout || 15000,
+      cwd: opts.cwd,
+      env: opts.env,
+    };
+    if (/\.mjs$/i.test(String(bin || ""))) {
+      runBin = process.execPath;
+      runArgs = [bin, ...runArgs];
+    } else if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(String(bin || ""))) {
+      runBin = process.env.ComSpec || "cmd.exe";
+      runArgs = ["/d", "/s", "/c", bin, ...runArgs];
+    }
     const child = execFile(
-      bin,
-      args,
-      {
-        maxBuffer: opts.maxBuffer || 1024 * 1024,
-        timeout: opts.timeout || 15000,
-        cwd: opts.cwd,
-        env: opts.env,
-      },
+      runBin,
+      runArgs,
+      execOpts,
       (err, stdout, stderr) => {
         if (err) {
           resolve({
@@ -375,7 +397,9 @@ function createRemoteMcpManager(options = {}) {
   const agyAgentsBin =
     options.agyAgentsBin ||
     (isWin
-      ? path.join(winLocalAppData, "agentic-patches", "bin", "agy-agents.cmd")
+      ? (fs.existsSync(path.join(__dirname, "agy-agents.mjs"))
+          ? path.join(__dirname, "agy-agents.mjs")
+          : path.join(winLocalAppData, "antigravity-patch", "agy-agents.mjs"))
       : path.join(home, ".local", "bin", "agy-agents"));
   const defaultAllowedRoots = Array.isArray(options.defaultAllowedRoots) && options.defaultAllowedRoots.length > 0
     ? options.defaultAllowedRoots
@@ -575,7 +599,10 @@ function createRemoteMcpManager(options = {}) {
   }
 
   function isInsideRoot(targetPath, rootPath) {
-    return targetPath === rootPath || targetPath.startsWith(rootPath + path.sep);
+    const t = process.platform === "win32" ? String(targetPath || "").toLowerCase() : String(targetPath || "");
+    const r = process.platform === "win32" ? String(rootPath || "").toLowerCase() : String(rootPath || "");
+    const rel = path.relative(r, t);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   }
 
   function resolveJailedPath(inputPath, { mustExist = false } = {}) {

@@ -30,9 +30,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
+const BAKED_PATCH_DIR = "";
+
 function resolvePatchDir() {
   if (process.env.AGY_PATCH_DIR) {
     return path.resolve(process.env.AGY_PATCH_DIR);
+  }
+  if (BAKED_PATCH_DIR) {
+    return path.resolve(BAKED_PATCH_DIR);
   }
   const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
   if (process.platform === "win32") {
@@ -71,6 +76,7 @@ const KNOWN_MODS = [
   "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
+  "clarifyingQuestions",
 ];
 exports.__KNOWN_MODS = KNOWN_MODS;
 
@@ -1681,6 +1687,21 @@ function registerIpcHandlers(mgr) {
           }
           // Mark already-tried remote calls so accountProxy does not bounce back to the same hub.
           const extraHeaders = triedRemoteHub ? { "x-agy-remote-forwarded": "1" } : {};
+          if (apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) {
+            if (mgr && !mgr.askUserAuthToken) {
+              try {
+                mgr.askUserAuthToken =
+                  (typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) ||
+                  require("crypto").randomBytes(24).toString("hex");
+                globalThis.__agyAskUserAuthToken = mgr.askUserAuthToken;
+              } catch {}
+            } else if (mgr?.askUserAuthToken) {
+              globalThis.__agyAskUserAuthToken = mgr.askUserAuthToken;
+            }
+            if (mgr?.askUserAuthToken) {
+              extraHeaders["x-agy-ask-user-token"] = mgr.askUserAuthToken;
+            }
+          }
           return forwardLocal(mgr?.cloudCodePort || 29413, extraHeaders);
         }
         const prov = encodeURIComponent(String(provider || "antigravity"));
@@ -1803,6 +1824,7 @@ function registerIpcHandlers(mgr) {
 
     if (channels["agy-account:listProviderModels"]) {
       channels["agy-account:listProviderModels"].__agySupportsProxyApi = true;
+      channels["agy-account:listProviderModels"].__agySupportsAskUserAuth = true;
     }
 
     for (const [channel, handler] of Object.entries(channels)) {
@@ -1865,6 +1887,7 @@ function attachMainPatches() {
     } else {
       hubServerOpts = {
         accountManager: mgr,
+        patchDir: PATCH_DIR,
         onLocalStorageUpdate: (changes) => {
           if (registeredMainStorage && typeof registeredMainStorage.updateItems === "function") {
             try {
@@ -3265,7 +3288,7 @@ async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch 
       if (Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) {
         await withTimeout(
           hubContents.executeJavaScript(
-            `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,
+            `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}"; window.__agyDiscoveredProxyPort = ${localPort};`,
             true
           ),
           LIVE_IPC_TIMEOUT_MS,
@@ -3354,7 +3377,8 @@ function ensureWatcher() {
         filename !== "tabAutocomplete.js" &&
         filename !== "multiMonitorUi.js" &&
         filename !== "cosUi.js" &&
-        filename !== "voiceAgentUi.js"
+        filename !== "voiceAgentUi.js" &&
+        filename !== "askUserQuestion.js"
       ) {
         return;
       }
