@@ -348,6 +348,9 @@ function getPatchDir() {
   if (process.env.AGY_PATCH_DIR) {
     return path.resolve(process.env.AGY_PATCH_DIR);
   }
+  if (typeof __dirname === "string" && /^antigravity-patch(?:[-_][^\\/]+)?$/i.test(path.basename(__dirname))) {
+    return path.resolve(__dirname);
+  }
   const home = getHome();
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
@@ -11064,7 +11067,7 @@ class AccountProxyManager {
     const agyAgentsBinCandidates = isWin
       ? [
           path.join(__dirname, "agy-agents.mjs"),
-          path.join(winLocalApp, "antigravity-patch", "agy-agents.mjs"),
+          path.join(getPatchDir(), "agy-agents.mjs"),
           path.join(winLocalApp, "agentic-patches", "bin", "agy-agents.cmd"),
         ]
       : [

@@ -2231,7 +2231,9 @@ function getWin32StickerManifestPath() {
   const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
   const patchDir = process.env.AGY_PATCH_DIR
     ? path.resolve(process.env.AGY_PATCH_DIR)
-    : path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
+    : (typeof __dirname === "string" && /^antigravity-patch(?:[-_][^\\/]+)?$/i.test(path.basename(__dirname))
+      ? path.resolve(__dirname)
+      : path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch"));
   return path.join(patchDir, "stickers", "stickers.json");
 }
 

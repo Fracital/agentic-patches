@@ -1887,6 +1887,7 @@ function attachMainPatches() {
     } else {
       hubServerOpts = {
         accountManager: mgr,
+        patchDir: PATCH_DIR,
         onLocalStorageUpdate: (changes) => {
           if (registeredMainStorage && typeof registeredMainStorage.updateItems === "function") {
             try {

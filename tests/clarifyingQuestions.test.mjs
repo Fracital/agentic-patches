@@ -2009,3 +2009,67 @@ test("CLI apply: isolated patch dir keeps stickers.json out of shared dir and --
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("Per-install isolation leak guard: customPatches RemoteSyncHubServer, accountProxy getPatchDir, and personaMod sticker manifest honor isolated patchDir and are NO-OP for shared dir", async () => {
+  const os = await import("node:os");
+  const cpSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/customPatches.js"), "utf8");
+  const proxySrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
+  const personaSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/personaMod.js"), "utf8");
+
+  // 1. customPatches.js must pass patchDir: PATCH_DIR into RemoteSyncHubServer constructor options
+  const hubBlock = cpSrc.match(/hubServerOpts\s*=\s*\{[\s\S]*?\};\s*hubServer\s*=\s*new\s+syncMod\.RemoteSyncHubServer\(hubServerOpts\)/);
+  assert.ok(hubBlock, "must locate hubServerOpts -> new syncMod.RemoteSyncHubServer(hubServerOpts)");
+  assert.match(hubBlock[0], /\bpatchDir:\s*PATCH_DIR\b/, "RemoteSyncHubServer ctor opts must pass patchDir: PATCH_DIR");
+
+  // 2. accountProxy.js getPatchDir() + getDefaultStickerDirs() + agyAgentsBinCandidates
+  const proxyPatchDirMatch = proxySrc.match(/(function getPatchDir\(\) \{[\s\S]*?\n\})/);
+  assert.ok(proxyPatchDirMatch, "must locate getPatchDir() in accountProxy.js");
+  const fakeLocal = path.join(os.tmpdir(), "agy-iso-leak-local");
+  const sharedDir = path.join(fakeLocal, "antigravity-patch");
+  const isoDir = path.join(fakeLocal, "antigravity-patch-antigravity");
+
+  const evalProxyPatchDir = (dirName) =>
+    vm.runInNewContext(`${proxyPatchDirMatch[1]}; getPatchDir();`, {
+      __dirname: dirName,
+      process: { platform: "win32", env: { LOCALAPPDATA: fakeLocal } },
+      path,
+      getHome: () => fakeLocal,
+    });
+
+  assert.equal(
+    evalProxyPatchDir(isoDir),
+    path.resolve(isoDir),
+    "accountProxy getPatchDir() must resolve inside isolated dir when loaded from antigravity-patch-<install>"
+  );
+  assert.equal(
+    evalProxyPatchDir(sharedDir),
+    path.resolve(sharedDir),
+    "NO-OP invariant: accountProxy getPatchDir() must resolve identically to shared dir in default install"
+  );
+  assert.ok(
+    !proxySrc.includes('path.join(winLocalApp, "antigravity-patch", "agy-agents.mjs")'),
+    "accountProxy agyAgentsBinCandidates must use getPatchDir() instead of hardcoded shared antigravity-patch"
+  );
+
+  // 3. personaMod.js getWin32StickerManifestPath()
+  const personaManifestMatch = personaSrc.match(/(function getWin32StickerManifestPath\(\) \{[\s\S]*?\n\})/);
+  assert.ok(personaManifestMatch, "must locate getWin32StickerManifestPath() in personaMod.js");
+  const evalPersonaManifest = (dirName) =>
+    vm.runInNewContext(`${personaManifestMatch[1]}; getWin32StickerManifestPath();`, {
+      __dirname: dirName,
+      process: { platform: "win32", env: { LOCALAPPDATA: fakeLocal } },
+      os,
+      path,
+    });
+
+  assert.equal(
+    evalPersonaManifest(isoDir),
+    path.join(path.resolve(isoDir), "stickers", "stickers.json"),
+    "personaMod getWin32StickerManifestPath() must resolve inside isolated dir when loaded from antigravity-patch-<install>"
+  );
+  assert.equal(
+    evalPersonaManifest(sharedDir),
+    path.join(path.resolve(sharedDir), "stickers", "stickers.json"),
+    "NO-OP invariant: personaMod getWin32StickerManifestPath() must resolve identically to shared dir in default install"
+  );
+});
