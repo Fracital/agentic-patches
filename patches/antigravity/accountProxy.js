@@ -11536,17 +11536,21 @@ class AccountProxyManager {
   }
 
   async handleAskUserApiRequest(earlyPath, req, res, reqBody) {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    const baseHeaders = {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
     };
     const sendJson = (status, payload) => {
-      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.writeHead(status, baseHeaders);
       res.end(JSON.stringify(payload));
     };
+    const originHeader = String(req.headers?.origin || req.headers?.Origin || "").trim();
+    if (originHeader && /^https?:\/\//i.test(originHeader)) {
+      sendJson(403, { ok: false, error: "Cross-origin browser requests forbidden" });
+      return;
+    }
     if (req.method === "OPTIONS") {
-      res.writeHead(204, corsHeaders);
+      res.writeHead(204, baseHeaders);
       res.end();
       return;
     }
@@ -11558,6 +11562,23 @@ class AccountProxyManager {
       remoteAddr !== "::ffff:127.0.0.1"
     ) {
       sendJson(403, { ok: false, error: "Loopback access only" });
+      return;
+    }
+    if (!this.askUserAuthToken) {
+      this.askUserAuthToken = crypto.randomBytes(24).toString("hex");
+    }
+    const providedToken = String(
+      req.headers?.["x-agy-ask-user-token"] ||
+        String(req.headers?.authorization || "").replace(/^Bearer\s+/i, "") ||
+        ""
+    ).trim();
+    const expectedBuf = Buffer.from(this.askUserAuthToken, "utf8");
+    const providedBuf = Buffer.from(providedToken, "utf8");
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      sendJson(401, { ok: false, error: "Unauthorized" });
       return;
     }
     const MAX_ASK_USER_BODY_BYTES = 65536;
@@ -11573,8 +11594,12 @@ class AccountProxyManager {
       } catch {
         urlObj = new URL("http://127.0.0.1/_agy/ask-user/pending");
       }
-      const conversationId = urlObj.searchParams.get("conversationId") || "";
-      sendJson(200, { ok: true, pending: state.getPending({ conversationId }) });
+      const conversationId = String(urlObj.searchParams.get("conversationId") || "").trim();
+      if (!conversationId) {
+        sendJson(200, { ok: true, pending: [] });
+        return;
+      }
+      sendJson(200, { ok: true, pending: state.getPending({ conversationId, strict: true }) });
       return;
     }
     if (earlyPath === "/_agy/ask-user/ack" && req.method === "POST") {
@@ -12036,21 +12061,23 @@ class AccountProxyManager {
   }
 
   async handleProxyRequest(upstreamBase, req, res) {
-    let reqBody;
-    try {
-      reqBody = await readStreamBuffer(req);
-    } catch (err) {
-      if (!res.headersSent) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Failed to read request body" }));
-      }
-      return;
-    }
-
     let earlyPath = "";
     try {
       earlyPath = new URL(req.url || "/", "http://127.0.0.1").pathname;
     } catch {}
+
+    const maxBodyBytes = earlyPath === "/_agy/ask-user" || earlyPath.startsWith("/_agy/ask-user/") ? 65536 : 0;
+    let reqBody;
+    try {
+      reqBody = await readStreamBuffer(req, { maxBytes: maxBodyBytes });
+    } catch (err) {
+      if (!res.headersSent) {
+        const isTooLarge = err && err.code === "PAYLOAD_TOO_LARGE";
+        res.writeHead(isTooLarge ? 413 : 400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: isTooLarge ? "Payload too large" : "Failed to read request body" }));
+      }
+      return;
+    }
 
     if (earlyPath.startsWith("/_agy/persona/")) {
       if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
@@ -12320,6 +12347,10 @@ class AccountProxyManager {
         const cfgForAskUser = this.getAgenticConfig();
         const askEnabled = cfgForAskUser?.mods?.clarifyingQuestions !== false;
         const askState = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+        const isAskUserResume = String(req.headers?.["x-agy-ask-user-resume"] || "") === "1";
+        if (!isAskUserResume && conversationId) {
+          askState.resetRounds(conversationId);
+        }
         const inj = askUserQuestion.injectAskUserQuestionIntoGeminiRequest(parsedReqObj, {
           enabled: askEnabled,
           isUtility: isUtilityOrWorker,
@@ -12360,7 +12391,7 @@ class AccountProxyManager {
                 else sig.addEventListener("abort", onAbortResume, { once: true });
               }
               try {
-                await this.handleProxyRequest(resumeReq, resumeRes, upstreamBase);
+                await this.handleProxyRequest(upstreamBase, resumeReq, resumeRes);
               } finally {
                 if (sig) sig.removeEventListener("abort", onAbortResume);
               }
@@ -16669,9 +16700,11 @@ function isLoopbackRemoteAddress(remoteAddress) {
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
-function readStreamBuffer(stream) {
+function readStreamBuffer(stream, opts = {}) {
+  const maxBytes = Number.isFinite(Number(opts?.maxBytes)) && Number(opts.maxBytes) > 0 ? Math.floor(Number(opts.maxBytes)) : 0;
   return new Promise((resolve, reject) => {
     const chunks = [];
+    let totalBytes = 0;
     let settled = false;
     const cleanup = () => {
       stream.off?.("data", onData);
@@ -16680,7 +16713,21 @@ function readStreamBuffer(stream) {
       stream.off?.("aborted", onAborted);
       stream.off?.("close", onClose);
     };
-    const onData = (c) => chunks.push(c);
+    const onData = (c) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      totalBytes += buf.length;
+      if (maxBytes > 0 && totalBytes > maxBytes) {
+        const err = new Error("Payload too large");
+        err.code = "PAYLOAD_TOO_LARGE";
+        settled = true;
+        cleanup();
+        try { stream.destroy?.(); } catch {}
+        reject(err);
+        return;
+      }
+      chunks.push(buf);
+    };
     const onEnd = () => {
       if (settled) return;
       settled = true;

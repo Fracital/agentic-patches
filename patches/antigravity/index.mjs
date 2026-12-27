@@ -39,6 +39,7 @@ const RUNTIME_ASSETS = [
   "voiceAgentMain.js",
   "voiceAgentUi.js",
   "askUserQuestion.js",
+  "swarm.css",
   "mainLive.js",
   "accountProxy.js",
   "toolCompat.js",

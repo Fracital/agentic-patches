@@ -17,8 +17,16 @@
   const MAX_OPTIONS_PER_QUESTION = 4;
   const DEFAULT_PENDING_TIMEOUT_MS = 5 * 60_000;
   const MAX_PENDING_QUESTIONS = 64;
-  const MAX_TRACKED_CONVS = 2000;
-  const MAX_ANSWER_LEN = 4000;
+  const MAX_TRACKED_CONVS = 1000;
+  const MAX_ID_LEN = 64;
+  const MAX_HEADER_LEN = 100;
+  const MAX_QUESTION_LEN = 500;
+  const MAX_LABEL_LEN = 160;
+  const MAX_DESC_LEN = 300;
+  const MAX_ANSWER_LEN = 2000;
+  const MAX_ANSWER_ITEMS = MAX_OPTIONS_PER_QUESTION;
+  const MAX_ACCUM_TEXT_CHARS = 65536;
+  const MAX_JSON_BUFFER_BYTES = 4 * 1024 * 1024;
   const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);
 
   const ASK_USER_QUESTION_PROMPT_BLOCK = [
@@ -85,24 +93,25 @@
         ? rawArgs.questions
         : [];
     const out = [];
+    const seenIds = new Set();
     for (let i = 0; i < rawList.length && out.length < MAX_QUESTIONS_PER_CALL; i += 1) {
       const q = rawList[i];
       if (!q || typeof q !== "object") continue;
-      const question = String(q.question || q.prompt || q.text || "").trim();
+      const question = String(q.question || q.prompt || q.text || "").trim().slice(0, MAX_QUESTION_LEN);
       if (!question) continue;
       const rawOpts = Array.isArray(q.options) ? q.options : [];
       const options = [];
       const seenLabels = new Set();
       for (const opt of rawOpts) {
         if (options.length >= MAX_OPTIONS_PER_QUESTION) break;
-        const label = typeof opt === "string" ? opt.trim() : String(opt?.label || opt?.title || "").trim();
+        const label = (typeof opt === "string" ? opt.trim() : String(opt?.label || opt?.title || "").trim()).slice(0, MAX_LABEL_LEN);
         if (!label || isSyntheticCustomOption(label)) continue;
         const key = label.toLowerCase();
         if (seenLabels.has(key)) continue;
         seenLabels.add(key);
         options.push({
           label,
-          description: typeof opt === "object" && opt?.description ? String(opt.description).trim() : "",
+          description: typeof opt === "object" && opt?.description ? String(opt.description).trim().slice(0, MAX_DESC_LEN) : "",
           recommended: Boolean(typeof opt === "object" && opt?.recommended),
         });
       }
@@ -110,11 +119,15 @@
       if (!options.some((o) => o.recommended)) {
         options[0].recommended = true;
       }
-      const rawId = String(q.id || "").trim().slice(0, 64);
-      const safeId = rawId && !FORBIDDEN_KEYS.has(rawId) ? rawId : `q${out.length + 1}`;
+      const rawId = String(q.id || "").trim().slice(0, MAX_ID_LEN);
+      let safeId = rawId && !FORBIDDEN_KEYS.has(rawId) && !seenIds.has(rawId) ? rawId : `q${out.length + 1}`;
+      while (seenIds.has(safeId)) {
+        safeId = `${safeId}_${out.length + 1}`;
+      }
+      seenIds.add(safeId);
       out.push({
         id: safeId,
-        header: String(q.header || q.topic || `Question ${out.length + 1}`).trim(),
+        header: String(q.header || q.topic || `Question ${out.length + 1}`).trim().slice(0, MAX_HEADER_LEN),
         question,
         multiSelect: Boolean(q.multiSelect),
         options,
@@ -199,11 +212,11 @@
       if (typeof ans === "string") {
         val = ans.trim().slice(0, MAX_ANSWER_LEN);
       } else if (Array.isArray(ans)) {
-        val = ans.map((x) => String(x || "").trim()).filter(Boolean).join(", ").slice(0, MAX_ANSWER_LEN);
+        val = ans.slice(0, MAX_ANSWER_ITEMS).map((x) => String(x || "").trim()).filter(Boolean).join(", ").slice(0, MAX_ANSWER_LEN);
       } else if (ans && typeof ans === "object") {
         kind = ans.kind === "custom" ? "custom" : "preset";
         val = (Array.isArray(ans.value)
-          ? ans.value.map((x) => String(x || "").trim()).filter(Boolean).join(", ")
+          ? ans.value.slice(0, MAX_ANSWER_ITEMS).map((x) => String(x || "").trim()).filter(Boolean).join(", ")
           : String(ans.value || "").trim()).slice(0, MAX_ANSWER_LEN);
       }
       if (!val) continue;
@@ -229,6 +242,7 @@
     const target = cloned.request && typeof cloned.request === "object" ? cloned.request : cloned;
     if (!Array.isArray(target.contents)) target.contents = [];
     const fcPart = {
+      ...(functionCall?.thoughtSignature ? { thoughtSignature: functionCall.thoughtSignature } : {}),
       functionCall: {
         ...(functionCall?.id ? { id: functionCall.id } : {}),
         name: ASK_USER_QUESTION_TOOL_NAME,
@@ -381,9 +395,14 @@
 
     function getPending(filter = {}) {
       const filterCid = String(filter?.conversationId || "").trim().toLowerCase();
+      const strict = Boolean(filter?.strict);
       const out = [];
       for (const entry of pending.values()) {
-        if (filterCid && entry.conversationId && entry.conversationId !== filterCid) continue;
+        if (strict) {
+          if (!filterCid || entry.conversationId !== filterCid) continue;
+        } else if (filterCid && entry.conversationId && entry.conversationId !== filterCid) {
+          continue;
+        }
         out.push({
           id: entry.id,
           conversationId: entry.conversationId,
@@ -452,10 +471,12 @@
       for (const part of parts) {
         const fc = part?.functionCall || part?.function_call;
         if (fc && isAskUserToolName(fc.name)) {
+          const thoughtSignature = part?.thoughtSignature || part?.thought_signature || undefined;
           calls.push({
             id: fc.id || undefined,
             name: ASK_USER_QUESTION_TOOL_NAME,
             args: fc.args && typeof fc.args === "object" ? fc.args : {},
+            ...(thoughtSignature ? { thoughtSignature } : {}),
           });
           changed = true;
           continue;
@@ -467,6 +488,8 @@
       }
       if (changed && cand?.content) {
         cand.content.parts = kept;
+        if ("finishReason" in cand) delete cand.finishReason;
+        if ("finish_reason" in cand) delete cand.finish_reason;
       }
       remainingPartCount += kept.length;
     }
@@ -488,11 +511,15 @@
     const onResume = opts.onResume;
 
     let statusCode = 200;
+    let deferredStatusMessage = undefined;
+    let deferredHeaders = null;
     let headersSentToReal = false;
     let isSse = false;
     let isJson = false;
     let sseBuffer = "";
     const jsonChunks = [];
+    let jsonBufferBytes = 0;
+    let jsonPassthrough = false;
     let accumulatedText = "";
     let detectedCall = null;
     let holdingAskTag = false;
@@ -503,9 +530,16 @@
     let resumeAbortController = null;
     let endedReal = false;
 
+    const cleanupAbortListeners = () => {
+      req?.off?.("close", onReqClose);
+      req?.off?.("aborted", onClientAbort);
+      realRes.off?.("close", onClientAbort);
+    };
+
     const endRealOnce = (chunk, enc, cb) => {
       if (endedReal || realRes.writableEnded || realRes.destroyed) return;
       endedReal = true;
+      cleanupAbortListeners();
       if (chunk !== undefined) return realRes.end(chunk, enc, cb);
       return realRes.end();
     };
@@ -513,6 +547,7 @@
     const onClientAbort = () => {
       if (endedReal || realRes.writableEnded) return;
       aborted = true;
+      cleanupAbortListeners();
       if (activePendingId && typeof state.cancelPending === "function") {
         state.cancelPending(activePendingId);
         activePendingId = "";
@@ -526,11 +561,6 @@
       // (complete === true, aborted === false). Only treat as disconnect if incomplete or aborted.
       if (req && req.complete === true && !req.aborted) return;
       onClientAbort();
-    };
-    const cleanupAbortListeners = () => {
-      req?.off?.("close", onReqClose);
-      req?.off?.("aborted", onClientAbort);
-      realRes.off?.("close", onClientAbort);
     };
     req?.on?.("close", onReqClose);
     req?.on?.("aborted", onClientAbort);
@@ -571,6 +601,9 @@
       const { calls, strippedPayload, changed, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
       if (textParts.length > 0) {
         accumulatedText += textParts.join("");
+        if (accumulatedText.length > MAX_ACCUM_TEXT_CHARS) {
+          accumulatedText = accumulatedText.slice(-MAX_ACCUM_TEXT_CHARS);
+        }
       }
       if (calls.length > 0 && !detectedCall) {
         detectedCall = calls[0];
@@ -589,10 +622,20 @@
             return "";
           }
         }
-        if (!detectedCall && (holdingAskTag || hasPartialAskTagStart(accumulatedText))) {
+        const stillPossibleAskTag =
+          !detectedCall &&
+          (hasPartialAskTagStart(accumulatedText) ||
+            (/<ask_user_question>/i.test(accumulatedText) && !/<\/ask_user_question>/i.test(accumulatedText)));
+        if (stillPossibleAskTag) {
           holdingAskTag = true;
           heldTagLines.push(`${line}\n`);
           return "";
+        }
+        if (holdingAskTag) {
+          const flushed = heldTagLines.join("") + `${line}\n`;
+          heldTagLines = [];
+          holdingAskTag = false;
+          return flushed;
         }
         return `${line}\n`;
       }
@@ -670,6 +713,7 @@
         }
         const normalizedFc = {
           ...(fc?.id ? { id: fc.id } : {}),
+          ...(fc?.thoughtSignature ? { thoughtSignature: fc.thoughtSignature } : {}),
           name: ASK_USER_QUESTION_TOOL_NAME,
           args: { questions: validQuestions.length > 0 ? validQuestions : fc?.args?.questions || [] },
         };
@@ -707,6 +751,8 @@
             }
             if (isJson && statusCode === 200) {
               // Defer JSON headers until end() in case we pause and resume.
+              deferredStatusMessage = typeof statusMessage === "string" ? statusMessage : undefined;
+              deferredHeaders = { ...hdrs };
               return target;
             }
             headersSentToReal = true;
@@ -723,10 +769,25 @@
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
             if (isSse) {
               const filtered = filterSseChunk(buf.toString("utf8"));
-              if (!filtered) return true;
+              if (!filtered) {
+                const doneCb = typeof enc === "function" ? enc : cb;
+                if (typeof doneCb === "function") doneCb();
+                return true;
+              }
               return target.write(filtered, "utf8", cb);
             }
-            if (isJson) {
+            if (isJson && !jsonPassthrough) {
+              jsonBufferBytes += buf.length;
+              if (jsonBufferBytes > MAX_JSON_BUFFER_BYTES) {
+                jsonPassthrough = true;
+                if (!headersSentToReal && !target.headersSent) {
+                  headersSentToReal = true;
+                  target.writeHead(200, { "Content-Type": "application/json" });
+                }
+                for (const prev of jsonChunks) target.write(prev);
+                jsonChunks.length = 0;
+                return target.write(buf, cb);
+              }
               jsonChunks.push(buf);
               return true;
             }
@@ -755,22 +816,26 @@
               sseBuffer = "";
               if (tail) target.write(tail, "utf8");
             }
-            if (statusCode === 200 && !isSse && isJson && jsonChunks.length > 0) {
-              const rawBuf = jsonChunks.length === 1 ? jsonChunks[0] : Buffer.concat(jsonChunks);
-              try {
-                const parsed = JSON.parse(rawBuf.toString("utf8"));
-                const { calls, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
-                if (calls.length > 0) {
-                  detectedCall = calls[0];
-                } else if (textParts.length > 0) {
-                  const textCalls = extractAskUserCalls(textParts.join(""));
-                  if (textCalls.length > 0) detectedCall = textCalls[0];
-                }
-              } catch {}
+            if (statusCode === 200 && !isSse && isJson && !jsonPassthrough) {
+              const rawBuf = jsonChunks.length === 0 ? Buffer.alloc(0) : jsonChunks.length === 1 ? jsonChunks[0] : Buffer.concat(jsonChunks);
+              if (rawBuf.length > 0) {
+                try {
+                  const parsed = JSON.parse(rawBuf.toString("utf8"));
+                  const { calls, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
+                  if (calls.length > 0) {
+                    detectedCall = calls[0];
+                  } else if (textParts.length > 0) {
+                    const textCalls = extractAskUserCalls(textParts.join(""));
+                    if (textCalls.length > 0) detectedCall = textCalls[0];
+                  }
+                } catch {}
+              }
               if (!detectedCall) {
                 if (!headersSentToReal && !target.headersSent) {
                   headersSentToReal = true;
-                  target.writeHead(200, { "Content-Type": "application/json" });
+                  const replayHdrs = deferredHeaders || { "Content-Type": "application/json" };
+                  if (deferredStatusMessage !== undefined) target.writeHead(statusCode, deferredStatusMessage, replayHdrs);
+                  else target.writeHead(statusCode, replayHdrs);
                 }
                 return endRealOnce(rawBuf);
               }
@@ -802,6 +867,7 @@
   let pollTimer = null;
   let pollNavCleanup = null;
   let pollInFlight = false;
+  let pollGeneration = 0;
   let completedQuestionIds = new Set();
 
   function markCompletedQuestionId(id) {
@@ -836,13 +902,16 @@
     closeAskUserQuestionPicker();
 
     const convIdNorm = normPickerConvId(conversationId);
-    const answers = {};
+    const answers = Object.create(null);
+    const defaultAnswers = Object.create(null);
     for (const q of valid) {
       const rec = q.options.find((o) => o.recommended) || q.options[0];
       if (rec) {
-        answers[q.id] = q.multiSelect
+        const def = q.multiSelect
           ? { kind: "preset", value: [rec.label] }
           : { kind: "preset", value: rec.label };
+        answers[q.id] = def;
+        defaultAnswers[q.id] = def;
       }
     }
 
@@ -980,6 +1049,10 @@
         const val = String(customInput.value || "").trim();
         if (val) {
           answers[q.id] = { kind: "custom", value: val };
+        } else if (defaultAnswers[q.id]) {
+          answers[q.id] = defaultAnswers[q.id];
+        } else {
+          delete answers[q.id];
         }
       });
       customInput.addEventListener("keydown", (ev) => {
@@ -1114,7 +1187,10 @@
         closeAskUserQuestionPicker();
       }
     };
+    pollGeneration += 1;
+    const myGen = pollGeneration;
     const pollOnce = async () => {
+      if (myGen !== pollGeneration || !pollTimer) return;
       const activeCid = getActiveCid();
       dismissIfConversationChanged(activeCid);
       if (activePickerEl || pollInFlight) return;
@@ -1122,9 +1198,9 @@
       try {
         const qs = activeCid ? `?conversationId=${encodeURIComponent(activeCid)}` : "";
         const data = await requestJson(`/_agy/ask-user/pending${qs}`, { method: "GET" });
-        // Re-check active conversation after async fetch so a fast switch never renders stale picker.
+        // Re-check generation, polling active state, and active conversation after async fetch.
         const currentCid = getActiveCid();
-        if (currentCid !== activeCid || activePickerEl) return;
+        if (myGen !== pollGeneration || !pollTimer || currentCid !== activeCid || activePickerEl) return;
         const list = Array.isArray(data?.pending) ? data.pending : [];
         const next = list.find((item) => {
           if (!item || !item.id || completedQuestionIds.has(item.id)) return false;
@@ -1148,20 +1224,26 @@
           onSubmit: async ({ id, answers }) => {
             markCompletedQuestionId(id);
             try {
-              await requestJson("/_agy/ask-user/answer", {
+              const r = await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
                 body: { id, answers, skipped: false },
               });
-            } catch {}
+              if (r && r.ok === false) completedQuestionIds.delete(id);
+            } catch {
+              completedQuestionIds.delete(id);
+            }
           },
           onSkip: async ({ id }) => {
             markCompletedQuestionId(id);
             try {
-              await requestJson("/_agy/ask-user/answer", {
+              const r = await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
                 body: { id, answers: {}, skipped: true },
               });
-            } catch {}
+              if (r && r.ok === false) completedQuestionIds.delete(id);
+            } catch {
+              completedQuestionIds.delete(id);
+            }
           },
         });
       } catch {} finally {
@@ -1188,6 +1270,9 @@
   }
 
   function stopAskUserPolling() {
+    pollGeneration += 1;
+    pollInFlight = false;
+    completedQuestionIds.clear();
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

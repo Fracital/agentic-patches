@@ -1,0 +1,70 @@
+/* Dedicated Swarm sidecar stylesheet (injected only into webContents containing [data-testid="swarm-board"]).
+   Fixes transparent sticky .header and .toolbar bleed-through when the host Hub sets --background: transparent
+   under live backgrounds/glass themes, and prevents long goal/brief text from overlapping sibling blocks. */
+
+:root {
+  --sw-bg: #f7f7f8 !important;
+  --sw-card: #ffffff !important;
+}
+
+:root[data-theme="dark"] {
+  --sw-bg: #141418 !important;
+  --sw-card: #1b1c22 !important;
+}
+
+html,
+body {
+  background: var(--sw-bg) !important;
+}
+
+#board[data-testid="swarm-board"] .header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--sw-bg) !important;
+  isolation: isolate;
+}
+
+#board[data-testid="swarm-board"] .header-row {
+  min-width: 0;
+}
+
+#board[data-testid="swarm-board"] #swarm-title,
+#board[data-testid="swarm-board"] .swarm-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#board[data-testid="swarm-board"] .toolbar {
+  position: sticky;
+  top: var(--header-h, 0px);
+  z-index: 9;
+  background: var(--sw-bg) !important;
+  box-shadow: 0 0 0 100vmax var(--sw-bg) !important;
+  isolation: isolate;
+}
+
+#board[data-testid="swarm-board"] .toolbar.stuck {
+  box-shadow: 0 0 0 100vmax var(--sw-bg), 0 1px 0 100vmax var(--sw-line) !important;
+}
+
+#board[data-testid="swarm-board"] .o2-goal,
+#board[data-testid="swarm-board"] .o2-card {
+  position: relative;
+  background: var(--sw-card) !important;
+  overflow: hidden;
+}
+
+#board[data-testid="swarm-board"] .o2-goal > b,
+#board[data-testid="swarm-board"] .o2-goal > p,
+#board[data-testid="swarm-board"] .o2-cb p,
+#board[data-testid="swarm-board"] .o2-h {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#board[data-testid="swarm-board"] .o2-goal > p {
+  max-height: 7.5em;
+  overflow-y: auto;
+}

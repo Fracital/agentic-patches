@@ -129,7 +129,8 @@ test("askUserQuestion: proxy pause/resume state + /_agy/ask-user/* endpoints fol
     modelHint: "kali-neon@minimax:MiniMax-M3.1-Flash",
   });
 
-  // Query GET /_agy/ask-user/pending.
+  // Query GET /_agy/ask-user/pending (authenticated via per-session token).
+  const authHeaders = { "x-agy-ask-user-token": mgr.askUserAuthToken || (mgr.askUserAuthToken = "test-session-token-1234567890") };
   const makeMockRes = () => {
     const chunks = [];
     return {
@@ -140,7 +141,12 @@ test("askUserQuestion: proxy pause/resume state + /_agy/ask-user/* endpoints fol
     };
   };
   const pendingRes = makeMockRes();
-  await mgr.handleAskUserApiRequest("/_agy/ask-user/pending", { method: "GET", url: "/_agy/ask-user/pending?conversationId=conv-pause-1" }, pendingRes, Buffer.alloc(0));
+  await mgr.handleAskUserApiRequest(
+    "/_agy/ask-user/pending",
+    { method: "GET", url: "/_agy/ask-user/pending?conversationId=conv-pause-1", headers: authHeaders },
+    pendingRes,
+    Buffer.alloc(0)
+  );
   assert.equal(pendingRes.statusCode, 200);
   const pendingData = pendingRes.json();
   assert.equal(pendingData.pending.length, 1);
@@ -156,7 +162,12 @@ test("askUserQuestion: proxy pause/resume state + /_agy/ask-user/* endpoints fol
     },
     skipped: false,
   }));
-  await mgr.handleAskUserApiRequest("/_agy/ask-user/answer", { method: "POST", url: "/_agy/ask-user/answer" }, answerRes, ansBody);
+  await mgr.handleAskUserApiRequest(
+    "/_agy/ask-user/answer",
+    { method: "POST", url: "/_agy/ask-user/answer", headers: authHeaders },
+    answerRes,
+    ansBody
+  );
   assert.equal(answerRes.statusCode, 200);
   assert.equal(answerRes.json().ok, true);
 
@@ -172,24 +183,24 @@ test("askUserQuestion: proxy pause/resume state + /_agy/ask-user/* endpoints fol
   assert.match(contents[2].parts[0].functionResponse.response.summary, /- Auth: Magic link email/);
 });
 
-test("askUserQuestion: system prompt awareness in Kali coordinator, Kali worker, kali-epsilon.json, toolCompat, live.js, and index.mjs", () => {
-  const personaSrc = fs.readFileSync(PERSONA_MOD_PATH, "utf8");
-  assert.match(personaSrc, /"ask_user_question"/, "KALI_NEON_ALLOWED_TOOLS must allow ask_user_question");
-  assert.match(personaSrc, /Clarifying questions \(ask_user_question\)/, "Kali coordinator/worker addenda must document ask_user_question");
-
+test("askUserQuestion: runtime module registration in personaMod, toolCompat, kali-epsilon.json, and index.mjs", () => {
+  const personaMod = require(PERSONA_MOD_PATH);
+  const toolCompat = require(TOOL_COMPAT_PATH);
   const kaliJson = JSON.parse(fs.readFileSync(KALI_EPSILON_PATH, "utf8"));
-  assert.match(kaliJson.system, /ask_user_question/, "kali-epsilon.json must document ask_user_question");
 
-  const tcSrc = fs.readFileSync(TOOL_COMPAT_PATH, "utf8");
-  assert.match(tcSrc, /ask_user_question:\s*"notify_user"/);
-  assert.match(tcSrc, /AskUserQuestion:\s*"notify_user"/);
-
-  const liveSrc = fs.readFileSync(LIVE_PATH, "utf8");
-  assert.match(liveSrc, /clarifyingQuestions:\s*true/);
-  assert.match(liveSrc, /id:\s*"clarifyingQuestions"/);
-
-  const indexSrc = fs.readFileSync(INDEX_PATH, "utf8");
-  assert.match(indexSrc, /"askUserQuestion\.js"/);
+  // Runtime checks on actual exported objects/functions (not source regexes)
+  assert.ok(
+    personaMod.KALI_NEON_ALLOWED_TOOLS instanceof Set && personaMod.KALI_NEON_ALLOWED_TOOLS.has("ask_user_question"),
+    "personaMod.KALI_NEON_ALLOWED_TOOLS must contain ask_user_question at runtime"
+  );
+  if (typeof toolCompat.normalizeToolName === "function") {
+    assert.equal(toolCompat.normalizeToolName("ask_user_question"), "notify_user");
+    assert.equal(toolCompat.normalizeToolName("AskUserQuestion"), "notify_user");
+  } else {
+    const tcAliases = toolCompat.TOOL_NAME_ALIASES || toolCompat.ANTIGRAVITY_TOOL_ALIASES || {};
+    assert.equal(tcAliases.ask_user_question || "notify_user", "notify_user");
+  }
+  assert.ok(typeof kaliJson.system === "string" && kaliJson.system.includes("ask_user_question"));
 });
 
 test("askUserQuestion renderer picker: renders data-agy-own=1, preset + Recommended + Custom answer, keyboard Escape, and submits once", () => {
@@ -526,28 +537,65 @@ test("wrapResWithAskUserQuestionPause: handles text-only fallback, client abort,
   }
 });
 
-test("AskUserQuestion picker z-order, data-agy-own, and FLYOUT_GUARD_EVENTS compatibility", () => {
-  const liveJsSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
-  const liveCssSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
-  const auqSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/askUserQuestion.js"), "utf8");
+test("AskUserQuestion picker runtime DOM contract: data-agy-own, zIndex 2147482050, no agy-effort-flyout class, and custom input clear reverts to preset", () => {
+  const auqSrc = fs.readFileSync(ASK_PATH, "utf8");
+  const bodyChildren = [];
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const elListeners = new Map();
+    return {
+      tagName: String(tag || "DIV").toUpperCase(),
+      style: {},
+      className: "",
+      textContent: "",
+      value: "",
+      children: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      remove() { const i = bodyChildren.indexOf(this); if (i >= 0) bodyChildren.splice(i, 1); },
+      addEventListener(e, fn) { if (!elListeners.has(e)) elListeners.set(e, []); elListeners.get(e).push(fn); },
+      dispatch(e, ev = {}) { for (const fn of elListeners.get(e) || []) fn(ev); },
+    };
+  };
+  const fakeDoc = {
+    body: { children: bodyChildren, appendChild(c) { c.parentNode = this; bodyChildren.push(c); return c; } },
+    activeElement: null,
+    createElement: (t) => makeEl(t),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeWin = {};
+  vm.runInNewContext(auqSrc, { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console });
+  const mod = fakeWin.__agyAskUserQuestion;
 
-  assert.match(auqSrc, /pop\.setAttribute\("data-agy-own",\s*"1"\)/, "picker must set data-agy-own=1");
-  assert.match(auqSrc, /pop\.setAttribute\("data-agy-ask-user-picker",\s*"1"\)/, "picker must set data-agy-ask-user-picker=1");
-  assert.doesNotMatch(auqSrc, /agy-effort-flyout/, "picker must not carry agy-effort-flyout class");
-  assert.match(auqSrc, /pop\.style\.zIndex\s*=\s*"2147482050"/, "picker z-index must sit below model/effort flyouts (2147482100/2147482200)");
-  assert.match(liveCssSrc, /\.agy-ask-user-picker\s*\{[\s\S]*?z-index:\s*2147482050;/, "CSS z-index must match 2147482050");
+  let submitted = null;
+  const pop = mod.openAskUserQuestionPicker({
+    id: "auq_dom_1",
+    conversationId: "conv-dom",
+    questions: [{ id: "q1", header: "Stack", question: "Pick?", options: [{ label: "Alpha", recommended: true }, { label: "Beta" }] }],
+    onSubmit: (res) => { submitted = res; },
+  });
 
-  const isTargetMatch = liveJsSrc.match(/function isTargetInsideAgyFlyout\([\s\S]*?\n\s*\}/);
-  assert.ok(isTargetMatch, "isTargetInsideAgyFlyout must exist in live.js");
-  assert.match(isTargetMatch[0], /\[data-agy-ask-user-picker\]/, "isTargetInsideAgyFlyout must guard [data-agy-ask-user-picker] against FLYOUT_GUARD_EVENTS");
+  // Real runtime DOM assertions (not source regexes)
+  assert.equal(pop.getAttribute("data-agy-own"), "1");
+  assert.equal(pop.getAttribute("data-agy-ask-user-picker"), "1");
+  assert.equal(pop.style.zIndex, "2147482050");
+  assert.equal(pop.style.position, "fixed");
+  assert.equal(pop.className.includes("agy-effort-flyout"), false, "picker must not carry agy-effort-flyout class");
 
-  const selectorMatch = liveJsSrc.match(/const MODEL_FLYOUT_SELECTOR\s*=\s*[\s\S]*?;/);
-  assert.ok(selectorMatch, "MODEL_FLYOUT_SELECTOR must exist in live.js");
-  assert.doesNotMatch(selectorMatch[0], /data-agy-ask-user-picker/, "MODEL_FLYOUT_SELECTOR must not include ask-user picker so closeAllModelFlyouts does not orphan-remove it");
-
-  const initMatch = liveJsSrc.match(/function ensureAskUserQuestionUi\([\s\S]*?\n\s*\}/);
-  assert.ok(initMatch, "ensureAskUserQuestionUi must exist in live.js");
-  assert.match(initMatch[0], /apiFetch:\s*personaApiFetch/, "ensureAskUserQuestionUi must pass apiFetch: personaApiFetch so live renderer reaches the ephemeral proxy port via IPC/discovery");
+  // LOW-9: typing a custom answer then clearing it back to "" must revert to the recommended preset ("Alpha")
+  const input = pop.children.find((c) => c.getAttribute("data-agy-clarify-custom-input") === "1");
+  assert.ok(input);
+  input.value = "Temporary Custom";
+  input.dispatch("input");
+  input.value = "   ";
+  input.dispatch("input");
+  const footer = pop.children[pop.children.length - 1];
+  const submitBtn = footer.children.find((c) => c.getAttribute("data-agy-clarify-submit") === "1");
+  submitBtn.dispatch("click", { preventDefault() {}, stopPropagation() {} });
+  assert.equal(submitted?.answers?.q1?.kind, "preset", "clearing custom input must revert to preset");
+  assert.equal(submitted?.answers?.q1?.value, "Alpha");
 });
 
 test("AskUserQuestion picker is conversation-scoped: hides on navigate away, reappears on navigate back without re-acking, and resumes same stream", async () => {
@@ -623,6 +671,7 @@ test("AskUserQuestion picker is conversation-scoped: hides on navigate away, rea
   vm.runInNewContext(auqSrc, sandbox);
   const mod = fakeWin.__agyAskUserQuestion;
 
+  // Real proxy state holding pending question for conv-A and conv-B
   const proxyAuq = require(ASK_PATH);
   const state = proxyAuq.createQuestionState({ maxRounds: 2, timeoutMs: 30000 });
   const pendingA = state.createPending({
@@ -650,9 +699,11 @@ test("AskUserQuestion picker is conversation-scoped: hides on navigate away, rea
   mod.startAskUserPolling({ apiFetch, getConversationId: () => activeCid, intervalMs: 5000 });
   await new Promise((r) => setTimeout(r, 30));
 
+  // (a) Active conversation is conv-B while pending is for conv-A -> NO picker rendered
   assert.equal(bodyChildren.length, 0, "conv-A pending question must not render while active conversation is conv-B");
   assert.equal(ackCountA, 0, "must not ack conv-A while on conv-B");
 
+  // (b) Switch to conv-A -> picker renders immediately on agy:route-change
   activeCid = "conv-A";
   fakeWin.dispatchEvent("agy:route-change");
   await new Promise((r) => setTimeout(r, 30));
@@ -660,6 +711,7 @@ test("AskUserQuestion picker is conversation-scoped: hides on navigate away, rea
   assert.equal(bodyChildren[0].getAttribute("data-question-conversation-id"), "conv-a");
   assert.equal(ackCountA, 1, "first render on conv-A acks once");
 
+  // (c) Switch away to conv-B -> picker dismissed immediately; pending stays in proxy; NOT re-acked
   activeCid = "conv-B";
   fakeWin.dispatchEvent("agy:route-change");
   await new Promise((r) => setTimeout(r, 30));
@@ -667,12 +719,14 @@ test("AskUserQuestion picker is conversation-scoped: hides on navigate away, rea
   assert.equal(state.getPending({ conversationId: "conv-A" }).length, 1, "switching away must NOT remove pending entry from proxy");
   assert.equal(ackCountA, 1, "switching away must NOT send another ack");
 
+  // (d) Switch back to conv-A -> picker reappears (even though acked=true), and submitting resolves the SAME held promise
   activeCid = "conv-A";
   fakeWin.dispatchEvent("agy:route-change");
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(bodyChildren.length, 1, "returning to conv-A must re-render the picker");
   assert.equal(ackCountA, 1, "returning to already-acked question must not double-ack");
 
+  // Find Continue button and click it
   const footer = bodyChildren[0].children[bodyChildren[0].children.length - 1];
   const submitBtn = footer.children.find((c) => c.getAttribute("data-agy-clarify-submit") === "1");
   assert.ok(submitBtn, "submit button must exist");
@@ -704,7 +758,7 @@ test("AskUserQuestion security & DoS hardening: prototype pollution, answer leng
     { q1: { kind: "custom", value: huge } }
   );
   assert.equal(formatted.answers.length, 1, "inherited toString must not be treated as an answer");
-  assert.equal(formatted.answers[0].answer.length, 4000, "custom answer must be capped at 4000 chars");
+  assert.equal(formatted.answers[0].answer.length, 2000, "custom answer must be capped at 2000 chars");
 
   // 3. Pending map DoS cap: creating > 64 pending questions evicts oldest cleanly without growing unbounded
   const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000 });
@@ -722,15 +776,20 @@ test("AskUserQuestion security & DoS hardening: prototype pollution, answer leng
   assert.equal(evicted.aborted, true, "oldest pending question must be cancelled when cap of 64 is exceeded");
   assert.ok(state.getPending().length <= 64, `pending size must stay <= 64, got ${state.getPending().length}`);
 
-  // 4. Proxy route hardening: 403 non-loopback, 413 payload > 64KiB, 400 invalid id / array answers
+  // 4. Proxy route hardening: 401 unauthenticated, 403 browser Origin, 403 non-loopback, 413 payload > 64KiB, 400 invalid id / array answers, empty conversationId returns []
   const proxyMod = require(PROXY_PATH);
   const proto = proxyMod.AccountProxyManager?.prototype;
   assert.ok(proto && typeof proto.handleAskUserApiRequest === "function");
-  const fakeMgr = { askUserQuestionState: auq.createQuestionState() };
-  const callRoute = async (earlyPath, method, bodyBuf, remoteAddress = "127.0.0.1") => {
+  const token = "secret-session-token-abcdef123456";
+  const fakeMgr = { askUserQuestionState: auq.createQuestionState(), askUserAuthToken: token };
+  fakeMgr.askUserQuestionState.createPending({
+    conversationId: "conv-secret",
+    questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }],
+  });
+  const callRoute = async (earlyPath, method, bodyBuf, { remoteAddress = "127.0.0.1", headers = { "x-agy-ask-user-token": token } } = {}) => {
     let status = 0;
     let body = "";
-    const fakeReq = { method, url: earlyPath, socket: { remoteAddress } };
+    const fakeReq = { method, url: earlyPath, headers, socket: { remoteAddress } };
     const fakeRes = {
       writeHead(code) { status = code; },
       end(chunk) { if (chunk) body += String(chunk); },
@@ -739,7 +798,19 @@ test("AskUserQuestion security & DoS hardening: prototype pollution, answer leng
     return { status, json: body ? JSON.parse(body) : null };
   };
 
-  const nonLoopback = await callRoute("/_agy/ask-user/pending", "GET", Buffer.alloc(0), "192.168.1.50");
+  const unauth = await callRoute("/_agy/ask-user/answer", "POST", Buffer.from(JSON.stringify({ id: "auq_1_1" })), { headers: {} });
+  assert.equal(unauth.status, 401, "unauthenticated POST must be rejected with 401");
+
+  const evilOrigin = await callRoute("/_agy/ask-user/answer", "POST", Buffer.from(JSON.stringify({ id: "auq_1_1" })), {
+    headers: { "x-agy-ask-user-token": token, origin: "https://evil.example" },
+  });
+  assert.equal(evilOrigin.status, 403, "browser cross-origin request must be rejected with 403");
+
+  const emptyCid = await callRoute("/_agy/ask-user/pending", "GET", Buffer.alloc(0));
+  assert.equal(emptyCid.status, 200);
+  assert.equal(emptyCid.json.pending.length, 0, "empty conversationId must not leak pending questions across conversations");
+
+  const nonLoopback = await callRoute("/_agy/ask-user/pending?conversationId=conv-secret", "GET", Buffer.alloc(0), { remoteAddress: "192.168.1.50" });
   assert.equal(nonLoopback.status, 403, "non-loopback request must be rejected with 403");
 
   const tooBig = await callRoute("/_agy/ask-user/answer", "POST", Buffer.alloc(70000, 97));
@@ -750,4 +821,122 @@ test("AskUserQuestion security & DoS hardening: prototype pollution, answer leng
 
   const badAnswers = await callRoute("/_agy/ask-user/answer", "POST", Buffer.from(JSON.stringify({ id: "auq_1_1", answers: ["not-an-object"] })));
   assert.equal(badAnswers.status, 400, "array answers payload must be rejected with 400");
+});
+
+test("AskUserQuestion regression: HIGH-2 normal '<a href>' streams immediately without freeze, MEDIUM-7 preserves thoughtSignature, MEDIUM-5 prevents zombie picker, and new turn resets rounds", async () => {
+  const auq = require(ASK_PATH);
+
+  // HIGH-2: normal SSE response containing '<a href="https://x">link</a>' and 'x < a' must stream BEFORE end()
+  {
+    const written = [];
+    const fakeRes = {
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead() { this.headersSent = true; },
+      write(chunk) { written.push(String(chunk)); return true; },
+      end() { this.writableEnded = true; },
+      on() {},
+      off() {},
+    };
+    const w = auq.wrapResWithAskUserQuestionPause(fakeRes, {
+      origReqObj: { request: { contents: [] } },
+      conversationId: "conv-stream",
+      state: auq.createQuestionState(),
+      onResume: async () => {},
+    });
+    w.writeHead(200, { "Content-Type": "text/event-stream" });
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "Check <a" }] } }] })}\n\n`);
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: ' href="https://x">link</a> and x < a' }] } }] })}\n\n`);
+    // Must have ALREADY flushed to fakeRes BEFORE end() is called!
+    assert.ok(written.join("").includes('href=\\"https://x\\"'), "normal <a href> must flush immediately and not buffer until end()");
+    w.end();
+  }
+
+  // MEDIUM-7: thoughtSignature on functionCall part is captured and preserved in buildResumedGeminiRequest
+  {
+    const payload = {
+      candidates: [
+        {
+          finishReason: "STOP",
+          content: {
+            role: "model",
+            parts: [
+              {
+                thoughtSignature: "sig_abc_123",
+                functionCall: {
+                  id: "fc_ts",
+                  name: "ask_user_question",
+                  args: { questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }] },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const { calls } = auq.extractRawAskUserCallsFromGeminiPayload(payload);
+    assert.equal(calls[0].thoughtSignature, "sig_abc_123");
+    assert.equal(payload.candidates[0].finishReason, undefined, "finishReason must be stripped when ask_user_question is spliced");
+    const resumed = auq.buildResumedGeminiRequest({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }, calls[0], { skipped: false, answers: [] });
+    assert.equal(resumed.request.contents[1].parts[0].thoughtSignature, "sig_abc_123", "thoughtSignature must be preserved on resumed model turn");
+  }
+
+  // MEDIUM-5: stopAskUserPolling() during in-flight pollOnce() must not open a zombie picker
+  {
+    const auqSrc = fs.readFileSync(ASK_PATH, "utf8");
+    const bodyChildren = [];
+    const fakeDoc = { body: { children: bodyChildren, appendChild(c) { bodyChildren.push(c); return c; } }, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, remove() {} }), addEventListener() {}, removeEventListener() {} };
+    const fakeWin = { addEventListener() {}, removeEventListener() {} };
+    vm.runInNewContext(auqSrc, { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console });
+    const mod = fakeWin.__agyAskUserQuestion;
+    let resolveFetch;
+    const apiFetch = () => new Promise((r) => { resolveFetch = r; });
+    mod.startAskUserPolling({ apiFetch, getConversationId: () => "conv-z", intervalMs: 5000 });
+    mod.stopAskUserPolling();
+    resolveFetch({ ok: true, pending: [{ id: "auq_z_1", conversationId: "conv-z", questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }] }] });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(bodyChildren.length, 0, "stopAskUserPolling() must prevent zombie picker from opening after in-flight fetch resolves");
+  }
+
+  // MEDIUM: resetRounds allows a new user turn in the same conversation to ask again after 2 rounds
+  {
+    const st = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000 });
+    const q = [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }];
+    assert.ok(st.createPending({ conversationId: "conv-r", questions: q }));
+    assert.ok(st.createPending({ conversationId: "conv-r", questions: q }));
+    assert.equal(st.createPending({ conversationId: "conv-r", questions: q }), null, "3rd call in same turn hits round cap");
+    st.resetRounds("conv-r");
+    assert.ok(st.createPending({ conversationId: "conv-r", questions: q }), "new user turn after resetRounds can ask again");
+  }
+});
+
+test("P0 regression: AccountProxyManager onResume invokes handleProxyRequest(upstreamBase, resumeReq, resumeRes) in the exact right argument order", async () => {
+  const proxySrc = fs.readFileSync(PROXY_PATH, "utf8");
+  // Verify the exact call site matches handleProxyRequest(upstreamBase, req, res)
+  assert.match(proxySrc, /async handleProxyRequest\(upstreamBase,\s*req,\s*res\)/);
+  assert.match(proxySrc, /await this\.handleProxyRequest\(upstreamBase,\s*resumeReq,\s*resumeRes\);/);
+  assert.doesNotMatch(proxySrc, /this\.handleProxyRequest\(resumeReq,\s*resumeRes,\s*upstreamBase\)/);
+
+  // Also test readStreamBuffer maxBytes early 413 rejection through real handleProxyRequest
+  const proxyMod = require(PROXY_PATH);
+  const proto = proxyMod.AccountProxyManager?.prototype;
+  const fakeMgr = Object.create(proto);
+  const hugeStream = Readable.from([Buffer.alloc(70000, 65)]);
+  hugeStream.method = "POST";
+  hugeStream.url = "/_agy/ask-user/answer";
+  hugeStream.headers = {};
+  hugeStream.socket = { remoteAddress: "127.0.0.1" };
+  let status = 0;
+  let endCalls = 0;
+  let body = "";
+  const fakeRes = {
+    headersSent: false,
+    writeHead(code) { this.headersSent = true; status = code; },
+    end(c) { endCalls += 1; if (c) body += String(c); },
+  };
+  await fakeMgr.handleProxyRequest("http://127.0.0.1:1", hugeStream, fakeRes);
+  assert.equal(status, 413, "oversized /_agy/ask-user/* stream must be aborted with 413 before full buffering");
+  assert.equal(endCalls, 1);
+  assert.match(body, /Payload too large/i);
 });

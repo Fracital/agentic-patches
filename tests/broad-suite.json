@@ -1,0 +1,19 @@
+[
+  "tests/clarifyingQuestions.test.mjs",
+  "tests/win32AuditorFixes.test.mjs",
+  "tests/win32ModelAndTabsFixes.test.mjs",
+  "tests/win32SweepFixes.test.mjs",
+  "tests/personaSync.test.mjs",
+  "tests/personaMod.test.mjs",
+  "tests/tabStrip.test.mjs",
+  "tests/tabStripPinning.test.mjs",
+  "tests/conversationStore.test.mjs",
+  "tests/toolCompat.test.mjs",
+  "tests/kaliNeonRouting.test.mjs",
+  "tests/kaliNeonSubagentToolCompat.test.mjs",
+  "tests/kaliNeonThinkingMode.test.mjs",
+  "tests/modelSwitcher.test.mjs",
+  "tests/accountProxy.test.mjs",
+  "tests/accountProxyRouting.test.mjs",
+  "tests/electronChatMcp.test.mjs"
+]

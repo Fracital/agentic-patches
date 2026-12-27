@@ -31,50 +31,16 @@
   outline: none;
 }
 
-/* Swarm pane & sticky header overlap prevention under live backgrounds/glass:
-   Restore an opaque/frosted surface backdrop and isolated stacking context on sticky headers
-   so scrolling swarm message rows and goal/brief cards never bleed through or paint on top of
-   the Overview/Board header. Keeps z-index <= 20 so it never fights the AskUserQuestion picker
-   (2147482050), model/effort flyouts (2147482100/2147482200), or modals (2147483000+). */
-html.agy-bg-active .sticky:not([data-agy-own="1"]):not(#agy-browser-tabstrip):not([role="dialog"] *),
-html.agy-bg-active [class*="sticky"]:not([data-agy-own="1"]):not(#agy-browser-tabstrip):not([role="dialog"] *),
-html.agy-bg-active [data-testid*="swarm"] .sticky,
-html.agy-bg-active [class*="swarm"] .sticky {
+/* Sticky header opaque backdrop under live backgrounds/glass:
+   Prevents scrolling Hub content from bleeding through sticky headers without altering native positioning. */
+html.agy-bg-active .sticky:not([data-agy-own="1"]):not(#agy-browser-tabstrip):not([role="dialog"] *) {
   background-color: var(--agy-theme-surface, var(--agy-theme-card, var(--agy-m3-surface, #141418))) !important;
   isolation: isolate;
-  z-index: 20;
 }
 
 html.agy-bg-active.agy-theme-light .sticky:not([data-agy-own="1"]):not(#agy-browser-tabstrip):not([role="dialog"] *),
-html.agy-bg-active.light .sticky:not([data-agy-own="1"]):not(#agy-browser-tabstrip):not([role="dialog"] *),
-html.agy-bg-active.agy-theme-light [data-testid*="swarm"] .sticky,
-html.agy-bg-active.light [data-testid*="swarm"] .sticky {
+html.agy-bg-active.light .sticky:not([data-agy-own="1"]):not(#agy-browser-tabstrip):not([role="dialog"] *) {
   background-color: var(--agy-theme-surface, var(--agy-theme-card, #ffffff)) !important;
-}
-
-[data-testid*="swarm"] header,
-[class*="swarm"] header,
-[data-testid*="swarm-header"],
-[data-testid*="swarm-goal"],
-[data-testid*="swarm-brief"] {
-  position: relative;
-  z-index: 10;
-  height: auto !important;
-  min-height: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  background-color: var(--agy-theme-surface, var(--agy-theme-card, var(--card, #141418)));
-  isolation: isolate;
-}
-
-[data-testid*="swarm-goal"],
-[data-testid*="swarm-brief"] {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  max-height: 7.5em;
-  overflow-y: auto;
 }
 
 /* agentic-patches Material 3 live stylesheet for Antigravity */
