@@ -16,6 +16,10 @@
   const MAX_QUESTIONS_PER_CALL = 4;
   const MAX_OPTIONS_PER_QUESTION = 4;
   const DEFAULT_PENDING_TIMEOUT_MS = 5 * 60_000;
+  const MAX_PENDING_QUESTIONS = 64;
+  const MAX_TRACKED_CONVS = 2000;
+  const MAX_ANSWER_LEN = 4000;
+  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);
 
   const ASK_USER_QUESTION_PROMPT_BLOCK = [
     PROTOCOL_MARKER,
@@ -106,8 +110,10 @@
       if (!options.some((o) => o.recommended)) {
         options[0].recommended = true;
       }
+      const rawId = String(q.id || "").trim().slice(0, 64);
+      const safeId = rawId && !FORBIDDEN_KEYS.has(rawId) ? rawId : `q${out.length + 1}`;
       out.push({
-        id: String(q.id || `q${out.length + 1}`).trim() || `q${out.length + 1}`,
+        id: safeId,
         header: String(q.header || q.topic || `Question ${out.length + 1}`).trim(),
         question,
         multiSelect: Boolean(q.multiSelect),
@@ -182,22 +188,23 @@
   function formatAnswersForModel(questions, answersMap, opts = {}) {
     const skipped = Boolean(opts.skipped);
     const list = Array.isArray(questions) ? questions : [];
-    const map = answersMap && typeof answersMap === "object" ? answersMap : {};
+    const map = answersMap && typeof answersMap === "object" && !Array.isArray(answersMap) ? answersMap : {};
     const entries = [];
     const summaryLines = [];
     for (const q of list) {
+      if (!Object.prototype.hasOwnProperty.call(map, q.id)) continue;
       const ans = map[q.id];
       let val = "";
       let kind = "preset";
       if (typeof ans === "string") {
-        val = ans.trim();
+        val = ans.trim().slice(0, MAX_ANSWER_LEN);
       } else if (Array.isArray(ans)) {
-        val = ans.map((x) => String(x || "").trim()).filter(Boolean).join(", ");
+        val = ans.map((x) => String(x || "").trim()).filter(Boolean).join(", ").slice(0, MAX_ANSWER_LEN);
       } else if (ans && typeof ans === "object") {
         kind = ans.kind === "custom" ? "custom" : "preset";
-        val = Array.isArray(ans.value)
+        val = (Array.isArray(ans.value)
           ? ans.value.map((x) => String(x || "").trim()).filter(Boolean).join(", ")
-          : String(ans.value || "").trim();
+          : String(ans.value || "").trim()).slice(0, MAX_ANSWER_LEN);
       }
       if (!val) continue;
       entries.push({ id: q.id, header: q.header, question: q.question, kind, answer: val });
@@ -331,6 +338,14 @@
       const cid = normConv(conversationId);
       const curRounds = roundsByConv.get(cid) || 0;
       if (curRounds >= maxRounds) return null;
+      if (roundsByConv.size >= MAX_TRACKED_CONVS && !roundsByConv.has(cid)) {
+        const oldestConv = roundsByConv.keys().next().value;
+        if (oldestConv !== undefined) roundsByConv.delete(oldestConv);
+      }
+      if (pending.size >= MAX_PENDING_QUESTIONS) {
+        const oldestId = pending.keys().next().value;
+        if (oldestId !== undefined) cancelPending(oldestId);
+      }
       roundsByConv.set(cid, curRounds + 1);
       seq += 1;
       const id = `auq_${Date.now()}_${seq}`;
@@ -786,7 +801,17 @@
   let activePickerCleanup = null;
   let pollTimer = null;
   let pollNavCleanup = null;
+  let pollInFlight = false;
   let completedQuestionIds = new Set();
+
+  function markCompletedQuestionId(id) {
+    if (!id) return;
+    completedQuestionIds.add(id);
+    if (completedQuestionIds.size > 200) {
+      const oldest = completedQuestionIds.values().next().value;
+      if (oldest !== undefined) completedQuestionIds.delete(oldest);
+    }
+  }
 
   function normPickerConvId(cid) {
     return String(cid || "").trim().toLowerCase();
@@ -1092,7 +1117,8 @@
     const pollOnce = async () => {
       const activeCid = getActiveCid();
       dismissIfConversationChanged(activeCid);
-      if (activePickerEl) return;
+      if (activePickerEl || pollInFlight) return;
+      pollInFlight = true;
       try {
         const qs = activeCid ? `?conversationId=${encodeURIComponent(activeCid)}` : "";
         const data = await requestJson(`/_agy/ask-user/pending${qs}`, { method: "GET" });
@@ -1120,7 +1146,7 @@
           questions: next.questions,
           anchorEl: anchor,
           onSubmit: async ({ id, answers }) => {
-            completedQuestionIds.add(id);
+            markCompletedQuestionId(id);
             try {
               await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
@@ -1129,7 +1155,7 @@
             } catch {}
           },
           onSkip: async ({ id }) => {
-            completedQuestionIds.add(id);
+            markCompletedQuestionId(id);
             try {
               await requestJson("/_agy/ask-user/answer", {
                 method: "POST",
@@ -1138,7 +1164,9 @@
             } catch {}
           },
         });
-      } catch {}
+      } catch {} finally {
+        pollInFlight = false;
+      }
     };
     const onRouteChange = () => {
       dismissIfConversationChanged(getActiveCid());

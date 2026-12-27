@@ -11550,6 +11550,21 @@ class AccountProxyManager {
       res.end();
       return;
     }
+    const remoteAddr = String(req.socket?.remoteAddress || "").trim();
+    if (
+      remoteAddr &&
+      remoteAddr !== "127.0.0.1" &&
+      remoteAddr !== "::1" &&
+      remoteAddr !== "::ffff:127.0.0.1"
+    ) {
+      sendJson(403, { ok: false, error: "Loopback access only" });
+      return;
+    }
+    const MAX_ASK_USER_BODY_BYTES = 65536;
+    if (reqBody && reqBody.length > MAX_ASK_USER_BODY_BYTES) {
+      sendJson(413, { ok: false, error: "Payload too large" });
+      return;
+    }
     const state = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
     if (earlyPath === "/_agy/ask-user/pending" && req.method === "GET") {
       let urlObj;
@@ -11568,6 +11583,10 @@ class AccountProxyManager {
         sendJson(400, { ok: false, error: "Invalid JSON body" });
         return;
       }
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.id !== "string" || !body.id.trim() || body.id.length > 128) {
+        sendJson(400, { ok: false, error: "Invalid question id" });
+        return;
+      }
       sendJson(200, { ok: true, acked: state.ack(body.id) });
       return;
     }
@@ -11575,6 +11594,14 @@ class AccountProxyManager {
       let body = {};
       try { body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {}; } catch {
         sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.id !== "string" || !body.id.trim() || body.id.length > 128) {
+        sendJson(400, { ok: false, error: "Invalid question id" });
+        return;
+      }
+      if (body.answers !== undefined && (!body.answers || typeof body.answers !== "object" || Array.isArray(body.answers))) {
+        sendJson(400, { ok: false, error: "Invalid answers payload" });
         return;
       }
       const result = state.submitAnswer({ id: body.id, answers: body.answers, skipped: Boolean(body.skipped) });

@@ -683,3 +683,71 @@ test("AskUserQuestion picker is conversation-scoped: hides on navigate away, rea
 
   mod.stopAskUserPolling();
 });
+
+test("AskUserQuestion security & DoS hardening: prototype pollution, answer length cap, pending eviction cap, and proxy 403/413/400 validation", async () => {
+  const auq = require(ASK_PATH);
+
+  // 1. Prototype pollution defense: __proto__ / constructor / toString question IDs are sanitized
+  const validated = auq.validateQuestions({
+    questions: [
+      { id: "__proto__", header: "H1", question: "Q1?", options: [{ label: "A" }, { label: "B" }] },
+      { id: "toString", header: "H2", question: "Q2?", options: [{ label: "C" }, { label: "D" }] },
+    ],
+  });
+  assert.equal(validated[0].id, "q1");
+  assert.equal(validated[1].id, "q2");
+
+  // 2. formatAnswersForModel ignores inherited Object.prototype keys and caps custom answer length to 4000 chars
+  const huge = "x".repeat(5000);
+  const formatted = auq.formatAnswersForModel(
+    [{ id: "toString", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }, { id: "q1", header: "H1", question: "Q1?", options: [{ label: "A" }, { label: "B" }] }],
+    { q1: { kind: "custom", value: huge } }
+  );
+  assert.equal(formatted.answers.length, 1, "inherited toString must not be treated as an answer");
+  assert.equal(formatted.answers[0].answer.length, 4000, "custom answer must be capped at 4000 chars");
+
+  // 3. Pending map DoS cap: creating > 64 pending questions evicts oldest cleanly without growing unbounded
+  const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000 });
+  const first = state.createPending({
+    conversationId: "conv-0",
+    questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }],
+  });
+  for (let i = 1; i <= 70; i += 1) {
+    state.createPending({
+      conversationId: `conv-${i}`,
+      questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A" }, { label: "B" }] }],
+    });
+  }
+  const evicted = await first.promise;
+  assert.equal(evicted.aborted, true, "oldest pending question must be cancelled when cap of 64 is exceeded");
+  assert.ok(state.getPending().length <= 64, `pending size must stay <= 64, got ${state.getPending().length}`);
+
+  // 4. Proxy route hardening: 403 non-loopback, 413 payload > 64KiB, 400 invalid id / array answers
+  const proxyMod = require(PROXY_PATH);
+  const proto = proxyMod.AccountProxyManager?.prototype;
+  assert.ok(proto && typeof proto.handleAskUserApiRequest === "function");
+  const fakeMgr = { askUserQuestionState: auq.createQuestionState() };
+  const callRoute = async (earlyPath, method, bodyBuf, remoteAddress = "127.0.0.1") => {
+    let status = 0;
+    let body = "";
+    const fakeReq = { method, url: earlyPath, socket: { remoteAddress } };
+    const fakeRes = {
+      writeHead(code) { status = code; },
+      end(chunk) { if (chunk) body += String(chunk); },
+    };
+    await proto.handleAskUserApiRequest.call(fakeMgr, earlyPath, fakeReq, fakeRes, bodyBuf);
+    return { status, json: body ? JSON.parse(body) : null };
+  };
+
+  const nonLoopback = await callRoute("/_agy/ask-user/pending", "GET", Buffer.alloc(0), "192.168.1.50");
+  assert.equal(nonLoopback.status, 403, "non-loopback request must be rejected with 403");
+
+  const tooBig = await callRoute("/_agy/ask-user/answer", "POST", Buffer.alloc(70000, 97));
+  assert.equal(tooBig.status, 413, "payload > 64KiB must be rejected with 413");
+
+  const badId = await callRoute("/_agy/ask-user/answer", "POST", Buffer.from(JSON.stringify({ id: "" })));
+  assert.equal(badId.status, 400, "empty id must be rejected with 400");
+
+  const badAnswers = await callRoute("/_agy/ask-user/answer", "POST", Buffer.from(JSON.stringify({ id: "auq_1_1", answers: ["not-an-object"] })));
+  assert.equal(badAnswers.status, 400, "array answers payload must be rejected with 400");
+});
