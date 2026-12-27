@@ -4,6 +4,10 @@
     module.exports = api;
   }
   if (typeof window !== "undefined") {
+    try {
+      window.__agyAskUserQuestion?.stopAskUserPolling?.();
+      window.__agyAskUserQuestion?.closeAskUserQuestionPicker?.();
+    } catch {}
     window.__agyAskUserQuestion = api;
   }
 })(function createAskUserQuestionApi() {
@@ -938,7 +942,13 @@
   let pollNavCleanup = null;
   let pollInFlight = false;
   let pollGeneration = 0;
-  let completedQuestionIds = new Set();
+  const completedQuestionIds =
+    typeof window !== "undefined" && window.__agyAskUserCompletedIds instanceof Set
+      ? window.__agyAskUserCompletedIds
+      : new Set();
+  if (typeof window !== "undefined") {
+    try { window.__agyAskUserCompletedIds = completedQuestionIds; } catch {}
+  }
 
   function markCompletedQuestionId(id) {
     if (!id) return;
@@ -961,6 +971,13 @@
     if (activePickerEl) {
       try { activePickerEl.remove(); } catch {}
       activePickerEl = null;
+    }
+    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      try {
+        for (const stale of document.querySelectorAll('[data-agy-ask-user-picker="1"]')) {
+          stale?.remove?.();
+        }
+      } catch {}
     }
     activePickerConversationId = "";
   }
@@ -1007,8 +1024,11 @@
     pop.style.pointerEvents = "auto";
 
     const optionButtons = [];
+    let submitted = false;
 
     const finishSubmit = () => {
+      if (submitted) return;
+      submitted = true;
       closeAskUserQuestionPicker();
       if (typeof onSubmit === "function") {
         onSubmit({ id, answers, skipped: false, formatted: formatAnswersForModel(valid, answers, { skipped: false }) });
@@ -1016,6 +1036,8 @@
     };
 
     const finishSkip = () => {
+      if (submitted) return;
+      submitted = true;
       closeAskUserQuestionPicker();
       if (typeof onSkip === "function") {
         onSkip({ id, answers: {}, skipped: true, formatted: formatAnswersForModel(valid, {}, { skipped: true }) });
@@ -1284,7 +1306,7 @@
         closeAskUserQuestionPicker();
         return;
       }
-      if (activePickerConversationId && activePickerConversationId !== activeCid) {
+      if (!activeCid || !activePickerConversationId || activePickerConversationId !== activeCid) {
         closeAskUserQuestionPicker();
       }
     };
@@ -1294,23 +1316,36 @@
       if (myGen !== pollGeneration || !pollTimer) return;
       const activeCid = getActiveCid();
       dismissIfConversationChanged(activeCid);
-      if (activePickerEl || pollInFlight) return;
+      if (!activeCid || activePickerEl || pollInFlight) return;
       pollInFlight = true;
       try {
-        const qs = activeCid ? `?conversationId=${encodeURIComponent(activeCid)}` : "";
+        const qs = `?conversationId=${encodeURIComponent(activeCid)}`;
         const data = await requestJson(`/_agy/ask-user/pending${qs}`, { method: "GET" });
         // Re-check generation, polling active state, and active conversation after async fetch.
         const currentCid = getActiveCid();
-        if (myGen !== pollGeneration || !pollTimer || currentCid !== activeCid || activePickerEl) return;
+        if (myGen !== pollGeneration || !pollTimer || !currentCid || currentCid !== activeCid || activePickerEl) return;
         const list = Array.isArray(data?.pending) ? data.pending : [];
         const next = list.find((item) => {
           if (!item || !item.id || completedQuestionIds.has(item.id)) return false;
           const itemCid = normPickerConvId(item.conversationId);
-          if (itemCid) return itemCid === currentCid;
+          if (!itemCid || itemCid !== currentCid) return false;
           return true;
         });
         if (!next) return;
         const anchor = document.querySelector?.(".surface-composer-card, [data-agy-role='composer']") || null;
+        const postAnswerWithRetry = async (payload) => {
+          try {
+            const r = await requestJson("/_agy/ask-user/answer", { method: "POST", body: payload });
+            if (r && r.ok !== false) return;
+          } catch (err) {
+            if (/HTTP 404\b/i.test(String(err?.message || err || ""))) return;
+          }
+          // Single silent background retry on transient failure — never re-open picker at Q1.
+          const t = setTimeout(() => {
+            void requestJson("/_agy/ask-user/answer", { method: "POST", body: payload }).catch(() => {});
+          }, 300);
+          if (typeof t.unref === "function") t.unref();
+        };
         const opened = openAskUserQuestionPicker({
           id: next.id,
           conversationId: next.conversationId || currentCid,
@@ -1318,27 +1353,11 @@
           anchorEl: anchor,
           onSubmit: async ({ id, answers }) => {
             markCompletedQuestionId(id);
-            try {
-              const r = await requestJson("/_agy/ask-user/answer", {
-                method: "POST",
-                body: { id, answers, skipped: false },
-              });
-              if (r && r.ok === false) completedQuestionIds.delete(id);
-            } catch {
-              completedQuestionIds.delete(id);
-            }
+            await postAnswerWithRetry({ id, answers, skipped: false });
           },
           onSkip: async ({ id }) => {
             markCompletedQuestionId(id);
-            try {
-              const r = await requestJson("/_agy/ask-user/answer", {
-                method: "POST",
-                body: { id, answers: {}, skipped: true },
-              });
-              if (r && r.ok === false) completedQuestionIds.delete(id);
-            } catch {
-              completedQuestionIds.delete(id);
-            }
+            await postAnswerWithRetry({ id, answers: {}, skipped: true });
           },
         });
         // Ack ONLY after the picker DOM is actually mounted and visible.

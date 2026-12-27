@@ -1438,3 +1438,239 @@ test("Per-install proxy port resolution & anchored ASAR capability skew detectio
     fs.rmSync(tmpPatchDir, { recursive: true, force: true });
   }
 });
+
+test("Regression Bug 1: cross-chat isolation (empty cid, hot-reload zombie poller cleanup, no stale DOM picker stacking)", async () => {
+  const auqSrc = fs.readFileSync(ASK_PATH, "utf8");
+  const bodyChildren = [];
+  const makeEl = (tag) => {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      attrs: {},
+      style: {},
+      className: "",
+      children: [],
+      listeners: {},
+      textContent: "",
+      value: "",
+      isConnected: true,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      remove() {
+        this.isConnected = false;
+        const arr = this.parentNode?.children;
+        if (Array.isArray(arr)) {
+          const i = arr.indexOf(this);
+          if (i >= 0) arr.splice(i, 1);
+        }
+      },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      click() { for (const fn of (this.listeners.click || [])) fn({ preventDefault() {}, stopPropagation() {} }); },
+      focus() { fakeDoc.activeElement = this; },
+    };
+    return el;
+  };
+  const fakeBody = {
+    children: bodyChildren,
+    appendChild(c) { c.parentNode = fakeBody; bodyChildren.push(c); return c; },
+  };
+  const fakeDoc = {
+    body: fakeBody,
+    activeElement: null,
+    createElement: makeEl,
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel.includes("data-agy-ask-user-picker")) {
+        return bodyChildren.filter((c) => c.attrs?.["data-agy-ask-user-picker"] === "1");
+      }
+      return [];
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeWin = {
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  // Load instance #1 (simulates initial live.js load)
+  vm.runInNewContext(auqSrc, { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console });
+  const mod1 = fakeWin.__agyAskUserQuestion;
+
+  let activeCid = "conv-b";
+  let mod1Polls = 0;
+  // Pending entry belongs to conv-a, plus an entry with empty conversationId (must NEVER leak to conv-b)
+  const pendingFixtures = [
+    {
+      id: "auq_conv_a",
+      conversationId: "conv-a",
+      questions: [{ id: "q1", header: "H", question: "From A?", options: [{ label: "A1", recommended: true }, { label: "A2" }] }],
+      acked: false,
+    },
+    {
+      id: "auq_empty_cid",
+      conversationId: "",
+      questions: [{ id: "q1", header: "H", question: "No CID?", options: [{ label: "E1", recommended: true }, { label: "E2" }] }],
+      acked: false,
+    },
+  ];
+
+  mod1.startAskUserPolling({
+    apiFetch: async () => {
+      mod1Polls += 1;
+      return { ok: true, pending: pendingFixtures };
+    },
+    getConversationId: () => activeCid,
+    intervalMs: 150,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Bug 1a: Neither conv-a's question nor empty-cid question may render on conv-b!
+  assert.equal(bodyChildren.length, 0, "conv-b must NOT render conv-a's or empty-conversationId's pending question");
+
+  // Bug 1b: Hot-reload (loading askUserQuestion.js a second time into the same window) must STOP mod1's poller!
+  const pollsBeforeReload = mod1Polls;
+  vm.runInNewContext(auqSrc, { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console });
+  const mod2 = fakeWin.__agyAskUserQuestion;
+  assert.notEqual(mod2, mod1);
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(mod1Polls, pollsBeforeReload, "hot-reloading askUserQuestion.js must stop previous instance's pollTimer (no zombie poller)");
+
+  // Bug 1c: If activeCid is empty (e.g. unsaved new chat), polling must NOT fetch or render any question
+  activeCid = "";
+  let emptyCidFetches = 0;
+  mod2.startAskUserPolling({
+    apiFetch: async () => {
+      emptyCidFetches += 1;
+      return { ok: true, pending: pendingFixtures };
+    },
+    getConversationId: () => activeCid,
+    intervalMs: 5000,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  mod2.stopAskUserPolling();
+  assert.equal(emptyCidFetches, 0, "must not poll /_agy/ask-user/pending when activeConversationId is empty");
+  assert.equal(bodyChildren.length, 0, "must not render picker when activeConversationId is empty");
+});
+
+test("Regression Bug 2: multi-question Next advances to Q2 without wrapping to Q1, and final submit closes and never re-opens at Q1", async () => {
+  const auqSrc = fs.readFileSync(ASK_PATH, "utf8");
+  const bodyChildren = [];
+  const makeEl = (tag) => {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      attrs: {},
+      style: {},
+      className: "",
+      children: [],
+      listeners: {},
+      textContent: "",
+      value: "",
+      isConnected: true,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      remove() {
+        this.isConnected = false;
+        const arr = this.parentNode?.children;
+        if (Array.isArray(arr)) {
+          const i = arr.indexOf(this);
+          if (i >= 0) arr.splice(i, 1);
+        }
+      },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      click() { for (const fn of (this.listeners.click || [])) fn({ preventDefault() {}, stopPropagation() {} }); },
+      focus() { fakeDoc.activeElement = this; },
+    };
+    return el;
+  };
+  const findAll = (root, pred, out = []) => {
+    if (!root) return out;
+    if (pred(root)) out.push(root);
+    for (const c of (root.children || [])) findAll(c, pred, out);
+    return out;
+  };
+  const fakeBody = {
+    children: bodyChildren,
+    appendChild(c) { c.parentNode = fakeBody; bodyChildren.push(c); return c; },
+  };
+  const fakeDoc = {
+    body: fakeBody,
+    activeElement: null,
+    createElement: makeEl,
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel.includes("data-agy-ask-user-picker")) {
+        return bodyChildren.filter((c) => c.attrs?.["data-agy-ask-user-picker"] === "1");
+      }
+      return [];
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeWin = {
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  vm.runInNewContext(auqSrc, { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console });
+  const mod = fakeWin.__agyAskUserQuestion;
+
+  const twoQuestions = [
+    { id: "q1", header: "Stack", question: "Which stack?", options: [{ label: "React", recommended: true }, { label: "HTML" }] },
+    { id: "q2", header: "Data", question: "Which data?", options: [{ label: "Mock", recommended: true }, { label: "Live" }] },
+  ];
+
+  let answerPostCalls = 0;
+  // Simulate a failing/404 answer POST (the exact scenario that deleted id from completedQuestionIds and re-opened Q1!)
+  mod.startAskUserPolling({
+    apiFetch: async (apiPath, opts) => {
+      if (apiPath.startsWith("/_agy/ask-user/pending")) {
+        return {
+          ok: true,
+          pending: [{ id: "auq_2q_1", conversationId: "conv-2q", questions: twoQuestions, acked: false }],
+        };
+      }
+      if (apiPath === "/_agy/ask-user/answer") {
+        answerPostCalls += 1;
+        throw new Error("HTTP 404");
+      }
+      return { ok: true };
+    },
+    getConversationId: () => "conv-2q",
+    intervalMs: 150,
+  });
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(bodyChildren.length, 1, "picker must open on Q1");
+  const picker = bodyChildren[0];
+
+  // Focus & click option 2 ("HTML") on Q1, then click Next
+  const q1Opts = findAll(picker, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+  assert.equal(q1Opts.length, 2);
+  q1Opts[1].focus();
+  q1Opts[1].click();
+  const nextBtn = findAll(picker, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+  assert.equal(nextBtn.textContent, "Next");
+  nextBtn.click();
+
+  // Must now be on Q2 (2/2), NOT wrapped back to Q1
+  const q2Texts = findAll(picker, (n) => typeof n.textContent === "string" && n.textContent.includes("Which data?"));
+  assert.equal(q2Texts.length, 1, "clicking Next must advance to Q2");
+
+  // Select option 2 ("Live") on Q2 and click Continue
+  const q2Opts = findAll(picker, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+  q2Opts[1].focus();
+  q2Opts[1].click();
+  const continueBtn = findAll(picker, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+  assert.equal(continueBtn.textContent, "Continue");
+  continueBtn.click();
+
+  // Picker must close immediately and MUST NOT re-open at Q1 on subsequent poll ticks even after POST error!
+  assert.equal(bodyChildren.length, 0, "picker must close after answering final question");
+  await new Promise((r) => setTimeout(r, 250));
+  const reopenedCount = bodyChildren.length;
+  mod.stopAskUserPolling();
+  assert.ok(answerPostCalls >= 1, "answer POST must have been attempted");
+  assert.equal(reopenedCount, 0, "picker must NEVER re-open at Q1 after the user answered all questions");
+});
