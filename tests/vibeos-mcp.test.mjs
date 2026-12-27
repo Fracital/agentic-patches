@@ -586,13 +586,13 @@ test("vibeos-mcp supports concurrent per-project routing and initialize instruct
         jsonrpc: "2.0",
         id: 3,
         method: "tools/call",
-        params: { name: "vibeos_bash", arguments: { project: "holywisp", command: "pwd" } },
+        params: { name: "vibeos_bash", arguments: { project: "agentic-patches", command: "pwd" } },
       }),
     ]);
     assert.equal(vibeRes.result.isError, false);
     assert.equal(hwRes.result.isError, false);
     assert.equal(JSON.parse(vibeRes.result.content[0].text).stdout.trim(), "/home/dev/src/vibeos");
-    assert.equal(JSON.parse(hwRes.result.content[0].text).stdout.trim(), "/home/dev/src/holyWisp");
+    assert.equal(JSON.parse(hwRes.result.content[0].text).stdout.trim(), "/home/dev/src/agentic-patches");
 
     const relRead = await handleRpcMessage({
       jsonrpc: "2.0",
