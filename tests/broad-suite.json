@@ -20,5 +20,6 @@
   "tests/orchestratorPolicer.test.mjs",
   "tests/surfaceBackgrounds.test.mjs",
   "tests/systemPromptPreamble.test.mjs",
-  "tests/uiBugsBatch.test.mjs"
+  "tests/uiBugsBatch.test.mjs",
+  "tests/updateGuard.test.mjs"
 ]

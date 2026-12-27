@@ -9,6 +9,12 @@ import { getAntigravityPatchDir, getConfigDir, getDataDir, getPlatform } from ".
 import { getPromptSyncStatus, splitMarkdownSections, syncPrompts } from "../core/prompt-sync.mjs";
 import { auditStickers, ensureSticker, loadManifest, syncAllStickers } from "../core/stickers.mjs";
 import { checkForUpdates, updateFromGitHub } from "../core/updater.mjs";
+import {
+  getGuardServiceStatus,
+  installGuardService,
+  runGuardDaemon,
+  uninstallGuardService,
+} from "../core/update-guard.mjs";
 import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
 import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
@@ -35,7 +41,8 @@ Usage:
   agentic-patches status [--json]
   agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--skip-mcp] [--install <dir>] [--exclude-install <dir>] [--force-include-excluded] [--patch-dir <path>] [--isolated-patch-dir|--shared-patch-dir]
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
-  agentic-patches update [--check]
+  agentic-patches update [--check] [--force] [--antigravity-only] [--skip-mcp] [--install <dir>] [--isolated-patch-dir]
+  agentic-patches guard <run|once|status|install-service|uninstall-service> [--install <dir>] [--isolated-patch-dir] [--skip-mcp] [--close-policy polite|wait|defer] [--poll-ms 5000] [--patch-check-ms 1800000] [--no-auto-update] [--no-relaunch]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
 
   agentic-patches sticker list
@@ -333,25 +340,96 @@ async function cmdMods(argv) {
 
 async function cmdUpdate(argv) {
   if (argv.includes("--check")) {
-    const check = await checkForUpdates();
+    const check = await checkForUpdates({ useGitRemote: true });
     console.log(JSON.stringify(check, null, 2));
     return 0;
   }
-  const upd = await updateFromGitHub();
-  const forceApply = argv.includes("--force") || upd.updated;
-  if (forceApply) {
-    // Spawn a fresh Node process so the newly pulled core/asar.mjs and patches are loaded,
-    // and run full apply (not liveOnly) so upgraded ASAR hooks rebuild cleanly from .orig.
-    const selfPath = fileURLToPath(import.meta.url);
-    const applyRes = spawnSync(process.execPath, [selfPath, "apply"], {
-      stdio: "inherit",
-    });
-    if (applyRes.status !== 0) {
-      throw new Error(`Post-update apply exited with status ${applyRes.status}`);
-    }
+  // Route through the unified guard cycle so Half (A) Update Interceptor and Half (B) Patch
+  // Auto-Updater share one lockfile/mutex, clean-tree guard, isolated patch dir, and --skip-mcp.
+  const installName = getFlagValue(argv, "--install") || "antigravity";
+  const closePolicy = getFlagValue(argv, "--close-policy") || "polite";
+  const res = await runGuardDaemon({
+    installName,
+    closePolicy,
+    autoUpdate: true,
+    forcePatchCheck: true,
+    forceRepatch: argv.includes("--force"),
+    relaunch: !argv.includes("--no-relaunch"),
+    skipLs: argv.includes("--skip-ls"),
+    once: true,
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.started || res.result?.action === "failed") {
+    return 1;
   }
-  console.log(JSON.stringify(upd, null, 2));
   return 0;
+}
+
+async function cmdGuard(argv) {
+  const sub = argv[0] || "status";
+  const rest = argv.slice(1);
+  const installName = getFlagValue(rest, "--install") || "antigravity";
+  const closePolicy = getFlagValue(rest, "--close-policy") || "polite";
+  const pollRaw = getFlagValue(rest, "--poll-ms");
+  const patchCheckRaw = getFlagValue(rest, "--patch-check-ms");
+  const pollIntervalMs = pollRaw ? Number(pollRaw) : undefined;
+  const patchCheckIntervalMs = patchCheckRaw ? Number(patchCheckRaw) : undefined;
+  const autoUpdate = !rest.includes("--no-auto-update");
+  const relaunch = !rest.includes("--no-relaunch");
+  const forceClose = rest.includes("--force-close");
+  const forcePatchCheck = rest.includes("--check-patches-now");
+  const forceRepatch = rest.includes("--force-repatch");
+  const skipLs = rest.includes("--skip-ls");
+  const dryRun = rest.includes("--dry-run");
+
+  if (sub === "status") {
+    console.log(JSON.stringify(getGuardServiceStatus(), null, 2));
+    return 0;
+  }
+  if (sub === "install-service") {
+    console.log(
+      JSON.stringify(
+        installGuardService({
+          installName,
+          closePolicy,
+          pollIntervalMs,
+          patchCheckIntervalMs,
+          autoUpdate,
+          relaunch,
+          dryRun,
+        }),
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+  if (sub === "uninstall-service") {
+    console.log(JSON.stringify(uninstallGuardService({ dryRun }), null, 2));
+    return 0;
+  }
+  if (sub === "once" || sub === "run") {
+    const once = sub === "once" || rest.includes("--once");
+    const res = await runGuardDaemon({
+      installName,
+      closePolicy,
+      pollIntervalMs,
+      patchCheckIntervalMs,
+      autoUpdate,
+      relaunch,
+      forceClose,
+      forcePatchCheck,
+      forceRepatch,
+      skipLs,
+      once,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    if (!once && res.started) {
+      await new Promise(() => {});
+    }
+    return res.started ? 0 : 1;
+  }
+  throw new Error(`Unknown guard subcommand: ${sub}`);
 }
 
 async function cmdSticker(argv) {
@@ -521,6 +599,7 @@ async function main() {
   if (cmd === "apply") return cmdApply(rest);
   if (cmd === "restore") return cmdRestore(rest);
   if (cmd === "update") return cmdUpdate(rest);
+  if (cmd === "guard") return cmdGuard(rest);
   if (cmd === "mods" || cmd === "mod") return cmdMods(rest);
   if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
   if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);

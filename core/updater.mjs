@@ -19,25 +19,47 @@ function execFileAsync(cmd, args, cwd) {
   });
 }
 
-/** Check GitHub for newer commits on the configured repo/branch without mutating files. */
+async function resolveTrackingRemoteAndBranch(repoDir, fallbackBranch) {
+  try {
+    const res = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], repoDir);
+    const ref = res.stdout.trim();
+    const slash = ref.indexOf("/");
+    if (slash > 0 && slash < ref.length - 1) {
+      return { remote: ref.slice(0, slash), branch: ref.slice(slash + 1) };
+    }
+  } catch {}
+  return { remote: "origin", branch: fallbackBranch || "main" };
+}
+
+/** Check GitHub (or git tracking remote) for newer commits without mutating files. */
 export async function checkForUpdates(opts = {}) {
   const cfg = loadConfig();
   const repoDir = opts.repoDir || REPO_ROOT;
   const fetchFn = opts.fetchImpl || globalThis.fetch;
-  const branch = cfg.branch || "main";
-  const repo = cfg.repo || "Fracital/agentic-patches";
+  const branch = opts.branch || cfg.branch || "main";
+  const repo = opts.repo || cfg.repo || "Fracital/agentic-patches";
 
   let localSha = null;
+  let remoteSha = null;
   const isGit = fs.existsSync(path.join(repoDir, ".git"));
   if (isGit) {
     try {
       const res = await execFileAsync("git", ["rev-parse", "HEAD"], repoDir);
       localSha = res.stdout;
     } catch {}
+    if (opts.useGitRemote) {
+      try {
+        const tracked = await resolveTrackingRemoteAndBranch(repoDir, branch);
+        const remote = opts.remote || tracked.remote;
+        const remoteBranch = opts.branch || tracked.branch;
+        const ls = await execFileAsync("git", ["ls-remote", remote, `refs/heads/${remoteBranch}`], repoDir);
+        const sha = ls.stdout.split(/\s+/)[0];
+        if (sha && /^[0-9a-f]{40}$/i.test(sha)) remoteSha = sha;
+      } catch {}
+    }
   }
 
-  let remoteSha = null;
-  if (typeof fetchFn === "function") {
+  if (!remoteSha && typeof fetchFn === "function") {
     const res = await fetchFn(`https://api.github.com/repos/${repo}/commits/${branch}`, {
       headers: {
         Accept: "application/vnd.github+json",
@@ -61,11 +83,10 @@ export async function checkForUpdates(opts = {}) {
   };
 }
 
-/** Pull fast-forward updates from GitHub when running from a git clone. */
+/** Pull fast-forward updates from GitHub (or tracking remote) when running from a git clone. */
 export async function updateFromGitHub(opts = {}) {
   const cfg = loadConfig();
   const repoDir = opts.repoDir || REPO_ROOT;
-  const branch = cfg.branch || "main";
   const isGit = fs.existsSync(path.join(repoDir, ".git"));
   if (!isGit) {
     throw new Error(
@@ -73,13 +94,26 @@ export async function updateFromGitHub(opts = {}) {
     );
   }
 
+  if (opts.requireCleanTree) {
+    const dirty = (await execFileAsync("git", ["status", "--porcelain", "--untracked-files=no"], repoDir)).stdout;
+    if (dirty) {
+      throw new Error(`Refusing auto-pull on dirty working tree (${repoDir}): ${dirty.split(/\r?\n/)[0]}`);
+    }
+  }
+
+  const tracked = await resolveTrackingRemoteAndBranch(repoDir, cfg.branch || "main");
+  const remote = opts.remote || tracked.remote || "origin";
+  const branch = opts.branch || tracked.branch || cfg.branch || "main";
+
   const before = (await execFileAsync("git", ["rev-parse", "HEAD"], repoDir)).stdout;
-  await execFileAsync("git", ["fetch", "origin", branch], repoDir);
-  await execFileAsync("git", ["pull", "--ff-only", "origin", branch], repoDir);
+  await execFileAsync("git", ["fetch", remote, branch], repoDir);
+  await execFileAsync("git", ["pull", "--ff-only", remote, branch], repoDir);
   const after = (await execFileAsync("git", ["rev-parse", "HEAD"], repoDir)).stdout;
   saveConfig({ lastUpdatedAt: new Date().toISOString(), lastCommit: after });
   return {
     updated: before !== after,
+    remote,
+    branch,
     before,
     after,
   };
