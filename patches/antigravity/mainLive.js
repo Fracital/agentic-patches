@@ -130,11 +130,39 @@ function resolveAccountProxyJsonPath() {
   return path.join(stateDir, "proxy.json");
 }
 
-async function readAccountProxyPortAsync() {
+function getLiveProxyManagerPort(managerOverride = null) {
+  try {
+    if (managerOverride && typeof managerOverride === "object") {
+      const p = Number(managerOverride.cloudCodePort || managerOverride.port || 0);
+      if (Number.isInteger(p) && p > 0 && p < 65536) return p;
+    }
+    const cache = require.cache || {};
+    for (const key of Object.keys(cache)) {
+      if (!/[\\/]accountProxy\.js$/i.test(key)) continue;
+      const exp = cache[key]?.exports;
+      if (exp && typeof exp.getManager === "function") {
+        const mgr = exp.getManager();
+        const p = Number(mgr?.cloudCodePort || mgr?.port || 0);
+        if (Number.isInteger(p) && p > 0 && p < 65536) return p;
+      }
+    }
+  } catch {}
+  return 0;
+}
+
+async function readAccountProxyPortAsync(opts = {}) {
+  // Priority 1: live AccountProxyManager singleton in this process's require.cache
+  // (version-independent: works even on an older in-memory accountProxy.js before restart).
+  const mgrPort = getLiveProxyManagerPort(opts?.managerOverride || null);
+  if (mgrPort > 0) return mgrPort;
+
+  // Priority 2: per-process global published by accountProxy.js on listen.
   const livePort = Number(globalThis.__agyLiveCloudCodePort || 0);
   if (Number.isInteger(livePort) && livePort > 0 && livePort < 65536) {
     return livePort;
   }
+
+  // Priority 3: shared proxy.json discovery file (fallback only).
   const proxyPath = resolveAccountProxyJsonPath();
   try {
     const st = await fs.promises.stat(proxyPath);
@@ -150,6 +178,14 @@ async function readAccountProxyPortAsync() {
       return port;
     }
   } catch {}
+
+  // Priority 4: never silently forward to a wrong default port; log loudly.
+  try {
+    console.error(
+      `[MainLive] Unable to resolve live proxy port (checked live manager, globalThis.__agyLiveCloudCodePort, and ${proxyPath}).`
+    );
+  } catch {}
+  if (opts?.strict) return 0;
   return DEFAULT_TAB_COMPLETE_PROXY_PORT;
 }
 
@@ -1471,7 +1507,7 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
           if (typeof orig === "function" && orig.__agySupportsAskUserAuth === true) {
             return orig(event, provider, opts);
           }
-          const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
+          const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync({ strict: true });
           return forwardProxyApiHttp(port, opts || {});
         }
         if (typeof orig === "function" && orig.__agySupportsProxyApi === true) {
@@ -2187,7 +2223,12 @@ let liveProxyPortPatcherInstalled = false;
 
 async function injectLiveProxyPortIntoWebContents(wc, portOverride = null) {
   if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") return false;
-  const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
+  // Use ONLY an explicit override, this process's live AccountProxyManager instance, or
+  // globalThis.__agyLiveCloudCodePort; never fall back to shared proxy.json or 29413.
+  const port =
+    portOverride !== null
+      ? Number(portOverride)
+      : getLiveProxyManagerPort() || Number(globalThis.__agyLiveCloudCodePort || 0);
   if (!Number.isInteger(port) || port <= 0 || port >= 65536) return false;
   try {
     await wc.executeJavaScript(
@@ -2247,6 +2288,7 @@ module.exports = {
   TRANSIENT_RECONNECT_MAX_ATTEMPTS,
   TRANSIENT_RECONNECT_DELAY_MS,
   extractSafeHubPath,
+  getLiveProxyManagerPort,
   readAccountProxyPortAsync,
   forwardProxyApiHttp,
   installProxyApiIpcBridge,

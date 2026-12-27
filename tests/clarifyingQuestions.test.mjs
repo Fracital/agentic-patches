@@ -1299,6 +1299,54 @@ test("Per-install proxy port resolution & anchored ASAR capability skew detectio
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(wcB.winCtx.__agyDiscoveredProxyPort, 65471, "install B renderer must receive its own port 65471 from hot-loaded mainLive");
       assert.equal(wcB.winCtx.__agyPersonaProxyBase, "http://127.0.0.1:65471");
+
+      // Guard: when live cloudCodePort is unset (e.g. pre-restart process) and no live manager port exists,
+      // injectLiveProxyPortIntoWebContents must return false and NEVER clobber window.__agyPersonaProxyBase,
+      // and readAccountProxyPortAsync({ strict: true }) must refuse to fall back to 29413.
+      const wcPreRestart = makeMockWc();
+      wcPreRestart.winCtx.__agyPersonaProxyBase = "http://127.0.0.1:61622";
+      globalThis.__agyLiveCloudCodePort = 0;
+      const prevStateDir = process.env.AGY_STATE_DIR;
+      const prevAccStateDir = process.env.AGY_ACCOUNT_STATE_DIR;
+      process.env.AGY_STATE_DIR = tmpPatchDir;
+      process.env.AGY_ACCOUNT_STATE_DIR = tmpPatchDir;
+      const errLogs = [];
+      const origErr = console.error;
+      console.error = (...args) => errLogs.push(args.join(" "));
+      try {
+        assert.equal(await mainLive.injectLiveProxyPortIntoWebContents(wcPreRestart), false);
+        assert.equal(wcPreRestart.winCtx.__agyPersonaProxyBase, "http://127.0.0.1:61622");
+        const strictPort = await mainLive.readAccountProxyPortAsync({ strict: true });
+        assert.equal(strictPort, 0, "strict port resolution must return 0 rather than silently falling back to 29413");
+        assert.ok(errLogs.some((m) => /port/i.test(m)), "missing live port must log a clear error mentioning port");
+      } finally {
+        console.error = origErr;
+        if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
+        else process.env.AGY_STATE_DIR = prevStateDir;
+        if (prevAccStateDir === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+        else process.env.AGY_ACCOUNT_STATE_DIR = prevAccStateDir;
+      }
+
+      // Version-independent live-manager proof: even when globalThis.__agyLiveCloudCodePort is UNSET
+      // (simulating an already-running process with the OLD accountProxy.js in memory),
+      // readAccountProxyPortAsync() resolves 61622 directly from the live AccountProxyManager singleton!
+      const liveMgr = require(PROXY_PATH).getManager();
+      const prevMgrPort = liveMgr.cloudCodePort;
+      try {
+        globalThis.__agyLiveCloudCodePort = undefined;
+        liveMgr.cloudCodePort = 61622;
+        assert.equal(
+          await mainLive.readAccountProxyPortAsync({ strict: true }),
+          61622,
+          "must resolve 61622 from live AccountProxyManager singleton even when globalThis.__agyLiveCloudCodePort is unset"
+        );
+        const wcOldMgr = makeMockWc();
+        assert.equal(await mainLive.injectLiveProxyPortIntoWebContents(wcOldMgr), true);
+        assert.equal(wcOldMgr.winCtx.__agyDiscoveredProxyPort, 61622);
+        assert.equal(wcOldMgr.winCtx.__agyPersonaProxyBase, "http://127.0.0.1:61622");
+      } finally {
+        liveMgr.cloudCodePort = prevMgrPort;
+      }
     } finally {
       globalThis.__agyLiveCloudCodePort = prevPort;
     }
