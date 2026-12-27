@@ -1356,6 +1356,9 @@ function forwardProxyApiHttp(port, opts = {}) {
     }
     let payload = null;
     const headers = {};
+    if ((apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) && typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) {
+      headers["x-agy-ask-user-token"] = globalThis.__agyAskUserAuthToken;
+    }
     if (opts.body !== undefined && opts.body !== null && method !== "GET" && method !== "HEAD") {
       try {
         payload = Buffer.from(typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body), "utf8");

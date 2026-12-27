@@ -1684,7 +1684,14 @@ function registerIpcHandlers(mgr) {
           const extraHeaders = triedRemoteHub ? { "x-agy-remote-forwarded": "1" } : {};
           if (apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) {
             if (mgr && !mgr.askUserAuthToken) {
-              try { mgr.askUserAuthToken = require("crypto").randomBytes(24).toString("hex"); } catch {}
+              try {
+                mgr.askUserAuthToken =
+                  (typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) ||
+                  require("crypto").randomBytes(24).toString("hex");
+                globalThis.__agyAskUserAuthToken = mgr.askUserAuthToken;
+              } catch {}
+            } else if (mgr?.askUserAuthToken) {
+              globalThis.__agyAskUserAuthToken = mgr.askUserAuthToken;
             }
             if (mgr?.askUserAuthToken) {
               extraHeaders["x-agy-ask-user-token"] = mgr.askUserAuthToken;

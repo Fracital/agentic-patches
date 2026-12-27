@@ -11565,7 +11565,10 @@ class AccountProxyManager {
       return;
     }
     if (!this.askUserAuthToken) {
-      this.askUserAuthToken = crypto.randomBytes(24).toString("hex");
+      this.askUserAuthToken =
+        (typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) ||
+        crypto.randomBytes(24).toString("hex");
+      globalThis.__agyAskUserAuthToken = this.askUserAuthToken;
     }
     const providedToken = String(
       req.headers?.["x-agy-ask-user-token"] ||

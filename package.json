@@ -18,7 +18,8 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:broad": "node -e \"import('node:fs').then(async fs=>{const cp=await import('node:child_process');const f=JSON.parse(fs.readFileSync('tests/broad-suite.json','utf8'));process.exit(cp.spawnSync(process.execPath,['--test',...f],{stdio:'inherit'}).status??1);})\""
   },
   "keywords": [
     "antigravity",
