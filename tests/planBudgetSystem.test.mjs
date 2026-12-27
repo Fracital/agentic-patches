@@ -631,3 +631,227 @@ test("CLI plan and budget subcommands work offline and --dry-run mutates nothing
     sb.cleanup();
   }
 });
+
+test("FIX 1: live /_agy/plan/status endpoint refuses to inherit default Ultra for a named account with no entry", async () => {
+  const sb = makeSandbox("proxy-plan-false-attr");
+  const prevCfgEnv = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevStateEnv = process.env.AGY_STATE_DIR;
+  try {
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = sb.configDir;
+    process.env.AGY_STATE_DIR = sb.stateDir;
+    fs.writeFileSync(
+      path.join(sb.configDir, "config.json"),
+      JSON.stringify({
+        accountMode: "local",
+        accountPlans: {
+          "dingallen47@gmail.com": "Ultra",
+          default: "Ultra",
+        },
+      }),
+      "utf8"
+    );
+    const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+    const mgr = new AccountProxyManager({ stateDir: sb.stateDir });
+    // Simulate a named throwaway account (no accountPlans entry, no profile plan)
+    mgr.getStatus = () => ({
+      activeProfile: "geraldflintlock@gmail.com",
+      profiles: [{ name: "geraldflintlock@gmail.com", email: "geraldflintlock@gmail.com", plan: null }],
+    });
+    mgr.getAgenticConfig = () => ({
+      accountMode: "local",
+      accountPlans: {
+        "dingallen47@gmail.com": "Ultra",
+        default: "Ultra",
+      },
+    });
+
+    let statusCode = 0;
+    let bodyBuf = "";
+    const req = {
+      method: "GET",
+      url: "/_agy/plan/status",
+      headers: { host: "127.0.0.1:29414" },
+      socket: { remoteAddress: "127.0.0.1" },
+      on(ev, cb) {
+        if (ev === "end") cb();
+        return this;
+      },
+    };
+    const res = {
+      writeHead(code) {
+        statusCode = code;
+      },
+      end(data) {
+        bodyBuf = String(data || "");
+      },
+    };
+    await mgr.handleProxyRequest("http://127.0.0.1:9", req, res);
+    assert.equal(statusCode, 200);
+    const json = JSON.parse(bodyBuf);
+    assert.equal(json.plan, "undetected", `must not inherit default Ultra for geraldflintlock@gmail.com, got ${json.plan}`);
+    assert.equal(json.confidence, 0);
+    assert.equal(json.source, "none");
+    assert.equal(json.account, "geraldflintlock@gmail.com");
+  } finally {
+    if (prevCfgEnv === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgEnv;
+    if (prevStateEnv === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = prevStateEnv;
+    sb.cleanup();
+  }
+});
+
+test("FIX 2: bare CLI `plan status` auto-resolves real account from app_storage.json at confidence 1.0", () => {
+  const realAppStorage = path.join(process.env.APPDATA || "", "Antigravity", "app_storage.json");
+  const realCfgPath = path.join(process.env.APPDATA || "", "agentic-patches", "config.json");
+  if (!fs.existsSync(realAppStorage) || !fs.existsSync(realCfgPath)) return;
+  const appStorage = JSON.parse(fs.readFileSync(realAppStorage, "utf8"));
+  const expectedEmail = appStorage["agy.onboarding.lastLoginUsername"];
+  const realCfg = JSON.parse(fs.readFileSync(realCfgPath, "utf8"));
+  if (!expectedEmail || !realCfg?.accountPlans?.[expectedEmail]) return;
+
+  const out = spawnSync(process.execPath, [CLI_PATH, "plan", "status"], { encoding: "utf8" });
+  assert.equal(out.status, 0, out.stderr);
+  const json = JSON.parse(out.stdout);
+  assert.equal(json.plan.account, expectedEmail, "bare plan status must name the resolved account");
+  assert.equal(json.plan.confidence, 1, "bare plan status must resolve at confidence 1.0");
+  assert.equal(json.plan.source, "config_account_plans", "bare plan status must NOT fall back to fallback_default");
+  assert.equal(json.plan.plan, normalizePlanName(realCfg.accountPlans[expectedEmail]));
+});
+
+test("FIX 3: live request-path usage-saving mechanisms are plan-gated, inert when undetected, and preserve primary tier", async () => {
+  const planBudgetRuntime = require("../patches/antigravity/planBudgetRuntime.js");
+  assert.equal(typeof planBudgetRuntime.applyPlanBudgetToGenerateRequest, "function");
+
+  const longToolOut = "HEAD_MARKER\n" + "middle line\n".repeat(400) + "TAIL_ERROR_MARKER";
+  const makeReqBody = () => ({
+    model: "gemini-4-neon-medium",
+    request: {
+      systemInstruction: { parts: [{ text: "SYSTEM_PREAMBLE\n\nDYNAMIC_TURN_1" }] },
+      contents: [
+        { role: "user", parts: [{ text: "Initial task sha256=8F9BC53C9069BB8D97568F45016224E7E7B937028272543BD6F58C816E7703D2" }] },
+        { role: "model", parts: [{ functionCall: { name: "read_file", args: { Path: "a.js" } } }] },
+        { role: "user", parts: [{ functionResponse: { name: "read_file", response: { output: longToolOut } } }] },
+        { role: "model", parts: [{ text: "filler ".repeat(500) }] },
+        { role: "model", parts: [{ functionCall: { name: "read_file", args: { Path: "a.js" } } }] },
+        { role: "user", parts: [{ functionResponse: { name: "read_file", response: { output: longToolOut } } }] },
+        { role: "user", parts: [{ text: "Final question" }] },
+      ],
+    },
+  });
+
+  // (d) Undetected plan -> byte-identical no-op
+  const rawUndetectedObj = makeReqBody();
+  const rawUndetectedBuf = Buffer.from(JSON.stringify(rawUndetectedObj), "utf8");
+  const undetectedRes = planBudgetRuntime.applyPlanBudgetToGenerateRequest({
+    parsedReqObj: rawUndetectedObj,
+    reqBody: rawUndetectedBuf,
+    planStatus: { plan: "undetected", confidence: 0, source: "none" },
+    primaryModel: "gemini-4-neon-medium",
+  });
+  assert.equal(undetectedRes.changed, false);
+  assert.ok(undetectedRes.reqBody.equals(rawUndetectedBuf), "undetected plan must keep request body byte-identical");
+
+  // (c) Ultra plan even under high spend -> quality path untouched (no compaction, no tool truncation), zero-cost dedupe allowed
+  const ultraObj = makeReqBody();
+  const ultraBuf = Buffer.from(JSON.stringify(ultraObj), "utf8");
+  const ultraRes = planBudgetRuntime.applyPlanBudgetToGenerateRequest({
+    parsedReqObj: ultraObj,
+    reqBody: ultraBuf,
+    planStatus: { plan: "Ultra", confidence: 1, source: "config_account_plans" },
+    utilizationFraction: 1.2,
+    primaryModel: "gemini-4-neon-medium",
+    seenToolCache: new Map(),
+  });
+  assert.equal(ultraRes.primaryModel, "gemini-4-neon-medium");
+  assert.equal(ultraRes.applied.includes("context_compaction"), false, "Ultra must never compact context");
+  assert.equal(ultraRes.applied.includes("tool_output_truncation"), false, "Ultra must never truncate tool output");
+  assert.equal(ultraRes.applied.includes("tool_result_dedupe"), true, "Ultra allows zero-cost exact tool-result dedupe");
+  const ultraFirstOut = ultraRes.parsedReqObj.request.contents[2].parts[0].functionResponse.response.output;
+  assert.equal(ultraFirstOut, longToolOut, "Ultra must leave first tool output completely untruncated");
+
+  // (a) & (b) Free plan at ceiling -> full suite engages, primary tier NEVER drops
+  const freeObj = makeReqBody();
+  const freeBuf = Buffer.from(JSON.stringify(freeObj), "utf8");
+  const freeRes = planBudgetRuntime.applyPlanBudgetToGenerateRequest({
+    parsedReqObj: freeObj,
+    reqBody: freeBuf,
+    planStatus: { plan: "Free", confidence: 1, source: "explicit_override" },
+    utilizationFraction: 1.05,
+    primaryModel: "gemini-4-neon-medium",
+    seenToolCache: new Map(),
+  });
+  assert.equal(freeRes.changed, true);
+  assert.equal(freeRes.primaryModel, "gemini-4-neon-medium", "primary tier must NEVER drop on Free at ceiling");
+  assert.ok(freeRes.applied.includes("tool_result_dedupe"));
+  assert.ok(freeRes.applied.includes("tool_output_truncation"));
+  assert.ok(freeRes.applied.includes("context_compaction"));
+  assert.ok(freeRes.applied.includes("prompt_prefix_layout"));
+  const freeJoined = JSON.stringify(freeRes.parsedReqObj);
+  assert.ok(
+    freeJoined.includes("8F9BC53C9069BB8D97568F45016224E7E7B937028272543BD6F58C816E7703D2"),
+    "compaction must preserve load-bearing sha256"
+  );
+  const freeFirstOut = freeRes.parsedReqObj.request.contents[2].parts[0].functionResponse.response.output;
+  assert.ok(freeFirstOut.length < longToolOut.length, "Free at ceiling must truncate oversized tool output");
+  assert.ok(freeFirstOut.includes("HEAD_MARKER") && freeFirstOut.includes("TAIL_ERROR_MARKER"));
+
+  // Coalescer deduplicates identical concurrent calls
+  const coalescer = planBudgetRuntime.createRequestCoalescer({ ttlMs: 1_000 });
+  let mockCalls = 0;
+  const [c1, c2] = await Promise.all([
+    coalescer.run("req:hash1", async () => {
+      mockCalls += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return { ok: true };
+    }),
+    coalescer.run("req:hash1", async () => {
+      mockCalls += 1;
+      return { ok: true };
+    }),
+  ]);
+  assert.equal(mockCalls, 1);
+  assert.deepEqual(c1, c2);
+
+  // Plan-aware retry backs off instead of retrying on Free 429
+  const freeRetry = planBudgetRuntime.computePlanRetryDecision({ statusCode: 429, attempt: 0, plan: "Free" });
+  assert.equal(freeRetry.shouldRetry, false);
+  assert.ok(freeRetry.delayMs >= 4_000);
+});
+
+test("ALSO: detector treats re-read as non-inefficient for files covered by an active rule", () => {
+  const transcript = [
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-27T11:00:00Z",
+      tool_calls: [{ name: "read_file", args: { Path: "C:/repo/live-state.json" } }],
+    },
+    { step_index: 2, type: "GENERIC", created_at: "2026-12-27T11:00:02Z", content: "v1" },
+    {
+      step_index: 3,
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-27T11:00:05Z",
+      tool_calls: [{ name: "read_file", args: { Path: "C:/repo/live-state.json" } }],
+    },
+    { step_index: 4, type: "GENERIC", created_at: "2026-12-27T11:00:07Z", content: "v1" },
+  ];
+
+  // Without rule coverage -> flagged
+  const withoutRule = detectInefficienciesInTranscript(transcript, { agentId: "det-rule" });
+  assert.equal(withoutRule.filter((f) => f.category === "redundant_file_reread").length, 1);
+
+  // With active rule covering that file -> treated as non-inefficient
+  const withRule = detectInefficienciesInTranscript(transcript, {
+    agentId: "det-rule",
+    activeRules: [
+      {
+        status: "accepted",
+        category: "redundant_file_reread",
+        allowRereadPaths: ["C:/repo/live-state.json"],
+        rule: "Allow re-reading C:/repo/live-state.json to observe live updates.",
+      },
+    ],
+  });
+  assert.equal(withRule.filter((f) => f.category === "redundant_file_reread").length, 0);
+});

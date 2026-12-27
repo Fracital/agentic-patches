@@ -184,6 +184,27 @@ export function detectInefficienciesInTranscript(events, opts = {}) {
     ? opts.allowedPaths.map(normalizePath).filter(Boolean)
     : [];
 
+  // Active learned rules can explicitly exempt specific file paths from redundant_file_reread
+  // (e.g. live state files that must be re-read to observe updates).
+  const activeRulesList = Array.isArray(opts.activeRules) ? opts.activeRules : [];
+  const exemptRereadPaths = new Set();
+  for (const r of activeRulesList) {
+    if (!r || (r.status && r.status !== "accepted")) continue;
+    if (Array.isArray(r.allowRereadPaths)) {
+      for (const p of r.allowRereadPaths) {
+        const norm = normalizePath(p);
+        if (norm) exemptRereadPaths.add(norm);
+      }
+    }
+  }
+  const isRereadExempt = (normPath) => {
+    if (!normPath || exemptRereadPaths.size === 0) return false;
+    for (const ex of exemptRereadPaths) {
+      if (normPath === ex || normPath.startsWith(ex.endsWith("/") ? ex : `${ex}/`)) return true;
+    }
+    return false;
+  };
+
   // 1. repeated_tool_invocation: identical tool + canonicalized args repeated
   const invocationCounts = new Map();
   for (const item of timeline) {
@@ -225,6 +246,7 @@ export function detectInefficienciesInTranscript(events, opts = {}) {
       continue;
     }
     if (READ_TOOLS.has(item.toolName)) {
+      if (isRereadExempt(item.targetPath)) continue;
       const rangeKey = `${item.targetPath}:${unwrapArgValue(item.args?.StartLine ?? "")}:${unwrapArgValue(item.args?.EndLine ?? "")}`;
       if (readPaths.has(rangeKey)) {
         const firstStep = readPaths.get(rangeKey);
@@ -555,10 +577,11 @@ export function computeAgentScorecard(agentId, events, findings, opts = {}) {
 }
 
 /**
- * Apply active learned rules present in an injected system prompt to a subsequent session's
- * planned tool calls so closed-loop learning can be verified deterministically offline:
- * when the prompt contains the learned anti-reread / anti-repeat rule, redundant calls are
- * suppressed before execution so the next turn no longer trips the detector.
+ * OFFLINE SIMULATOR ONLY: models how a compliant agent would behave when an injected
+ * system prompt contains the learned anti-reread / anti-repeat rule.
+ * This proves prompt propagation + detector clearance under compliance; it does NOT
+ * prove live runtime enforcement inside the LLM. For real detector-side rule enforcement,
+ * pass `opts.activeRules` (e.g. `allowRereadPaths`) to `detectInefficienciesInTranscript`.
  */
 export function applyLearnedRulesToSessionEvents(events, injectedPromptText) {
   const prompt = String(injectedPromptText || "");

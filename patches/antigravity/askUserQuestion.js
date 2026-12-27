@@ -15,6 +15,13 @@
 
   const ASK_USER_QUESTION_TOOL_NAME = "ask_user_question";
   const PROTOCOL_MARKER = "[ASK_USER_QUESTION_PROTOCOL]";
+  const QUESTION_ENTRY_KIND = "agent_question";
+  const ANSWER_ENTRY_KIND = "user_question_answer";
+  const AGENT_QUESTION_MARKER = "[AGENT_QUESTION]";
+  const USER_ANSWER_MARKER = "[USER_ANSWER_TO_QUESTION]";
+  const TRANSCRIPT_STORAGE_PREFIX = "agy:ask-user-transcript:v1:";
+  const MAX_TRANSCRIPT_ENTRIES_PER_CONV = 200;
+  let globalTranscriptSeq = 0;
   const DEFAULT_MAX_ROUNDS = 1;
   const HARD_MAX_ROUNDS = 2;
   const MAX_QUESTIONS_PER_CALL = 4;
@@ -243,10 +250,196 @@
     };
   }
 
+  function formatQuestionPromptBlock(questions, opts = {}) {
+    const list = validateQuestions(questions);
+    const source = opts.source ? ` (${String(opts.source).trim()})` : "";
+    if (list.length === 0) return "";
+    const lines = [`${AGENT_QUESTION_MARKER} Question asked by agent${source}`];
+    for (let i = 0; i < list.length; i += 1) {
+      const q = list[i];
+      const header = q.header ? `${q.header}: ` : "";
+      lines.push(`${i + 1}. ${header}${q.question}`);
+      if (Array.isArray(q.options) && q.options.length > 0) {
+        const optLabels = q.options.map((o) => (o.recommended ? `${o.label} (Recommended)` : o.label)).join(" | ");
+        lines.push(`   Options: ${optLabels}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  function formatAnswerPromptBlock(questions, answersMap, opts = {}) {
+    const formatted = formatAnswersForModel(questions, answersMap, opts);
+    if (formatted.skipped) {
+      return `${USER_ANSWER_MARKER} Your answer to agent question\n- (Skipped; proceed with recommended defaults)`;
+    }
+    const lines = [`${USER_ANSWER_MARKER} Your answer to agent question`];
+    for (const a of formatted.answers) {
+      const label = a.header || a.question || a.id;
+      const customTag = a.kind === "custom" ? " (custom)" : "";
+      lines.push(`- ${label}: ${a.answer}${customTag}`);
+    }
+    return lines.join("\n");
+  }
+
+  function classifyTranscriptMessage(msg) {
+    if (!msg || typeof msg !== "object") return "user_typed";
+    if (msg.kind === QUESTION_ENTRY_KIND) return QUESTION_ENTRY_KIND;
+    if (msg.kind === ANSWER_ENTRY_KIND) return ANSWER_ENTRY_KIND;
+    const text = String(msg.text ?? msg.content ?? "");
+    if (text.includes(AGENT_QUESTION_MARKER)) return QUESTION_ENTRY_KIND;
+    if (text.includes(USER_ANSWER_MARKER)) return ANSWER_ENTRY_KIND;
+    return "user_typed";
+  }
+
+  function createTranscriptEntry({
+    kind = QUESTION_ENTRY_KIND,
+    id = "",
+    conversationId = "",
+    questions = [],
+    answers = {},
+    skipped = false,
+    source = "tool",
+    timestamp = "",
+    seq = null,
+  } = {}) {
+    const normKind = kind === ANSWER_ENTRY_KIND ? ANSWER_ENTRY_KIND : QUESTION_ENTRY_KIND;
+    const safeSeq = Number.isFinite(Number(seq)) && Number(seq) > 0 ? Math.floor(Number(seq)) : ++globalTranscriptSeq;
+    if (safeSeq > globalTranscriptSeq) globalTranscriptSeq = safeSeq;
+    const validQs = validateQuestions(questions);
+    const text =
+      normKind === QUESTION_ENTRY_KIND
+        ? formatQuestionPromptBlock(validQs, { source })
+        : formatAnswerPromptBlock(validQs, answers, { skipped });
+    return {
+      kind: normKind,
+      id: String(id || "").trim(),
+      conversationId: String(conversationId || "").trim().toLowerCase(),
+      source: String(source || "tool").trim(),
+      skipped: Boolean(skipped),
+      seq: safeSeq,
+      timestamp: timestamp || new Date().toISOString(),
+      questions: validQs,
+      answers: normKind === ANSWER_ENTRY_KIND ? JSON.parse(JSON.stringify(answers || {})) : null,
+      text,
+      label:
+        normKind === QUESTION_ENTRY_KIND
+          ? "Question asked by agent"
+          : "Your answer to agent question",
+    };
+  }
+
+  function resolveTranscriptStorage(storage) {
+    if (storage && typeof storage.getItem === "function" && typeof storage.setItem === "function") {
+      return storage;
+    }
+    try {
+      if (typeof window !== "undefined" && window.localStorage && typeof window.localStorage.getItem === "function") {
+        return window.localStorage;
+      }
+    } catch {}
+    return null;
+  }
+
+  function loadTranscriptEntries(conversationId, storage = null) {
+    const st = resolveTranscriptStorage(storage);
+    const cid = String(conversationId || "").trim().toLowerCase();
+    if (!st || !cid) return [];
+    try {
+      const raw = st.getItem(`${TRANSCRIPT_STORAGE_PREFIX}${cid}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function persistTranscriptEntry(entry, storage = null) {
+    const st = resolveTranscriptStorage(storage);
+    const cid = String(entry?.conversationId || "").trim().toLowerCase();
+    if (!st || !cid || !entry || !entry.id) return false;
+    const existing = loadTranscriptEntries(cid, st);
+    if (existing.some((e) => e && e.id === entry.id && e.kind === entry.kind)) {
+      return true;
+    }
+    const next = [...existing, entry].sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
+    const bounded = next.slice(-MAX_TRANSCRIPT_ENTRIES_PER_CONV);
+    try {
+      st.setItem(`${TRANSCRIPT_STORAGE_PREFIX}${cid}`, JSON.stringify(bounded));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function renderTranscriptEntryElement(entry) {
+    if (typeof document === "undefined" || !entry || typeof entry !== "object") return null;
+    const isQ = entry.kind === QUESTION_ENTRY_KIND;
+    const card = document.createElement("div");
+    card.setAttribute("role", "note");
+    card.setAttribute("data-agy-own", "1");
+    card.setAttribute("data-agy-ask-user-transcript", "1");
+    card.setAttribute("data-agy-message-kind", isQ ? QUESTION_ENTRY_KIND : ANSWER_ENTRY_KIND);
+    card.setAttribute("data-question-request-id", String(entry.id || ""));
+    if (entry.conversationId) {
+      card.setAttribute("data-question-conversation-id", String(entry.conversationId));
+    }
+    card.className = isQ
+      ? "agy-ask-user-transcript-card agy-ask-user-transcript-question rounded-lg border border-border bg-card/80 px-3 py-2 my-1.5 text-sm"
+      : "agy-ask-user-transcript-card agy-ask-user-transcript-answer rounded-lg border border-primary/40 bg-secondary/70 px-3 py-2 my-1.5 text-sm";
+
+    const badge = document.createElement("div");
+    badge.className = isQ
+      ? "agy-ask-user-transcript-label text-xs font-semibold uppercase tracking-wide opacity-80 mb-1"
+      : "agy-ask-user-transcript-label text-xs font-semibold uppercase tracking-wide text-primary mb-1";
+    badge.textContent = isQ ? "Question asked by agent" : "Your answer to agent question";
+    card.appendChild(badge);
+
+    const body = document.createElement("div");
+    body.className = "agy-ask-user-transcript-body whitespace-pre-wrap text-sm";
+    body.textContent = String(entry.text || "")
+      .replace(/^\[(?:AGENT_QUESTION|USER_ANSWER_TO_QUESTION)\][^\n]*\n?/, "")
+      .trim();
+    card.appendChild(body);
+    return card;
+  }
+
+  function appendTranscriptEntryToDom(entry, containerEl = null) {
+    if (typeof document === "undefined" || !entry || !entry.id) return null;
+    const host =
+      containerEl ||
+      document.querySelector?.("[data-agy-ask-user-transcript-log='1']") ||
+      document.querySelector?.("main, [role='log']") ||
+      null;
+    if (!host || typeof host.appendChild !== "function") return null;
+    if (typeof host.querySelector === "function") {
+      const existing = host.querySelector(
+        `[data-agy-ask-user-transcript="1"][data-question-request-id="${entry.id}"][data-agy-message-kind="${entry.kind}"]`
+      );
+      if (existing) return existing;
+    }
+    const el = renderTranscriptEntryElement(entry);
+    if (el) host.appendChild(el);
+    return el;
+  }
+
   function buildResumedGeminiRequest(origReqObj, functionCall, answersPayload) {
     const cloned = JSON.parse(JSON.stringify(origReqObj || {}));
     const target = cloned.request && typeof cloned.request === "object" ? cloned.request : cloned;
     if (!Array.isArray(target.contents)) target.contents = [];
+    const qs = functionCall?.args?.questions || [];
+    const ansMap = Object.create(null);
+    if (answersPayload && Array.isArray(answersPayload.answers)) {
+      for (const a of answersPayload.answers) {
+        if (a && a.id) ansMap[a.id] = { kind: a.kind || "preset", value: a.answer };
+      }
+    }
+    const visibleTranscript = {
+      questionKind: QUESTION_ENTRY_KIND,
+      answerKind: ANSWER_ENTRY_KIND,
+      questionBlock: formatQuestionPromptBlock(qs, { source: "tool" }),
+      answerBlock: formatAnswerPromptBlock(qs, ansMap, { skipped: Boolean(answersPayload?.skipped) }),
+    };
     const fcPart = {
       ...(functionCall?.thoughtSignature ? { thoughtSignature: functionCall.thoughtSignature } : {}),
       functionCall: {
@@ -259,7 +452,10 @@
       functionResponse: {
         ...(functionCall?.id ? { id: functionCall.id } : {}),
         name: ASK_USER_QUESTION_TOOL_NAME,
-        response: answersPayload || { skipped: true, answers: [] },
+        response: {
+          ...(answersPayload || { skipped: true, answers: [] }),
+          visibleTranscript,
+        },
       },
     };
     target.contents.push({ role: "model", parts: [fcPart] });
@@ -341,10 +537,34 @@
       : DEFAULT_MAX_UNACKED_LIFETIME_MS;
     const pending = new Map();
     const roundsByConv = new Map();
+    const transcriptByConv = new Map();
     let seq = 0;
+    let transcriptSeq = 0;
 
     function normConv(cid) {
       return String(cid || "").trim().toLowerCase() || "__global__";
+    }
+
+    function recordTranscriptEntry(entry) {
+      if (!entry || typeof entry !== "object") return null;
+      const cid = normConv(entry.conversationId);
+      let list = transcriptByConv.get(cid);
+      if (!list) {
+        list = [];
+        transcriptByConv.set(cid, list);
+      }
+      if (!list.some((e) => e.id === entry.id && e.kind === entry.kind)) {
+        list.push(entry);
+        if (list.length > MAX_TRANSCRIPT_ENTRIES_PER_CONV) {
+          list.splice(0, list.length - MAX_TRANSCRIPT_ENTRIES_PER_CONV);
+        }
+      }
+      return entry;
+    }
+
+    function getTranscript(conversationId) {
+      const list = transcriptByConv.get(normConv(conversationId));
+      return list ? list.map((e) => ({ ...e })) : [];
     }
 
     function getRounds(conversationId) {
@@ -429,6 +649,15 @@
         },
         resolve: resolveFn,
       });
+      const qEntry = createTranscriptEntry({
+        kind: QUESTION_ENTRY_KIND,
+        id,
+        conversationId: String(conversationId || "").trim().toLowerCase(),
+        questions: valid,
+        source: "tool",
+        seq: ++transcriptSeq,
+      });
+      recordTranscriptEntry(qEntry);
       return { id, questions: valid, round: curRounds + 1, maxRounds, promise };
     }
 
@@ -500,6 +729,17 @@
       entry.unackedTimer = null;
       pending.delete(key);
       const formatted = formatAnswersForModel(entry.questions, answers, { skipped });
+      const aEntry = createTranscriptEntry({
+        kind: ANSWER_ENTRY_KIND,
+        id: key,
+        conversationId: entry.conversationId,
+        questions: entry.questions,
+        answers,
+        skipped,
+        source: "tool",
+        seq: ++transcriptSeq,
+      });
+      recordTranscriptEntry(aEntry);
       entry.resolve(formatted);
       return { ok: true, id: key, result: formatted };
     }
@@ -527,6 +767,8 @@
       ack,
       submitAnswer,
       cancelPending,
+      getTranscript,
+      recordTranscriptEntry,
     };
   }
 
@@ -1034,6 +1276,16 @@
       submitted = true;
       // Mark completed BEFORE closing so no poll tick can race-reopen while POST is in flight.
       markCompletedQuestionId(id);
+      const ansEntry = createTranscriptEntry({
+        kind: ANSWER_ENTRY_KIND,
+        id,
+        conversationId: convIdNorm,
+        questions: valid,
+        answers,
+        skipped: false,
+      });
+      persistTranscriptEntry(ansEntry);
+      appendTranscriptEntryToDom(ansEntry);
       closeAskUserQuestionPicker();
       if (typeof onSubmit === "function") {
         onSubmit({ id, answers, skipped: false, currentIdx, formatted: formatAnswersForModel(valid, answers, { skipped: false }) });
@@ -1044,6 +1296,16 @@
       if (submitted) return;
       submitted = true;
       markCompletedQuestionId(id);
+      const skipEntry = createTranscriptEntry({
+        kind: ANSWER_ENTRY_KIND,
+        id,
+        conversationId: convIdNorm,
+        questions: valid,
+        answers: {},
+        skipped: true,
+      });
+      persistTranscriptEntry(skipEntry);
+      appendTranscriptEntryToDom(skipEntry);
       closeAskUserQuestionPicker();
       if (typeof onSkip === "function") {
         onSkip({ id, answers: {}, skipped: true, formatted: formatAnswersForModel(valid, {}, { skipped: true }) });
@@ -1272,6 +1534,14 @@
     };
 
     renderBody();
+    const qEntry = createTranscriptEntry({
+      kind: QUESTION_ENTRY_KIND,
+      id,
+      conversationId: convIdNorm,
+      questions: valid,
+    });
+    persistTranscriptEntry(qEntry);
+    appendTranscriptEntryToDom(qEntry);
     const mountParent = document.body || anchorEl?.parentNode || null;
     mountParent?.appendChild?.(pop);
     document.addEventListener?.("keydown", onKeyDown, true);
@@ -1474,6 +1744,10 @@
   return {
     ASK_USER_QUESTION_TOOL_NAME,
     PROTOCOL_MARKER,
+    QUESTION_ENTRY_KIND,
+    ANSWER_ENTRY_KIND,
+    AGENT_QUESTION_MARKER,
+    USER_ANSWER_MARKER,
     DEFAULT_MAX_ROUNDS,
     HARD_MAX_ROUNDS,
     DEFAULT_PENDING_TIMEOUT_MS,
@@ -1486,6 +1760,14 @@
     isAskUserToolName,
     extractAskUserFunctionCallsFromGeminiPayload,
     formatAnswersForModel,
+    formatQuestionPromptBlock,
+    formatAnswerPromptBlock,
+    classifyTranscriptMessage,
+    createTranscriptEntry,
+    loadTranscriptEntries,
+    persistTranscriptEntry,
+    renderTranscriptEntryElement,
+    appendTranscriptEntryToDom,
     buildResumedGeminiRequest,
     appendAskUserPromptText,
     injectAskUserQuestionIntoGeminiRequest,

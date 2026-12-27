@@ -20,6 +20,7 @@ const askUserQuestion = require("./askUserQuestion.js");
 const freebuffProvider = require("./freebuffProvider.js");
 const realBrowserAuth = require("./realBrowserAuth.js");
 const systemPromptPreamble = require("./systemPromptPreamble.js");
+const planBudgetRuntime = require("./planBudgetRuntime.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedCosBridge = null;
@@ -12186,24 +12187,37 @@ class AccountProxyManager {
         const status = this.getStatus();
         const activeName = status.activeProfile || "default";
         const activeProf = (status.profiles || []).find((p) => p.name === activeName) || null;
-        const plan =
-          (activeProf && activeProf.plan) ||
-          (cfg.accountPlans && (cfg.accountPlans[activeName] || cfg.accountPlans.default)) ||
-          "undetected";
         const cfgDir = getAgenticConfigDir();
-        let pbState = {};
-        try {
-          pbState = JSON.parse(fs.readFileSync(path.join(cfgDir, "plan-budget-state.json"), "utf8")) || {};
-        } catch {}
-        const effectivePlan = pbState?.planOverride?.plan || plan;
+        const pbState = planBudgetRuntime.readJsonSafe(path.join(cfgDir, "plan-budget-state.json")) || {};
+        const appStoragePath = planBudgetRuntime.getDefaultAppStoragePath();
+        const appStorage = planBudgetRuntime.readJsonSafe(appStoragePath);
+        const resolved = planBudgetRuntime.resolveAccountPlan({
+          cfg,
+          pbState,
+          appStorage,
+          appStoragePath,
+          configPath: path.join(cfgDir, "config.json"),
+          stateDir: this.stateDir,
+          email: activeProf?.email || null,
+          activeProfile: activeName,
+          activeProfilePlan: activeProf?.plan || null,
+        });
+        const coalescer = this.planRequestCoalescer || null;
         const payload = {
           ok: true,
           activeProfile: activeName,
-          plan: effectivePlan,
-          source: pbState?.planOverride?.plan ? "explicit_override" : activeProf?.plan ? "account_proxy_status" : cfg.accountPlans ? "config_account_plans" : "none",
+          account: resolved.account || null,
+          plan: resolved.plan,
+          confidence: resolved.confidence,
+          inferred: resolved.inferred,
+          source: resolved.source,
+          missingAccountKey: resolved.missingAccountKey || null,
+          savingsIntensity: planBudgetRuntime.getSavingsIntensityForPlan(resolved.plan),
+          evidence: resolved.evidence,
           accountPlans: cfg.accountPlans || {},
           quotaCachePresent: Boolean(this.quotaCache?.data),
           budgetOverrides: pbState?.budgetOverrides || {},
+          coalescerStats: coalescer ? coalescer.stats() : null,
         };
         res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
         res.end(JSON.stringify(payload));
@@ -12433,6 +12447,67 @@ class AccountProxyManager {
           parsedReqObj = preambleRes.parsed;
           parsedGenerateObj = parsedReqObj;
           bodyWasRewritten = true;
+        }
+      }
+      // FIX 3: Wire plan-gated usage-saving mechanisms into the live generate-request path.
+      // Fail-open & inert by default when the plan is undetected (byte-identical to baseline).
+      if (parsedReqObj) {
+        try {
+          const cfgForBudget = typeof this.getAgenticConfig === "function" ? this.getAgenticConfig() : {};
+          const statusForBudget =
+            this.profiles && typeof this.getStatus === "function"
+              ? this.getStatus()
+              : { activeProfile: "default", profiles: [] };
+          const activeNameForBudget = statusForBudget.activeProfile || "default";
+          const activeProfForBudget =
+            (statusForBudget.profiles || []).find((p) => p.name === activeNameForBudget) || null;
+          const cfgDirForBudget = getAgenticConfigDir();
+          const pbStateForBudget =
+            planBudgetRuntime.readJsonSafe(path.join(cfgDirForBudget, "plan-budget-state.json")) || {};
+          const appStoragePathForBudget = planBudgetRuntime.getDefaultAppStoragePath();
+          const resolvedPlanForBudget = planBudgetRuntime.resolveAccountPlan({
+            cfg: cfgForBudget,
+            pbState: pbStateForBudget,
+            appStorage: planBudgetRuntime.readJsonSafe(appStoragePathForBudget),
+            appStoragePath: appStoragePathForBudget,
+            configPath: path.join(cfgDirForBudget, "config.json"),
+            stateDir: this.stateDir,
+            email: activeProfForBudget?.email || null,
+            activeProfile: activeNameForBudget,
+            activeProfilePlan: activeProfForBudget?.plan || null,
+          });
+          if (!this.planRequestCoalescer) {
+            this.planRequestCoalescer = planBudgetRuntime.createRequestCoalescer({ ttlMs: 2_000 });
+          }
+          if (!this.planSeenToolCaches) {
+            this.planSeenToolCaches = new Map();
+          }
+          const convKey = conversationId || "__default__";
+          let seenToolCache = this.planSeenToolCaches.get(convKey);
+          if (!seenToolCache) {
+            seenToolCache = new Map();
+            this.planSeenToolCaches.set(convKey, seenToolCache);
+          }
+          const budgetApplyRes = planBudgetRuntime.applyPlanBudgetToGenerateRequest({
+            parsedReqObj,
+            reqBody,
+            planStatus: resolvedPlanForBudget,
+            budgetOverrides: pbStateForBudget?.budgetOverrides || null,
+            utilizationFraction: 0,
+            primaryModel: cleanRequestModel || planBudgetRuntime.DEFAULT_PRIMARY_MODEL,
+            seenToolCache,
+          });
+          if (budgetApplyRes.changed) {
+            reqBody = budgetApplyRes.reqBody;
+            parsedReqObj = budgetApplyRes.parsedReqObj;
+            parsedGenerateObj = parsedReqObj;
+            bodyWasRewritten = true;
+          }
+        } catch (budgetErr) {
+          // Fail-open: never break a live generate request if budget hook errors.
+          try {
+            console.error("[accountProxy] planBudgetRuntime error:", budgetErr?.message || budgetErr);
+          } catch {}
         }
       }
       const requestRole = /orchestrator/i.test(cleanRequestModel) ||
@@ -14852,7 +14927,36 @@ class AccountProxyManager {
           transientBurstMs <= 3_000
       );
       const prevShortRetries = transientRetried.get(profileName) || 0;
+      let planRetryAllowed = true;
+      let planRetryDelayMs = null;
+      if (attempt.statusCode === 429 || attempt.statusCode === 529) {
+        try {
+          const cfgRetry = this.getAgenticConfig();
+          const pbRetry =
+            planBudgetRuntime.readJsonSafe(path.join(getAgenticConfigDir(), "plan-budget-state.json")) || {};
+          const appStoragePathRetry = planBudgetRuntime.getDefaultAppStoragePath();
+          const resolvedRetryPlan = planBudgetRuntime.resolveAccountPlan({
+            cfg: cfgRetry,
+            pbState: pbRetry,
+            appStorage: planBudgetRuntime.readJsonSafe(appStoragePathRetry),
+            appStoragePath: appStoragePathRetry,
+            stateDir: this.stateDir,
+            activeProfile: profileName,
+          });
+          if (resolvedRetryPlan.plan && resolvedRetryPlan.plan !== "undetected") {
+            const decision = planBudgetRuntime.computePlanRetryDecision({
+              statusCode: attempt.statusCode,
+              attempt: prevShortRetries,
+              plan: resolvedRetryPlan.plan,
+              retryAfterMs: quotaResetInfo?.delayMs || transientBurstMs || 0,
+            });
+            planRetryAllowed = decision.shouldRetry;
+            planRetryDelayMs = decision.delayMs;
+          }
+        } catch {}
+      }
       const canRetrySameAccount =
+        planRetryAllowed &&
         (isShortRateLimit || isTransient503Burst) &&
         (this.autoSwitch || quotaResetInfo !== null || isTransient503Burst) &&
         // Fail over to another healthy account instead of sleeping on this one.
@@ -14860,7 +14964,10 @@ class AccountProxyManager {
         prevShortRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
 
       if (canRetrySameAccount) {
-        const backoffMs = computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs);
+        const backoffMs =
+          planRetryDelayMs !== null
+            ? Math.max(planRetryDelayMs, computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs))
+            : computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs);
         transientRetried.set(profileName, prevShortRetries + 1);
         this.recordDebugError({
           conversationId: requestConversationId,

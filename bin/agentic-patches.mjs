@@ -48,6 +48,7 @@ import {
 import {
   clearPlanOverride,
   detectPlan,
+  getDefaultAppStoragePath,
   getPlanStatus,
   setPlanOverride,
 } from "../core/plan-detector.mjs";
@@ -868,7 +869,7 @@ async function cmdPlan(argv) {
   const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
   const stateDir = getFlagValue(rest, "--state-dir") || undefined;
   const email = getFlagValue(rest, "--email") || undefined;
-  const appStoragePath = getFlagValue(rest, "--app-storage") || undefined;
+  const appStoragePath = getFlagValue(rest, "--app-storage") || getDefaultAppStoragePath();
 
   if (sub === "detect") {
     console.log(JSON.stringify(detectPlan({ configDir, stateDir, email, appStoragePath }), null, 2));
@@ -881,6 +882,9 @@ async function cmdPlan(argv) {
       JSON.stringify(
         {
           ok: true,
+          resolutionSource: planStatus.source,
+          account: planStatus.account || null,
+          confidence: planStatus.confidence,
           plan: planStatus,
           savingsIntensity: budgetStatus.savingsIntensity,
           budget: budgetStatus.budget,

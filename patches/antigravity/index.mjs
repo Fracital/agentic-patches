@@ -43,6 +43,7 @@ const RUNTIME_ASSETS = [
   "swarm.css",
   "mainLive.js",
   "accountProxy.js",
+  "planBudgetRuntime.js",
   "systemPromptPreamble.js",
   "toolCompat.js",
   "chatgptCos.js",

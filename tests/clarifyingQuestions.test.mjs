@@ -2444,3 +2444,101 @@ test("AskUserQuestion auto-continue: regular single-select option auto-advances/
     assert.notEqual(submitted.formatted.answers[0].answer, "Other");
   }
 });
+
+test("AskUserQuestion visible Q&A trail: question & answer appear in order, distinguish 3 message kinds, support custom & MCP paths, and persist across reload", () => {
+  const auq = require(ASK_PATH);
+  assert.equal(typeof auq.createTranscriptEntry, "function");
+  assert.equal(typeof auq.classifyTranscriptMessage, "function");
+  assert.equal(typeof auq.formatQuestionPromptBlock, "function");
+  assert.equal(typeof auq.formatAnswerPromptBlock, "function");
+  assert.equal(typeof auq.persistTranscriptEntry, "function");
+  assert.equal(typeof auq.loadTranscriptEntries, "function");
+  assert.equal(typeof auq.renderTranscriptEntryElement, "function");
+
+  const questions = [
+    {
+      id: "q1",
+      header: "Storage",
+      question: "Which backend?",
+      multiSelect: false,
+      options: [
+        { label: "SQLite", recommended: true },
+        { label: "Postgres", recommended: false },
+      ],
+    },
+  ];
+
+  // 1. Format & classify: unambiguous 3-way distinction
+  const qText = auq.formatQuestionPromptBlock(questions, { source: "tool" });
+  const aTextPreset = auq.formatAnswerPromptBlock(questions, { q1: { kind: "preset", value: "SQLite" } });
+  const aTextCustom = auq.formatAnswerPromptBlock(questions, { q1: { kind: "custom", value: "DuckDB local" } });
+  assert.ok(qText.includes(auq.AGENT_QUESTION_MARKER));
+  assert.ok(qText.includes("Which backend?"));
+  assert.ok(aTextPreset.includes(auq.USER_ANSWER_MARKER));
+  assert.ok(aTextPreset.includes("SQLite"));
+  assert.ok(aTextCustom.includes("DuckDB local"));
+
+  assert.equal(auq.classifyTranscriptMessage({ text: qText }), "agent_question");
+  assert.equal(auq.classifyTranscriptMessage({ text: aTextCustom }), "user_question_answer");
+  assert.equal(auq.classifyTranscriptMessage({ text: "hello, please refactor auth.js" }), "user_typed");
+
+  // 2. Ordered persistence across reload (mock storage)
+  const kv = new Map();
+  const mockStorage = {
+    getItem: (k) => (kv.has(k) ? kv.get(k) : null),
+    setItem: (k, v) => kv.set(k, String(v)),
+  };
+  const qEntry = auq.createTranscriptEntry({
+    kind: auq.QUESTION_ENTRY_KIND,
+    id: "auq_vis_1",
+    conversationId: "conv-vis-1",
+    questions,
+    source: "mcp",
+    seq: 1,
+    timestamp: "2026-12-27T19:00:00.000Z",
+  });
+  const aEntry = auq.createTranscriptEntry({
+    kind: auq.ANSWER_ENTRY_KIND,
+    id: "auq_vis_1",
+    conversationId: "conv-vis-1",
+    questions,
+    answers: { q1: { kind: "custom", value: "DuckDB local" } },
+    source: "mcp",
+    seq: 2,
+    timestamp: "2026-12-27T19:00:05.000Z",
+  });
+  auq.persistTranscriptEntry(qEntry, mockStorage);
+  auq.persistTranscriptEntry(aEntry, mockStorage);
+  // Idempotent duplicate write does not duplicate in history
+  auq.persistTranscriptEntry(qEntry, mockStorage);
+
+  const reloaded = auq.loadTranscriptEntries("conv-vis-1", mockStorage);
+  assert.equal(reloaded.length, 2, "reload must restore exact Q and A entries without duplicates");
+  assert.equal(reloaded[0].kind, "agent_question");
+  assert.equal(reloaded[1].kind, "user_question_answer");
+  assert.ok(reloaded[0].seq < reloaded[1].seq, "question must precede answer");
+
+  // 3. In-memory createQuestionState records Q when asked and A when answered (in order)
+  const st = auq.createQuestionState({ timeoutMs: 2000 });
+  const created = st.createPending({ conversationId: "conv-state-1", questions });
+  const afterAsk = st.getTranscript("conv-state-1");
+  assert.equal(afterAsk.length, 1);
+  assert.equal(afterAsk[0].kind, "agent_question");
+  st.submitAnswer({ id: created.id, answers: { q1: { kind: "preset", value: "Postgres" } }, skipped: false });
+  const afterAnswer = st.getTranscript("conv-state-1");
+  assert.equal(afterAnswer.length, 2);
+  assert.equal(afterAnswer[0].kind, "agent_question");
+  assert.equal(afterAnswer[1].kind, "user_question_answer");
+  assert.ok(afterAnswer[1].text.includes("Postgres"));
+
+  // 4. buildResumedGeminiRequest attaches visibleTranscript while preserving functionCall/functionResponse
+  const resumed = auq.buildResumedGeminiRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "start" }] }] } },
+    { id: "fc_1", name: "ask_user_question", args: { questions } },
+    auq.formatAnswersForModel(questions, { q1: { kind: "preset", value: "Postgres" } })
+  );
+  const frPart = resumed.request.contents[2].parts[0].functionResponse;
+  assert.ok(frPart.response.visibleTranscript, "resumed request must carry visibleTranscript audit block");
+  assert.ok(frPart.response.visibleTranscript.questionBlock.includes(auq.AGENT_QUESTION_MARKER));
+  assert.ok(frPart.response.visibleTranscript.answerBlock.includes(auq.USER_ANSWER_MARKER));
+});
