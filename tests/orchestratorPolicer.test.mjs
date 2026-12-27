@@ -337,8 +337,14 @@ test("runPolicerSweep enforces replacement cap, live-worker cap, unsafe-context 
   const ws = makeTempWorkspace();
   const now = Date.UTC(2026, 11, 27, 8, 0, 0);
   try {
-    // Make workspace read-only to test graceful ledger write failure.
-    fs.chmodSync(ws, 0o555);
+    // Make ledger unwritable to test graceful ledger write failure.
+    // On Windows/NTFS, chmodSync(dir, 0o555) does not block creating files inside a directory,
+    // so place a directory at AGENT_MISTAKES.md (triggering EISDIR) on win32.
+    if (process.platform === "win32") {
+      fs.mkdirSync(path.join(ws, "AGENT_MISTAKES.md"));
+    } else {
+      fs.chmodSync(ws, 0o555);
+    }
     const roSweep = policer.runPolicerSweep(
       {
         nowMs: now,

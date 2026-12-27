@@ -16,5 +16,9 @@
   "tests/modelSwitcher.test.mjs",
   "tests/accountProxy.test.mjs",
   "tests/accountProxyRouting.test.mjs",
-  "tests/electronChatMcp.test.mjs"
+  "tests/electronChatMcp.test.mjs",
+  "tests/orchestratorPolicer.test.mjs",
+  "tests/surfaceBackgrounds.test.mjs",
+  "tests/systemPromptPreamble.test.mjs",
+  "tests/uiBugsBatch.test.mjs"
 ]
