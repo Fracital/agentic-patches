@@ -1912,7 +1912,7 @@
       mixInt(p.inCooldown ? 1 : 0);
       mixInt(p.inCooldown ? Math.floor((Number(p.cooldownRemainingSec) || 0) / 30) : 0);
       mixStr(getProfileQuotaLine(p.name) || "");
-      mixStr(getProfileRingSig(p.name));
+      mixStr(getProfileRingSig(p));
     }
 
     const mmAccts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts : [];
@@ -4868,30 +4868,58 @@
     return cachedUsageAccountMap;
   }
 
-  function getProfileRingBuckets(profileName) {
-    const acct = profileName ? getUsageAccountMap().byExactName.get(profileName) || null : null;
+  function findUsageAccountForProfile(profileOrName, email = "") {
+    const name =
+      profileOrName && typeof profileOrName === "object"
+        ? String(profileOrName.name || "")
+        : String(profileOrName || "");
+    const rawEmail =
+      profileOrName && typeof profileOrName === "object"
+        ? String(profileOrName.email || email || "")
+        : String(email || "");
+    const map = getUsageAccountMap();
+    if (name && map.byExactName.has(name)) return map.byExactName.get(name);
+    const lName = name.trim().toLowerCase();
+    if (lName && map.byLowerName.has(lName)) return map.byLowerName.get(lName);
+    const lEmail = rawEmail.trim().toLowerCase();
+    if (lEmail && map.byLowerEmail.has(lEmail)) return map.byLowerEmail.get(lEmail);
+    return null;
+  }
+
+  function getProfileRingBuckets(profileOrName, email = "") {
+    const acct = findUsageAccountForProfile(profileOrName, email);
     return RING_COLUMNS.map((col) => ({ col, bucket: acct ? findRingBucket(acct, col) : null }));
   }
 
-  function getProfileRingSig(profileName) {
-    return getProfileRingBuckets(profileName)
+  function getProfileRingSig(profileOrName, email = "") {
+    return getProfileRingBuckets(profileOrName, email)
       .map(({ bucket }) => {
-        const frac = bucket && !bucket.disabled ? bucket.remainingFraction : null;
+        if (!bucket) return "-";
+        if (bucket.disabled) return "0d";
+        const frac = bucket.remainingFraction;
         return typeof frac === "number" ? Math.round(frac * 100) : "-";
       })
       .join(",");
   }
 
   function buildRingEl(col, bucket) {
-    const frac = bucket && !bucket.disabled && typeof bucket.remainingFraction === "number" ? bucket.remainingFraction : null;
+    const isDisabledGated = Boolean(bucket && bucket.disabled);
+    const frac = isDisabledGated
+      ? 0
+      : bucket && typeof bucket.remainingFraction === "number"
+        ? bucket.remainingFraction
+        : null;
     const st = ringStateForFraction(frac);
     const wrap = document.createElement("span");
-    wrap.className = `agy-ring agy-ring--${st.level}`;
+    const isEmpty = st.known && st.pct === 0;
+    wrap.className = `agy-ring agy-ring--${st.level}${isEmpty ? " agy-ring--empty" : ""}`;
     wrap.dataset.ringId = col.id;
     const reset = st.known ? formatResetShort(bucket?.resetTime) : "";
-    const tip = st.known
-      ? `${col.title}: ${st.pct}% left${reset ? `, resets in ${reset}` : ""}`
-      : `${col.title}: quota unknown`;
+    const tip = isDisabledGated
+      ? `${col.title}: 0% left (weekly limit reached${reset ? `, resets in ${reset}` : ""})`
+      : st.known
+        ? `${col.title}: ${st.pct}% left${reset ? `, resets in ${reset}` : ""}`
+        : `${col.title}: quota unknown`;
     wrap.title = tip;
     wrap.setAttribute("aria-label", tip);
     const NS = "http://www.w3.org/2000/svg";
@@ -5589,7 +5617,7 @@
 
     const rings = document.createElement("span");
     rings.className = "agy-acct-rings";
-    for (const { col, bucket } of getProfileRingBuckets(profile.name)) {
+    for (const { col, bucket } of getProfileRingBuckets(profile)) {
       rings.appendChild(buildRingEl(col, bucket));
     }
     row.appendChild(rings);
@@ -6742,7 +6770,7 @@
       cdBucket,
       p.suspended ? "1" : "0",
       getProfileQuotaLine(p.name) || "",
-      getProfileRingSig(p.name),
+      getProfileRingSig(p),
     ].join(":");
   }
 
@@ -15805,7 +15833,7 @@ const OPENCODE_LOGO_SVG =
 
     const sigParts = [
       agyProfiles
-        .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? 1 : 0}:${getProfileRingSig(p.name)}`)
+        .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? 1 : 0}:${getProfileRingSig(p)}`)
         .join(","),
       sortedMm
         .map((a) => `${a.id}:${a.plan || ""}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Number(a.cooldownUntilMs) > 0 ? 1 : 0}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
@@ -15857,7 +15885,7 @@ const OPENCODE_LOGO_SVG =
       if (agyProfiles.length > 0) {
         matrix.appendChild(buildUsageSectionHead("Antigravity", ["G 5h", "G Wk", "C 5h", "C Wk"], "agy-usage-cols-4"));
         for (const p of agyProfiles) {
-          const buckets = getProfileRingBuckets(p.name);
+          const buckets = getProfileRingBuckets(p);
           const cells = buckets.map(({ col, bucket }) =>
             buildQuotaCell(
               bucket && !bucket.disabled ? bucket : null,

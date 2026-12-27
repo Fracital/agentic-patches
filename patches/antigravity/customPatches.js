@@ -1389,13 +1389,7 @@ function registerIpcHandlers(mgr) {
         if (!remoteVal && !localVal) {
           throw remoteRes.reason || localRes.reason || new Error("Usage unavailable");
         }
-        if (!remoteVal) return localVal;
-        if (!localVal) return remoteVal;
-        return {
-          ...localVal,
-          ...remoteVal,
-          claudeUsage: remoteVal.claudeUsage || localVal.claudeUsage || null,
-        };
+        return mergeRemoteAndLocalUsage(remoteVal, localVal);
       },
       "agy-account:switch": async (event, name, opts) => {
         const { client } = getRemoteContextForSender(event?.sender);
@@ -3504,3 +3498,55 @@ function attachHubPatches(win, hubContents) {
     onLoad();
   }
 }
+
+function mergeRemoteAndLocalUsage(remoteVal, localVal) {
+  if (!remoteVal) return localVal;
+  if (!localVal) return remoteVal;
+  const hasLiveGroups = (acct) =>
+    Boolean(acct && !acct.error && Array.isArray(acct.groups) && acct.groups.length > 0);
+  const keyFor = (acct) => {
+    const email = String(acct?.email || "").trim().toLowerCase();
+    if (email) return `email:${email}`;
+    const name = String(acct?.name || "").trim().toLowerCase();
+    return name ? `name:${name}` : "";
+  };
+  const merged = [];
+  const idxByKey = new Map();
+  const upsert = (acct, preferIncoming) => {
+    if (!acct || typeof acct !== "object") return;
+    const key = keyFor(acct);
+    if (!key) {
+      merged.push(acct);
+      return;
+    }
+    if (!idxByKey.has(key)) {
+      idxByKey.set(key, merged.length);
+      merged.push(acct);
+      return;
+    }
+    const idx = idxByKey.get(key);
+    const prev = merged[idx];
+    const prevLive = hasLiveGroups(prev);
+    const nextLive = hasLiveGroups(acct);
+    if (nextLive && !prevLive) {
+      merged[idx] = acct;
+    } else if (prevLive && !nextLive) {
+      merged[idx] = prev;
+    } else if (preferIncoming) {
+      merged[idx] = acct;
+    }
+  };
+  if (Array.isArray(localVal.accounts)) {
+    for (const a of localVal.accounts) upsert(a, false);
+  }
+  if (Array.isArray(remoteVal.accounts)) {
+    for (const a of remoteVal.accounts) upsert(a, true);
+  }
+  return {
+    ...localVal,
+    ...remoteVal,
+    accounts: merged,
+    claudeUsage: remoteVal.claudeUsage || localVal.claudeUsage || null,
+  };
+}
+exports.mergeRemoteAndLocalUsage = mergeRemoteAndLocalUsage;
