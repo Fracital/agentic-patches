@@ -1935,3 +1935,58 @@ test("Hub navigation fixes (a), (b) & Gap 6: getActiveConversationId corroborati
   void runRouteChange;
   assert.deepEqual(emitted, [`/chat/${uuidB}`], "onThreadUrlChange must emit agy:route-change via __agyDomBus.emitRouteChange");
 });
+
+test("CLI apply: isolated patch dir keeps stickers.json out of shared dir and --skip-mcp suppresses MCP registration", async () => {
+  const os = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cli-iso-"));
+  try {
+    const fakeLocal = path.join(tmpRoot, "Local");
+    const fakeRoaming = path.join(tmpRoot, "Roaming");
+    const fakeHome = path.join(tmpRoot, "Home");
+    const sharedDir = path.join(fakeLocal, "antigravity-patch");
+    const isoDir = path.join(fakeLocal, "antigravity-patch-antigravity");
+    fs.mkdirSync(fakeLocal, { recursive: true });
+    fs.mkdirSync(fakeRoaming, { recursive: true });
+    fs.mkdirSync(fakeHome, { recursive: true });
+
+    const env = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      LOCALAPPDATA: fakeLocal,
+      APPDATA: fakeRoaming,
+    };
+    delete env.AGY_PATCH_DIR;
+
+    const cliPath = path.join(REPO_ROOT, "bin/agentic-patches.mjs");
+    const run = spawnSync(
+      process.execPath,
+      [cliPath, "apply", "--antigravity-only", "--live-only", "--skip-mcp", "--patch-dir", isoDir],
+      { cwd: REPO_ROOT, env, encoding: "utf8" }
+    );
+    assert.equal(run.status, 0, `CLI apply failed: ${run.stderr || run.stdout}`);
+    const out = JSON.parse(run.stdout);
+    assert.equal(
+      path.resolve(out.stickers.dir),
+      path.resolve(path.join(isoDir, "stickers")),
+      "stickers.dir must resolve inside the isolated patch dir, NOT the shared dir"
+    );
+    assert.equal(
+      fs.existsSync(path.join(isoDir, "stickers", "stickers.json")),
+      true,
+      "stickers.json must be written inside the isolated dir"
+    );
+    assert.equal(
+      fs.existsSync(path.join(sharedDir, "stickers", "stickers.json")),
+      false,
+      "shared dir must NOT receive stickers.json when isolation is active"
+    );
+    assert.equal(out.hostDesktopMcp, undefined, "--skip-mcp must suppress hostDesktopMcp registration");
+    assert.equal(out.hostDiagMcp, undefined, "--skip-mcp must suppress hostDiagMcp registration");
+    assert.equal(out.electronChatMcp, undefined, "--skip-mcp must suppress electronChatMcp registration");
+    assert.equal(out.vibeosMcp, undefined, "--skip-mcp must suppress vibeosMcp registration");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

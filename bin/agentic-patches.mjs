@@ -33,7 +33,7 @@ function printHelp() {
 
 Usage:
   agentic-patches status [--json]
-  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--install <dir>] [--exclude-install <dir>] [--force-include-excluded] [--patch-dir <path>] [--isolated-patch-dir|--shared-patch-dir]
+  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--skip-mcp] [--install <dir>] [--exclude-install <dir>] [--force-include-excluded] [--patch-dir <path>] [--isolated-patch-dir|--shared-patch-dir]
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
@@ -162,6 +162,7 @@ async function cmdApply(argv) {
   const claudeOnly = argv.includes("--claude-only");
   const opencodeOnly = argv.includes("--opencode-only");
   const skipLs = argv.includes("--skip-ls");
+  const skipMcp = argv.includes("--skip-mcp");
   const includeInstalls = getFlagValues(argv, "--install");
   const excludeInstalls = getFlagValues(argv, "--exclude-install");
   const forceIncludeExcluded = argv.includes("--force-include-excluded");
@@ -203,7 +204,9 @@ async function cmdApply(argv) {
   }
   if (!claudeOnly && !opencodeOnly) {
     try {
-      const stickerDir = path.join(getAntigravityPatchDir(), "stickers");
+      const effectiveStickerPatchDir =
+        results.antigravity?.runtime?.patchDir || (patchDir ? path.resolve(patchDir) : getAntigravityPatchDir());
+      const stickerDir = path.join(effectiveStickerPatchDir, "stickers");
       const stickersJsonPath = path.join(stickerDir, "stickers.json");
       fs.mkdirSync(stickerDir, { recursive: true });
       const manifest = loadManifest();
@@ -222,7 +225,7 @@ async function cmdApply(argv) {
       results.stickers = { error: String(err?.message || err) };
     }
   }
-  if (!opencodeOnly) {
+  if (!opencodeOnly && !skipMcp) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
     results.hostDiagMcp = registerHostDiagMcp({ includeClaude: !agyOnly });
     try {
