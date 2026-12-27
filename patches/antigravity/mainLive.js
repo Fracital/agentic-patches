@@ -2070,6 +2070,7 @@ if (typeof process !== "undefined" && process.versions?.electron) {
   } catch {}
   try {
     installSwarmIframeCssPatcher();
+    installLiveProxyPortPatcher();
   } catch {}
 
   try {
@@ -2182,6 +2183,61 @@ function installSwarmIframeCssPatcher(electronOverride = null, cssPathOverride =
   }
 }
 
+let liveProxyPortPatcherInstalled = false;
+
+async function injectLiveProxyPortIntoWebContents(wc, portOverride = null) {
+  if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") return false;
+  const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
+  if (!Number.isInteger(port) || port <= 0 || port >= 65536) return false;
+  try {
+    await wc.executeJavaScript(
+      `window.__agyPersonaProxyBase = "http://127.0.0.1:${port}"; window.__agyDiscoveredProxyPort = ${port};`,
+      true
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function attachLiveProxyPortListener(wc, portOverride = null) {
+  if (!wc || wc.isDestroyed?.() || typeof wc.on !== "function") return;
+  if (wc.__agyLiveProxyPortListenerBound) return;
+  wc.__agyLiveProxyPortListenerBound = true;
+  const onReady = () => {
+    void injectLiveProxyPortIntoWebContents(wc, portOverride);
+  };
+  wc.on("dom-ready", onReady);
+  wc.once?.("destroyed", () => {
+    try {
+      wc.off?.("dom-ready", onReady);
+    } catch {}
+  });
+  onReady();
+}
+
+function installLiveProxyPortPatcher(electronOverride = null, portOverride = null) {
+  const electronMod = electronOverride || tryRequireElectron();
+  if (!electronMod) return false;
+  if (!electronOverride && liveProxyPortPatcherInstalled) return true;
+  if (!electronOverride) liveProxyPortPatcherInstalled = true;
+  try {
+    if (electronMod.app && typeof electronMod.app.on === "function") {
+      electronMod.app.on("web-contents-created", (_ev, wc) => {
+        attachLiveProxyPortListener(wc, portOverride);
+      });
+    }
+    if (electronMod.webContents && typeof electronMod.webContents.getAllWebContents === "function") {
+      for (const wc of electronMod.webContents.getAllWebContents()) {
+        attachLiveProxyPortListener(wc, portOverride);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   HOT_STATE_FILENAME,
   LOCAL_APPEARANCE_FILENAME,
@@ -2196,6 +2252,8 @@ module.exports = {
   installProxyApiIpcBridge,
   injectSwarmCssIntoPluginFrames,
   installSwarmIframeCssPatcher,
+  injectLiveProxyPortIntoWebContents,
+  installLiveProxyPortPatcher,
   discoverLiveSharedLanguageServer,
   installSharedLsStartupAttach,
   scheduleSharedLsReattach,

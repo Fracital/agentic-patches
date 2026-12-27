@@ -1263,18 +1263,47 @@ test("Per-install proxy port resolution & anchored ASAR capability skew detectio
       "shared live.js must never bake a hardcoded per-install proxy port"
     );
 
-    // 2. Two independent main processes with different ports each resolve THEIR OWN port via globalThis.__agyLiveCloudCodePort
+    // 2. Hot-loaded mainLive.js injects each install's OWN live port into its Hub webContents without needing app.asar repack
     const prevPort = globalThis.__agyLiveCloudCodePort;
     try {
+      const makeMockWc = () => {
+        const winCtx = {};
+        const listeners = {};
+        return {
+          winCtx,
+          isDestroyed: () => false,
+          on(ev, fn) { (listeners[ev] ||= []).push(fn); },
+          once() {},
+          off() {},
+          async executeJavaScript(code) { vm.runInNewContext(code, { window: winCtx }); return true; },
+        };
+      };
+      const wcA = makeMockWc();
       globalThis.__agyLiveCloudCodePort = 61622;
       assert.equal(await mainLive.readAccountProxyPortAsync(), 61622, "install A must resolve its own live cloudCodePort 61622");
+      assert.equal(
+        mainLive.installLiveProxyPortPatcher({ app: { on() {} }, webContents: { getAllWebContents: () => [wcA] } }),
+        true
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(wcA.winCtx.__agyDiscoveredProxyPort, 61622, "install A renderer must receive its own port 61622 from hot-loaded mainLive");
+      assert.equal(wcA.winCtx.__agyPersonaProxyBase, "http://127.0.0.1:61622");
+
+      const wcB = makeMockWc();
       globalThis.__agyLiveCloudCodePort = 65471;
       assert.equal(await mainLive.readAccountProxyPortAsync(), 65471, "install B must resolve its own live cloudCodePort 65471");
+      assert.equal(
+        mainLive.installLiveProxyPortPatcher({ app: { on() {} }, webContents: { getAllWebContents: () => [wcB] } }),
+        true
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(wcB.winCtx.__agyDiscoveredProxyPort, 65471, "install B renderer must receive its own port 65471 from hot-loaded mainLive");
+      assert.equal(wcB.winCtx.__agyPersonaProxyBase, "http://127.0.0.1:65471");
     } finally {
       globalThis.__agyLiveCloudCodePort = prevPort;
     }
 
-    // 3. Anchored capability check must NOT be fooled by comments mentioning capability names
+    // 3. Anchored capability check: negative case (comments only -> all 3 missing) AND positive case (real customPatches.js -> 0 missing)
     const fakeAsarPath = path.join(tmpPatchDir, "fake.asar");
     const commentOnlyJs = Buffer.from(
       "// comment mentioning __agySupportsAskUserAuth, x-agy-ask-user-token, and askUserQuestion.js\nmodule.exports = {};\n",
@@ -1286,12 +1315,28 @@ test("Per-install proxy port resolution & anchored ASAR capability skew detectio
       [commentOnlyJs]
     );
     const repoCpPath = path.join(REPO_ROOT, "patches/antigravity/customPatches.js");
-    const skew = checkAsarCustomPatchesSkew(fakeAsarPath, repoCpPath);
-    assert.equal(skew.drifted, true);
+    const skewNeg = checkAsarCustomPatchesSkew(fakeAsarPath, repoCpPath);
+    assert.equal(skewNeg.drifted, true);
     assert.deepEqual(
-      skew.missingCapabilities,
+      skewNeg.missingCapabilities,
       ["__agySupportsAskUserAuth", "x-agy-ask-user-token", "askUserQuestion.js"],
       "comments mentioning capability names must not fool anchored capability regexes"
+    );
+
+    // Positive case: real repo customPatches.js + trailing newline (forces regex evaluation instead of byte-equal short-circuit)
+    const realPosAsarPath = path.join(tmpPatchDir, "real-pos.asar");
+    const realCpPlusNewline = Buffer.concat([fs.readFileSync(repoCpPath), Buffer.from("\n// minor drift\n", "utf8")]);
+    writeAsar(
+      realPosAsarPath,
+      { files: { dist: { files: { "customPatches.js": { size: realCpPlusNewline.length, offset: "0" } } } } },
+      [realCpPlusNewline]
+    );
+    const skewPos = checkAsarCustomPatchesSkew(realPosAsarPath, repoCpPath);
+    assert.equal(skewPos.drifted, true);
+    assert.deepEqual(
+      skewPos.missingCapabilities,
+      [],
+      "anchored capability regexes must match real customPatches.js with zero false positives"
     );
   } finally {
     fs.rmSync(tmpPatchDir, { recursive: true, force: true });
