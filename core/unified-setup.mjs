@@ -24,6 +24,7 @@ import {
   installAuditorService,
   installOverseerService,
   OVERSEER_TASK_NAME,
+  resolveTranscriptScope,
   uninstallAuditorService,
   uninstallOverseerService,
 } from "./efficiency-overseer.mjs";
@@ -219,6 +220,29 @@ export function runUnifiedSetup(opts = {}) {
   const priorEffState = readEfficiencyState(configDir);
   const priorPrefIds = new Set((priorEffState.preferences || []).map((p) => p.id));
 
+  // 0. Ensure safe default transcriptScope in config.json (never overwrites explicit scope)
+  const configPath = path.join(configDir, "config.json");
+  const existingCfg = readJsonSafe(configPath, null);
+  const hasExplicitScope = Boolean(
+    existingCfg &&
+      typeof existingCfg === "object" &&
+      existingCfg.transcriptScope &&
+      typeof existingCfg.transcriptScope === "object"
+  );
+  if (!hasExplicitScope && !dryRun) {
+    const nextCfg = {
+      ...(existingCfg && typeof existingCfg === "object" ? existingCfg : {}),
+      transcriptScope: { mode: "scoped_out", brainDir: null },
+    };
+    writeJsonAtomic(configPath, nextCfg, 0o600);
+  }
+  const transcriptScope = resolveTranscriptScope({ configDir });
+  actions.push(
+    hasExplicitScope
+      ? `transcript_scope_preserved:${transcriptScope.mode}`
+      : `${dryRun ? "would_set_transcript_scope" : "set_transcript_scope"}:${transcriptScope.mode}`
+  );
+
   // 1. Seed efficiency ledger with 8 standing user preferences (idempotent)
   const seedRes = seedDefaultUserPreferences(configDir, { dryRun });
   actions.push(`seed_preferences:${seedRes.seededCount}_new_${seedRes.totalSeededCatalog}_total`);
@@ -353,6 +377,7 @@ export function runUnifiedSetup(opts = {}) {
     ledger: ledgerRes,
     budget: budgetRes,
     promptBlock: promptRes,
+    transcriptScope,
     tasks: taskResults,
     actions,
     skipped,
@@ -498,6 +523,7 @@ export function getUnifiedSystemStatus(opts = {}) {
   });
   const overseer = getOverseerStatus({ configDir, skipOsQuery: Boolean(opts.skipOsQuery) });
   const auditor = getAuditorStatus({ configDir, skipOsQuery: Boolean(opts.skipOsQuery) });
+  const transcriptScope = resolveTranscriptScope({ configDir });
   const effState = readEfficiencyState(configDir);
   const seededPreferences = (effState.preferences || []).filter((p) => p.source === "repo_seed");
   const manifestExists = fs.existsSync(getUnifiedSetupManifestPath(configDir));
@@ -532,6 +558,7 @@ export function getUnifiedSystemStatus(opts = {}) {
       ruleCap: eff.ruleCap,
       lastWriteBackAt: eff.lastPromptWriteBackAt,
     },
+    transcriptScope,
     tasks: {
       overseer: {
         name: overseer.taskName,

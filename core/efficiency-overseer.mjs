@@ -126,6 +126,177 @@ function readJsonSafe(filePath, fallback = {}) {
   }
 }
 
+function normalizePathForCompare(p) {
+  if (!p) return "";
+  const resolved = path.resolve(String(p));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Resolve which transcript/brain directory the overseer and bug auditor may read.
+ * Single code path shared by CLI dry-run, roster, scan, auditor run, and scheduled tasks.
+ *
+ * Safe default: when no explicit scope is configured via CLI arg, env var, or
+ * `<configDir>/config.json` (`transcriptScope`), refuse to scan the shared user brain dir
+ * and return `scopedOut: true` with a clear message naming the dir and opt-in instructions.
+ */
+export function resolveTranscriptScope(opts = {}) {
+  const configDir = path.resolve(opts.configDir || getConfigDir());
+  const sharedBrainDir = path.resolve(discoverAntigravityUserPaths().brainDir);
+  const configPath = path.join(configDir, "config.json");
+  const cfg = readJsonSafe(configPath, {});
+  const scopeCfg = cfg && typeof cfg.transcriptScope === "object" && cfg.transcriptScope ? cfg.transcriptScope : {};
+
+  const sameAsShared = (dir) => normalizePathForCompare(dir) === normalizePathForCompare(sharedBrainDir);
+  const enableHint =
+    `Set transcriptScope.mode="shared" or transcriptScope.brainDir="<dir>" in ${configPath}, ` +
+    `run "node bin/agentic-patches.mjs overseer scope --brain-dir <dir>" (or "--scope shared"), ` +
+    `or pass --brain-dir <dir> / --scope shared.`;
+
+  if (typeof opts.brainDir === "string" && opts.brainDir.trim()) {
+    const dir = path.resolve(opts.brainDir.trim());
+    return {
+      enabled: true,
+      scopedOut: false,
+      mode: "explicit_dir",
+      source: opts.source || "cli",
+      brainDir: dir,
+      sharedBrainDir,
+      isSharedBrainDir: sameAsShared(dir),
+      configPath,
+      enableHint,
+      message: null,
+    };
+  }
+
+  const cliScope = typeof opts.scope === "string" ? opts.scope.trim().toLowerCase() : "";
+  if (cliScope === "shared") {
+    return {
+      enabled: true,
+      scopedOut: false,
+      mode: "shared",
+      source: "cli",
+      brainDir: sharedBrainDir,
+      sharedBrainDir,
+      isSharedBrainDir: true,
+      configPath,
+      enableHint,
+      message: null,
+    };
+  }
+  if (cliScope === "scoped_out" || cliScope === "none" || cliScope === "off") {
+    return {
+      enabled: false,
+      scopedOut: true,
+      mode: "scoped_out",
+      source: "cli",
+      brainDir: null,
+      sharedBrainDir,
+      isSharedBrainDir: false,
+      configPath,
+      enableHint,
+      message: `Scoped out: refusing to scan shared brain dir ${sharedBrainDir} (scope=${cliScope}). To enable, ${enableHint}`,
+    };
+  }
+
+  const envBrainDir = typeof process.env.AGENTIC_PATCHES_BRAIN_DIR === "string" ? process.env.AGENTIC_PATCHES_BRAIN_DIR.trim() : "";
+  if (envBrainDir) {
+    const dir = path.resolve(envBrainDir);
+    return {
+      enabled: true,
+      scopedOut: false,
+      mode: "explicit_dir",
+      source: "env",
+      brainDir: dir,
+      sharedBrainDir,
+      isSharedBrainDir: sameAsShared(dir),
+      configPath,
+      enableHint,
+      message: null,
+    };
+  }
+
+  if (typeof scopeCfg.brainDir === "string" && scopeCfg.brainDir.trim()) {
+    const dir = path.resolve(scopeCfg.brainDir.trim());
+    return {
+      enabled: true,
+      scopedOut: false,
+      mode: "explicit_dir",
+      source: "config",
+      brainDir: dir,
+      sharedBrainDir,
+      isSharedBrainDir: sameAsShared(dir),
+      configPath,
+      enableHint,
+      message: null,
+    };
+  }
+
+  const cfgMode = typeof scopeCfg.mode === "string" ? scopeCfg.mode.trim().toLowerCase() : "";
+  if (cfgMode === "shared" || scopeCfg.allowSharedBrainDir === true) {
+    return {
+      enabled: true,
+      scopedOut: false,
+      mode: "shared",
+      source: "config",
+      brainDir: sharedBrainDir,
+      sharedBrainDir,
+      isSharedBrainDir: true,
+      configPath,
+      enableHint,
+      message: null,
+    };
+  }
+
+  return {
+    enabled: false,
+    scopedOut: true,
+    mode: "scoped_out",
+    source: cfgMode === "scoped_out" ? "config" : "default",
+    brainDir: null,
+    sharedBrainDir,
+    isSharedBrainDir: false,
+    configPath,
+    enableHint,
+    message: `Scoped out: refusing to scan shared brain dir ${sharedBrainDir} by default (no explicit transcript scope configured). To enable, ${enableHint}`,
+  };
+}
+
+/**
+ * Persist an explicit `transcriptScope` setting in `<configDir>/config.json`.
+ */
+export function setTranscriptScope(configDir = getConfigDir(), next = {}) {
+  const dir = path.resolve(configDir);
+  const configPath = path.join(dir, "config.json");
+  const cfg = readJsonSafe(configPath, {});
+  const nextCfg = { ...(cfg && typeof cfg === "object" ? cfg : {}) };
+
+  if (next.brainDir) {
+    nextCfg.transcriptScope = {
+      mode: "explicit_dir",
+      brainDir: path.resolve(String(next.brainDir)),
+    };
+  } else if (next.mode === "shared" || next.allowSharedBrainDir === true) {
+    nextCfg.transcriptScope = {
+      mode: "shared",
+      brainDir: null,
+    };
+  } else {
+    nextCfg.transcriptScope = {
+      mode: "scoped_out",
+      brainDir: null,
+    };
+  }
+
+  fs.mkdirSync(dir, { recursive: true });
+  writeJsonAtomic(configPath, nextCfg, 0o600);
+  return {
+    ok: true,
+    configPath,
+    transcriptScope: resolveTranscriptScope({ configDir: dir }),
+  };
+}
+
 /**
  * Discover live conversations and swarm workers from real Antigravity transcripts on disk
  * (`brainDir/<convId>/.system_generated/logs/transcript.jsonl`), persisting a machine-readable
@@ -133,7 +304,21 @@ function readJsonSafe(filePath, fallback = {}) {
  */
 export function buildLiveSwarmRoster(opts = {}) {
   const configDir = opts.configDir || getConfigDir();
-  const brainDir = opts.brainDir || discoverAntigravityUserPaths().brainDir;
+  const scope = resolveTranscriptScope({ configDir, brainDir: opts.brainDir, scope: opts.scope });
+  const { rosterPath } = getOverseerPaths(configDir);
+  if (!scope.enabled) {
+    return {
+      generatedAt: new Date().toISOString(),
+      agentCount: 0,
+      agents: [],
+      recentEfficiencyFeed: readEfficiencyLedger(configDir).slice(-15),
+      snapshotPath: rosterPath,
+      scope,
+      scopedOut: true,
+      message: scope.message,
+    };
+  }
+  const brainDir = scope.brainDir;
   const maxSessions = Math.max(1, Number(opts.maxSessions) || 20);
   const agents = [];
   const seenIds = new Set();
@@ -220,7 +405,6 @@ export function buildLiveSwarmRoster(opts = {}) {
     recentEfficiencyFeed: recentFeed,
   };
 
-  const { rosterPath } = getOverseerPaths(configDir);
   if (opts.writeSnapshot !== false) {
     fs.mkdirSync(path.dirname(rosterPath), { recursive: true });
     writeJsonAtomic(rosterPath, snapshot, 0o600);
@@ -229,6 +413,9 @@ export function buildLiveSwarmRoster(opts = {}) {
   return {
     ...snapshot,
     snapshotPath: rosterPath,
+    scope,
+    scopedOut: false,
+    message: null,
   };
 }
 
@@ -327,9 +514,23 @@ export function runOverseerScan(opts = {}) {
       ? Number(opts.corroborationChecks)
       : DEFAULT_CORROBORATION_CHECKS;
 
+    const scope = resolveTranscriptScope({ configDir, brainDir: opts.brainDir, scope: opts.scope });
+    if (!Array.isArray(opts.agents) && !scope.enabled) {
+      return {
+        ok: true,
+        dryRun,
+        scopedOut: true,
+        scope,
+        message: scope.message,
+        scannedCount: 0,
+        decisions: [],
+        terminatedOrReplaced: [],
+      };
+    }
+
     const agents = Array.isArray(opts.agents)
       ? opts.agents
-      : buildLiveSwarmRoster({ configDir, brainDir: opts.brainDir, writeSnapshot: !dryRun }).agents;
+      : buildLiveSwarmRoster({ configDir, brainDir: scope.brainDir, scope: opts.scope, writeSnapshot: !dryRun }).agents;
 
     const decisions = [];
     const terminatedOrReplaced = [];
@@ -537,6 +738,9 @@ export function runOverseerScan(opts = {}) {
     return {
       ok: true,
       dryRun,
+      scopedOut: false,
+      scope,
+      message: null,
       scannedCount: agents.length,
       decisions,
       terminatedOrReplaced,
@@ -579,7 +783,8 @@ export function runBugAuditor(opts = {}) {
     const findings = [];
 
     // 1. Inspect recent transcripts for uncaught runtime errors / non-zero failures
-    const brainDir = opts.brainDir || discoverAntigravityUserPaths().brainDir;
+    const scope = resolveTranscriptScope({ configDir, brainDir: opts.brainDir, scope: opts.scope });
+    const brainDir = scope.enabled ? scope.brainDir : null;
     const maxSessions = Math.max(1, Number(opts.maxSessions) || 10);
     if (brainDir && fs.existsSync(brainDir)) {
       const dirs = fs
@@ -717,7 +922,7 @@ export function runBugAuditor(opts = {}) {
       }
     }
 
-    if (!dryRun) {
+    if (!dryRun && (scope.enabled || findings.length > 0)) {
       audState.seenFingerprints = seen;
       audState.lastAuditAt = nowIso;
       audState.lastFindingsCount = findings.length;
@@ -734,6 +939,9 @@ export function runBugAuditor(opts = {}) {
     return {
       ok: true,
       dryRun,
+      scopedOut: !scope.enabled,
+      scope,
+      message: scope.enabled ? null : scope.message,
       findingsCount: findings.length,
       newLedgerEntries,
       findings,

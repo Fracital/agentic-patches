@@ -40,8 +40,10 @@ import {
   getOverseerStatus,
   installAuditorService,
   installOverseerService,
+  resolveTranscriptScope,
   runBugAuditor,
   runOverseerScan,
+  setTranscriptScope,
   uninstallAuditorService,
   uninstallOverseerService,
 } from "../core/efficiency-overseer.mjs";
@@ -94,8 +96,8 @@ Usage:
   agentic-patches update [--check] [--force] [--antigravity-only] [--skip-mcp] [--install <dir>] [--isolated-patch-dir]
   agentic-patches guard <run|once|status|install-service|uninstall-service> [--install <dir>] [--isolated-patch-dir] [--skip-mcp] [--close-policy polite|wait|defer] [--poll-ms 5000] [--patch-check-ms 1800000] [--no-auto-update] [--no-relaunch]
   agentic-patches efficiency <status|report|detect|propose|apply|reject|disable|rollback|seed|replay|preferences|decay> [--plan <name>] [--dry-run] [--json]
-  agentic-patches overseer <scan|dry-run|spawn|status|roster|install-service|uninstall-service> [--plan <name>] [--budget] [--dry-run] [--json]
-  agentic-patches auditor <run|spawn|status|install-service|uninstall-service> [--dry-run] [--json] [--run-tests]
+  agentic-patches overseer <scan|dry-run|spawn|status|scope|roster|install-service|uninstall-service> [--brain-dir <dir>] [--scope <shared|scoped_out>] [--clear] [--plan <name>] [--budget] [--dry-run] [--json]
+  agentic-patches auditor <run|spawn|status|scope|install-service|uninstall-service> [--brain-dir <dir>] [--scope <shared|scoped_out>] [--clear] [--dry-run] [--json] [--run-tests]
   agentic-patches plan <detect|status|set|clear> [plan] [--email <addr>] [--app-storage <path>] [--dry-run] [--json]
   agentic-patches budget <status|set|limits|workflow|reset> [--plan <name>] [--window-tokens <n>] [--window-requests <n>] [--window-ms <n>] [--dry-run] [--json]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
@@ -193,6 +195,15 @@ async function cmdStatus(argv) {
   console.log(
     `Tasks: ${system.tasks.overseer.name}=${system.tasks.overseer.installed ? "installed" : "missing"}, ${system.tasks.auditor.name}=${system.tasks.auditor.installed ? "installed" : "missing"}`
   );
+  if (system.transcriptScope) {
+    const ts = system.transcriptScope;
+    console.log(
+      `Transcript scope: ${ts.mode} (dir=${ts.brainDir || "none"}, shared=${ts.isSharedBrainDir}, source=${ts.source})`
+    );
+    if (ts.scopedOut && ts.message) {
+      console.log(`  ${ts.message}`);
+    }
+  }
   console.log(
     `Ledger: ${system.ledger.path} (${system.ledger.exists ? "present" : "missing"}, ${system.ledger.totalEntries} entries)`
   );
@@ -879,13 +890,29 @@ async function cmdOverseer(argv) {
   const dryRun = sub === "dry-run" || rest.includes("--dry-run");
   const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
   const workspaceRoot = getFlagValue(rest, "--workspace") || process.cwd();
+  const brainDir = getFlagValue(rest, "--brain-dir") || undefined;
+  const scope = getFlagValue(rest, "--scope") || undefined;
 
   if (sub === "status") {
     console.log(JSON.stringify(getOverseerStatus({ configDir }), null, 2));
     return 0;
   }
+  if (sub === "scope") {
+    if (rest.includes("--clear")) {
+      console.log(JSON.stringify(setTranscriptScope(configDir, { mode: "scoped_out" }), null, 2));
+      return 0;
+    }
+    if (brainDir || scope) {
+      console.log(JSON.stringify(setTranscriptScope(configDir, { brainDir, mode: scope }), null, 2));
+      return 0;
+    }
+    console.log(JSON.stringify(resolveTranscriptScope({ configDir }), null, 2));
+    return 0;
+  }
   if (sub === "roster") {
-    console.log(JSON.stringify(buildLiveSwarmRoster({ configDir, writeSnapshot: !dryRun }), null, 2));
+    const res = buildLiveSwarmRoster({ configDir, brainDir, scope, writeSnapshot: !dryRun });
+    if (res.scopedOut && res.message) console.error(res.message);
+    console.log(JSON.stringify(res, null, 2));
     return 0;
   }
   if (sub === "scan" || sub === "dry-run" || sub === "spawn") {
@@ -904,12 +931,15 @@ async function cmdOverseer(argv) {
     const res = runOverseerScan({
       configDir,
       workspaceRoot,
+      brainDir,
+      scope,
       allowList,
       denyList,
       dryRun,
       planContext: detectedPlan !== "undetected" ? detectedPlan : "any",
       ...(planBudget ? { planBudget } : {}),
     });
+    if (res.scopedOut && res.message) console.error(res.message);
     console.log(JSON.stringify(res, null, 2));
     return res.ok ? 0 : 1;
   }
@@ -930,17 +960,34 @@ async function cmdAuditor(argv) {
   const rest = argv.slice(1);
   const dryRun = rest.includes("--dry-run");
   const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
+  const brainDir = getFlagValue(rest, "--brain-dir") || undefined;
+  const scope = getFlagValue(rest, "--scope") || undefined;
 
   if (sub === "status") {
     console.log(JSON.stringify(getAuditorStatus({ configDir }), null, 2));
     return 0;
   }
+  if (sub === "scope") {
+    if (rest.includes("--clear")) {
+      console.log(JSON.stringify(setTranscriptScope(configDir, { mode: "scoped_out" }), null, 2));
+      return 0;
+    }
+    if (brainDir || scope) {
+      console.log(JSON.stringify(setTranscriptScope(configDir, { brainDir, mode: scope }), null, 2));
+      return 0;
+    }
+    console.log(JSON.stringify(resolveTranscriptScope({ configDir }), null, 2));
+    return 0;
+  }
   if (sub === "run" || sub === "spawn") {
     const res = runBugAuditor({
       configDir,
+      brainDir,
+      scope,
       dryRun,
       runTests: rest.includes("--run-tests"),
     });
+    if (res.scopedOut && res.message) console.error(res.message);
     console.log(JSON.stringify(res, null, 2));
     return res.ok ? 0 : 1;
   }
