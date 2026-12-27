@@ -22,6 +22,9 @@ const SERVER_INFO = {
 
 const PROTOCOL_VERSION = "2024-11-05";
 
+export const DEFAULT_COS_MODEL = "gpt-instant-fallback";
+export const DEFAULT_COS_REASONING_EFFORT = "none";
+
 const COS_RESERVED_ROOT_NAMES = new Set(["skills"]);
 const COS_ROOT_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const COS_ROOT_NAME_MAX = 32;
@@ -1261,8 +1264,16 @@ export const COS_TOOLS = [
         text: { type: "string", description: "Prompt text to send." },
         sessionId: { type: "string", description: "Existing COS session ID to continue (omit for a new chat)." },
         projectId: { type: "string", description: "Optional COS project ID for a new chat." },
-        model: { type: "string", description: "Optional model slug (must be paired with reasoningEffort)." },
-        reasoningEffort: { type: "string", description: "Optional reasoning effort (must be paired with model)." },
+        model: {
+          type: "string",
+          description:
+            "Optional model slug (defaults to gpt-instant-fallback; pass 'default' to omit model/reasoningEffort overrides).",
+        },
+        reasoningEffort: {
+          type: "string",
+          description:
+            "Optional reasoning effort (defaults to none for instant replies when model is not 'default').",
+        },
         interrupt: { type: "boolean", description: "Allow interrupting an active turn in the target session." },
         id: { type: "string", description: "Optional idempotency UUID (auto-generated lowercase if omitted)." },
         wait: { type: "boolean", description: "Wait for the turn to complete via SSE and return translated thoughts, toolCalls, messages, and timeline (default false)." },
@@ -1467,14 +1478,17 @@ export async function handleCosToolCall(name, args = {}, ctx = {}) {
 
     case "cos_send": {
       const inputId = String(args.id || crypto.randomUUID()).toLowerCase();
+      const model = args.model ? String(args.model) : DEFAULT_COS_MODEL;
+      const reasoningEffort = args.reasoningEffort
+        ? String(args.reasoningEffort)
+        : DEFAULT_COS_REASONING_EFFORT;
       const payload = {
         id: inputId,
         text: String(args.text || ""),
         ...(args.sessionId ? { sessionId: String(args.sessionId) } : {}),
         ...(args.projectId ? { projectId: String(args.projectId) } : {}),
         ...(args.interrupt === true ? { interrupt: true } : {}),
-        ...(args.model ? { model: String(args.model) } : {}),
-        ...(args.reasoningEffort ? { reasoningEffort: String(args.reasoningEffort) } : {}),
+        ...(model && model !== "default" ? { model, reasoningEffort } : {}),
       };
 
       const shouldWait = Boolean(args.wait || args.stream);

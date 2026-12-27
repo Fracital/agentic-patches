@@ -42,8 +42,8 @@ export function resolveCosProjectForRepo(repo, { projectsPath = DEFAULT_COS_PROJ
     return null;
   }
 }
-export const DEFAULT_COS_AUDIT_MODEL = "default";
-export const DEFAULT_COS_AUDIT_EFFORT = "default";
+export const DEFAULT_COS_AUDIT_MODEL = "gpt-instant-fallback";
+export const DEFAULT_COS_AUDIT_EFFORT = "none";
 export const DEFAULT_AUDIT_CONTEXT = "chatgpt-audit/signoff";
 export const DEFAULT_AUDIT_TIMEOUT_MS = 90_000;
 export const DEFAULT_STATE_DIR = path.join(os.homedir(), ".local", "state", "ci-firehose");

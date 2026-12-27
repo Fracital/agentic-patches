@@ -953,14 +953,15 @@ async function handleCosApiRequest(req, res, pathname, reqBody = null, opts = {}
 
     if (route === "/_agy/cos/send" || route === "/_agy/cos/sessions/send") {
       const body = await parseJsonBody(req, reqBody);
+      const model = body.model ? String(body.model) : "gpt-instant-fallback";
+      const reasoningEffort = body.reasoningEffort ? String(body.reasoningEffort) : "none";
       const payload = {
         id: String(body.id || crypto.randomUUID()).toLowerCase(),
         text: String(body.text || ""),
         ...(body.sessionId ? { sessionId: String(body.sessionId) } : {}),
         ...(body.projectId ? { projectId: String(body.projectId) } : {}),
         ...(body.interrupt === true ? { interrupt: true } : {}),
-        ...(body.model ? { model: String(body.model) } : {}),
-        ...(body.reasoningEffort ? { reasoningEffort: String(body.reasoningEffort) } : {}),
+        ...(model && model !== "default" ? { model, reasoningEffort } : {}),
       };
       const data = await cosControlRequest("POST", "/v1/inputs", payload, opts);
       sendJson(res, 200, { ok: true, ...data });

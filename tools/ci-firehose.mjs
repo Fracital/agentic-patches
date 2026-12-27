@@ -18,8 +18,8 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_CHAT_ID = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
-export const DEFAULT_COS_CI_MODEL = "default";
-export const DEFAULT_COS_CI_EFFORT = "default";
+export const DEFAULT_COS_CI_MODEL = "gpt-instant-fallback";
+export const DEFAULT_COS_CI_EFFORT = "none";
 export const REPO_OWNER_AGENT_MAP = Object.freeze({
   holywisp: "2411d36b-d176-4ac1-ad5c-993c757cc7ed",
   powermouse: "01a8cacf-b620-46f7-81e6-911a9275fb20",
