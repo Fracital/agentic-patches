@@ -1,5 +1,7 @@
 # EFFICIENCY.md - Agent Efficiency & Self-Improvement Ledger
 
+> Scope note: Learned rules apply to agent turns and persona-specified requests; utility models (`flash-lite`, `gemini-2.5-flash`, `gemini-3-flash`, `gemini-3.8-flash`, `gemini-flash-worker-agy`) are exempt from system-prompt preamble injection by design (overseer replacement briefs still deliver learned rules directly in the brief).
+
 <!-- AGENTIC_EFFICIENCY_SUMMARY:START -->
 ## Summary
 - Last updated: 2026-12-27T00:00:00Z

@@ -598,21 +598,23 @@ export function runBugAuditor(opts = {}) {
       try {
         const suiteList = JSON.parse(fs.readFileSync(broadSuitePath, "utf8"));
         if (Array.isArray(suiteList)) {
-          for (const rel of suiteList) {
-            const full = path.join(repoRoot, rel);
-            if (!fs.existsSync(full)) {
-              const fp = crypto.createHash("sha256").update(`missing-test:${rel}`).digest("hex").slice(0, 16);
-              findings.push({
-                fingerprint: fp,
-                category: "bug",
-                agentId: "bug-auditor",
-                agentName: "Bug Auditor",
-                symptom: `Registered test file missing: ${rel}`,
-                evidence: `broad-suite.json references missing file ${full}`,
-                rootCause: "Test file was renamed or deleted without updating tests/broad-suite.json.",
-                rule: "Keep tests/broad-suite.json synchronized whenever test files are added, renamed, or removed.",
-              });
-            }
+          const missingEntries = suiteList.filter((rel) => !fs.existsSync(path.join(repoRoot, rel)));
+          if (missingEntries.length > 0) {
+            const fp = crypto
+              .createHash("sha256")
+              .update(`missing-tests:${missingEntries.join(",")}`)
+              .digest("hex")
+              .slice(0, 16);
+            findings.push({
+              fingerprint: fp,
+              category: "bug",
+              agentId: "bug-auditor",
+              agentName: "Bug Auditor",
+              symptom: `Repo bug: tests/broad-suite.json lists ${missingEntries.length} missing test file(s)`,
+              evidence: `Missing entries in ${broadSuitePath}: ${missingEntries.join(", ")}`,
+              rootCause: "Test files were renamed or removed without updating tests/broad-suite.json; node --test silently ignores missing positional args.",
+              rule: "Keep tests/broad-suite.json synchronized with real files on disk whenever test files are added, renamed, or removed.",
+            });
           }
         }
       } catch (err) {

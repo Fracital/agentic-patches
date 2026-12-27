@@ -75,6 +75,7 @@ test("swarm warm-up grace exempts freshly spawned agents and low-action agents f
           name: "builder-1",
           role: "Builder",
           spawnMechanism: "swarm",
+          model: "flash_lite",
           state: "working",
           startedAtMs: nowMs - 10_000,
           transcriptPath: freshTranscript,
@@ -129,6 +130,7 @@ test("overseer replacement brief carries accepted learned rules from the rule-pr
           name: "builder-2",
           role: "Builder",
           spawnMechanism: "swarm",
+          model: "flash_lite",
           state: "working",
           startedAtMs: Date.parse("2026-12-27T18:00:00Z"),
           transcriptPath: badTranscript,
@@ -255,32 +257,39 @@ test("live authenticated cloud-code turn on ref install is skipped until authent
   const maxTurns = Number(process.env.AGY_LIVE_MAX_TURNS || 2);
   const budget = createLiveTurnBudget(maxTurns);
   const proxyPort = Number(process.env.AGY_REF_PROXY_PORT || 0);
+  const cleanupDir = process.env.AGY_REF_CLEANUP_DIR || "";
   assert.ok(proxyPort > 0 && proxyPort !== 64036 && proxyPort !== 64037 && proxyPort !== 64038, "must target ref proxy port, never main install ports");
 
-  // Local HTTP check (0 quota): verify /_agy/efficiency/status on ref proxy
-  const statusRes = await fetch(`http://127.0.0.1:${proxyPort}/_agy/efficiency/status`);
-  assert.equal(statusRes.status, 200, "ref proxy must serve /_agy/efficiency/status");
-  const statusJson = await statusRes.json();
-  assert.equal(statusJson.ok, true);
+  try {
+    // Local HTTP check (0 quota): verify /_agy/efficiency/status on ref proxy
+    const statusRes = await fetch(`http://127.0.0.1:${proxyPort}/_agy/efficiency/status`);
+    assert.equal(statusRes.status, 200, "ref proxy must serve /_agy/efficiency/status");
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.ok, true);
 
-  // Live canary turn (consumes 1 turn from hard budget, 0 retries)
-  if (process.env.AGY_REF_LIVE_TURN_ENDPOINT) {
-    const model = process.env.AGY_REF_LIVE_MODEL || "gemini-2.5-flash";
-    const canaryToken = process.env.AGY_REF_CANARY_TOKEN || "[EFF-CANARY-7F3A]";
-    budget.consume({ model, endpoint: process.env.AGY_REF_LIVE_TURN_ENDPOINT });
-    const turnRes = await fetch(process.env.AGY_REF_LIVE_TURN_ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        request: {
-          contents: [{ role: "user", parts: [{ text: "Say pong." }] }],
-        },
-      }),
-    });
-    assert.equal(turnRes.status, 200, `live turn failed with HTTP ${turnRes.status} (0 retries)`);
-    const bodyText = await turnRes.text();
-    assert.ok(bodyText.includes(canaryToken), `live reply must echo canary token ${canaryToken}`);
+    // Live canary turn (consumes 1 turn from hard budget, 0 retries)
+    if (process.env.AGY_REF_LIVE_TURN_ENDPOINT) {
+      const model = process.env.AGY_REF_LIVE_MODEL || "gemini-4-hydrogen-low";
+      const canaryToken = process.env.AGY_REF_CANARY_TOKEN || "[EFF-CANARY-7F3A]";
+      budget.consume({ model, endpoint: process.env.AGY_REF_LIVE_TURN_ENDPOINT });
+      const turnRes = await fetch(process.env.AGY_REF_LIVE_TURN_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          request: {
+            contents: [{ role: "user", parts: [{ text: "Say pong." }] }],
+          },
+        }),
+      });
+      assert.equal(turnRes.status, 200, `live turn failed with HTTP ${turnRes.status} (0 retries)`);
+      const bodyText = await turnRes.text();
+      assert.ok(bodyText.includes(canaryToken), `live reply must echo canary token ${canaryToken}`);
+    }
+    assert.ok(budget.consumed <= maxTurns);
+  } finally {
+    if (cleanupDir && fs.existsSync(cleanupDir)) {
+      try { fs.rmSync(cleanupDir, { recursive: true, force: true }); } catch {}
+    }
   }
-  assert.ok(budget.consumed <= maxTurns);
 });

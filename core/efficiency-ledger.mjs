@@ -21,6 +21,8 @@ export const DEFAULT_MAX_ACTIVE_RULES = 25;
 export const DEFAULT_MAX_PROMPT_CHARS = 4000;
 export const DEFAULT_DECAY_HALF_LIFE_DAYS = 30;
 export const DEFAULT_RETIRE_CONFIDENCE_THRESHOLD = 0.25;
+export const UTILITY_MODEL_EXEMPTION_NOTE =
+  "Learned rules apply to agent turns and persona-specified requests; utility models (flash-lite, gemini-2.5-flash, gemini-3-flash, gemini-3.8-flash, gemini-flash-worker-agy) are exempt from system-prompt preamble injection by design (overseer replacement briefs still deliver learned rules directly in the brief).";
 
 /**
  * Standing user preferences provably mined from this repository's git history,
@@ -52,7 +54,7 @@ export const SEEDED_USER_PREFERENCES = Object.freeze([
     id: "pref-no-shared-patch-dir-writes",
     category: "user_preference",
     rule: "Never write to the shared antigravity-patch directory during isolated per-install operations; always use the per-install isolated patch directory.",
-    provenance: "core/update-guard.mjs:546 (same_dir_refused), core/update-guard.mjs:594 (isolatedPatchDir)",
+    provenance: "core/update-guard.mjs:546 (same_dir_refused), core/update-guard.mjs:597 (isolatedPatchDir)",
     pinned: true,
   },
   {
@@ -823,6 +825,7 @@ export function getEfficiencyStatus(opts = {}) {
     scorecards,
     snapshotCount: state.snapshots.length,
     promptBlockExists: fs.existsSync(paths.promptPath),
+    scopeNote: UTILITY_MODEL_EXEMPTION_NOTE,
     lastAuditAt: state.lastAuditAt || null,
     lastTerminationAt: state.lastTerminationAt || null,
     lastPromptWriteBackAt: state.lastPromptWriteBackAt || null,

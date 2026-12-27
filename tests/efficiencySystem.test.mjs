@@ -705,6 +705,15 @@ test("bug auditor: inspects transcripts & patch health, logs category=bug into E
   }
 });
 
+test("every entry registered in tests/broad-suite.json exists on disk (0 phantom entries)", () => {
+  const broadPath = path.join(REPO_ROOT, "tests", "broad-suite.json");
+  if (!fs.existsSync(broadPath)) return;
+  const entries = JSON.parse(fs.readFileSync(broadPath, "utf8"));
+  assert.ok(Array.isArray(entries) && entries.length > 0, "broad-suite.json must be a non-empty array");
+  const missing = entries.filter((rel) => !fs.existsSync(path.join(REPO_ROOT, rel)));
+  assert.deepEqual(missing, [], `tests/broad-suite.json contains missing files: ${missing.join(", ")}`);
+});
+
 test("CLI exposes efficiency, overseer, and auditor status surfaces with JSON output", () => {
   const cfgDir = makeTempDir();
   try {
