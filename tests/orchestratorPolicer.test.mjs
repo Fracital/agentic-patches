@@ -13,7 +13,7 @@ function makeTempWorkspace(prefix = "agy-policer-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test("policer spawns once on multi-worker runs and on demand using existing spawn mechanisms", () => {
+test("policer spawns once on single- and multi-worker runs and respects minWorkersForAutoSpawn override", () => {
   const singleTurnParts = [
     {
       functionCall: {
@@ -23,7 +23,15 @@ test("policer spawns once on multi-worker runs and on demand using existing spaw
     },
   ];
   const singleOut = policer.ensurePolicerSpawnInOutgoingParts(singleTurnParts, { roster: [] });
-  assert.equal(singleOut.length, 1, "single worker run should not auto-spawn policer");
+  assert.equal(singleOut.length, 2, "single worker run should always auto-spawn one policer");
+  assert.equal(singleOut[1].functionCall.args.Role, policer.POLICER_ROLE);
+
+  const singleOverride = policer.ensurePolicerSpawnInOutgoingParts(
+    singleTurnParts,
+    { roster: [] },
+    { limits: { minWorkersForAutoSpawn: 2 } }
+  );
+  assert.equal(singleOverride.length, 1, "explicit minWorkersForAutoSpawn: 2 override skips single worker");
 
   const multiTurnParts = [
     ...singleTurnParts,
@@ -434,7 +442,7 @@ test("runPolicerSweep enforces replacement cap, live-worker cap, unsafe-context 
 });
 
 test("KALI_NEON_ORCHESTRATOR_ADDENDUM documents policer role without breaking coordinator invariants", () => {
-  assert.ok(personaMod.KALI_NEON_ORCHESTRATOR_ADDENDUM.includes("Policer subagent for multi-worker runs"));
+  assert.ok(personaMod.KALI_NEON_ORCHESTRATOR_ADDENDUM.includes("Policer subagent (always active)"));
   assert.ok(personaMod.KALI_NEON_ORCHESTRATOR_ADDENDUM.includes("AGENT_MISTAKES.md"));
   assert.ok(!personaMod.KALI_NEON_ORCHESTRATOR_ADDENDUM.includes("manage_subagents"));
   assert.doesNotMatch(

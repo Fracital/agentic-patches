@@ -32,7 +32,7 @@ const DEFAULT_POLICER_THRESHOLDS = Object.freeze({
 // Bounds keep replacement spawns from causing a spawn storm and align total
 // live workers with DEFAULT_SWARM_MAX_FANOUT (6) in personaMod.js.
 const DEFAULT_POLICER_LIMITS = Object.freeze({
-  minWorkersForAutoSpawn: 2,
+  minWorkersForAutoSpawn: 1,
   maxReplacementsPerTask: 2,
   maxTotalLiveWorkers: 6,
 });

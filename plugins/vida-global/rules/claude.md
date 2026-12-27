@@ -337,7 +337,7 @@ Examples of narration versus a result report:
 ## Kill slow or stuck workers (always active)
 
 - Monitor every delegated worker and subagent on measurable thresholds: `maxElapsedMs = 900000` (15 min without finishing), `maxSilentMs = 180000` (3 min with no progress, tool call, or board post), `maxNoToolCallsMs = 90000` (90 s with 0 tool calls and no result), `maxRepeatedFailingActions = 3`, `maxRetryLoopCount = 4`, and `maxIdleUnfinishedMs = 60000` (60 s idle, waiting, or stopped with task unfinished).
-- On any multi-worker run (2 or more workers) or when requested, spawn one `Policer` subagent (`Role: "Policer"`, `TypeName: "self"`, or swarm seat `policer`) to enforce these thresholds continuously.
+- Always spawn and keep one `Policer` subagent (`Role: "Policer"`, `TypeName: "self"`, or swarm seat `policer`) running alongside every delegated worker or swarm run to enforce these thresholds continuously.
 - Kill any slow, stalled, looping, or idle-unfinished worker immediately via `manage_subagents{Action: "kill", ConversationIds: ["<id>"]}` (or `swarm{action: "kill", name: "<worker>"}`). Never kill the coordinator, the Main Worker, or the Policer itself, and never kill a worker making real progress.
 - After every cut, immediately append one short entry to `<workspace_root>/AGENT_MISTAKES.md` (date, what went wrong, symptom with measured vs threshold numbers, root cause, fix or rule, prevention) and attach the prevention rule to the replacement worker brief (capped at `maxReplacementsPerTask = 2`, `maxTotalLiveWorkers = 6`).
 
