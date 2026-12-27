@@ -12180,6 +12180,40 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/plan/status" || earlyPath === "/_agy/budget/status" || earlyPath === "/_agy/account/status") {
+      try {
+        const cfg = this.getAgenticConfig();
+        const status = this.getStatus();
+        const activeName = status.activeProfile || "default";
+        const activeProf = (status.profiles || []).find((p) => p.name === activeName) || null;
+        const plan =
+          (activeProf && activeProf.plan) ||
+          (cfg.accountPlans && (cfg.accountPlans[activeName] || cfg.accountPlans.default)) ||
+          "undetected";
+        const cfgDir = getAgenticConfigDir();
+        let pbState = {};
+        try {
+          pbState = JSON.parse(fs.readFileSync(path.join(cfgDir, "plan-budget-state.json"), "utf8")) || {};
+        } catch {}
+        const effectivePlan = pbState?.planOverride?.plan || plan;
+        const payload = {
+          ok: true,
+          activeProfile: activeName,
+          plan: effectivePlan,
+          source: pbState?.planOverride?.plan ? "explicit_override" : activeProf?.plan ? "account_proxy_status" : cfg.accountPlans ? "config_account_plans" : "none",
+          accountPlans: cfg.accountPlans || {},
+          quotaCachePresent: Boolean(this.quotaCache?.data),
+          budgetOverrides: pbState?.budgetOverrides || {},
+        };
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify(payload));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
     if (earlyPath === "/_agy/efficiency/status") {
       try {
         const cfgDir =

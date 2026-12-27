@@ -16,6 +16,9 @@ export const DETECTOR_NAMES = Object.freeze([
   "wall_clock_stall",
 ]);
 
+export const PLAN_BUDGET_DETECTOR_NAME = "plan_budget_overrun";
+export const ALL_DETECTOR_NAMES = Object.freeze([...DETECTOR_NAMES, PLAN_BUDGET_DETECTOR_NAME]);
+
 const READ_TOOLS = new Set(["read_file", "view_file", "cat"]);
 const WRITE_TOOLS = new Set(["edit_file", "write_file", "multi_replace_file_content", "replace_file_content"]);
 const POLL_TOOLS = new Set(["manage_task", "swarm_wait"]);
@@ -432,38 +435,174 @@ export function detectInefficienciesInTranscript(events, opts = {}) {
     });
   }
 
+  // 9. plan_budget_overrun: high token burn with low/zero deliverables under plan budget
+  if (opts.planBudget && typeof opts.planBudget === "object") {
+    const budgetFinding = detectPlanBudgetOverrun(list, {
+      agentId,
+      agentName,
+      ...opts.planBudget,
+    });
+    if (budgetFinding) findings.push(budgetFinding);
+  }
+
   return findings;
 }
 
 /**
- * Compute a 0..100 efficiency scorecard for an agent/session.
+ * Plan-budget detector: flags sessions with high token burn and low/zero deliverables.
  */
-export function computeAgentScorecard(agentId, events, findings) {
-  const timeline = extractToolTimeline(events);
-  const list = Array.isArray(findings) ? findings : [];
+export function detectPlanBudgetOverrun(events, opts = {}) {
+  const list = Array.isArray(events) ? events : [];
+  const timeline = extractToolTimeline(list);
+  const agentId = String(opts.agentId || "unknown-agent");
+  const agentName = String(opts.agentName || agentId);
+  const plan = String(opts.plan || opts.planContext || "Pro");
+  const maxTokensWithoutDeliverable = Math.max(10_000, Number(opts.maxTokensWithoutDeliverable) || 120_000);
+  const maxTokensPerDeliverable = Math.max(20_000, Number(opts.maxTokensPerDeliverable) || 200_000);
+
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let outputTokens = 0;
+  for (const ev of list) {
+    if (!ev || typeof ev !== "object") continue;
+    inputTokens += Number(ev.input_tokens) || 0;
+    cacheReadTokens += Number(ev.cache_read_tokens) || 0;
+    outputTokens += Number(ev.output_tokens) || 0;
+  }
+  const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+  const deliverablesCount = timeline.filter((t) => DELIVERABLE_TOOLS.has(t.toolName)).length;
+
+  const overNoDeliverable = deliverablesCount === 0 && totalTokens >= maxTokensWithoutDeliverable;
+  const overPerDeliverable = deliverablesCount > 0 && totalTokens / deliverablesCount >= maxTokensPerDeliverable;
+
+  if (!overNoDeliverable && !overPerDeliverable) return null;
+
+  return {
+    category: "plan_budget_overrun",
+    planContext: plan,
+    agentId,
+    agentName,
+    severity: "high",
+    symptom: `High token spend (${totalTokens} tokens) with ${deliverablesCount} deliverable(s) on ${plan} plan`,
+    evidence: `plan=${plan} totalTokens=${totalTokens} (in=${inputTokens}, cache=${cacheReadTokens}, out=${outputTokens}) deliverables=${deliverablesCount}`,
+    rootCause: "Agent burned excessive token budget without producing proportional file edits or deliverables.",
+    rule: `On ${plan} plan, stay within token budget by batching reads and producing concrete deliverables early without redundant turns.`,
+    estimatedWastedCalls: Math.max(1, timeline.length - deliverablesCount),
+    totalTokens,
+    deliverablesCount,
+  };
+}
+
+/**
+ * Compute a 0..100 efficiency scorecard with usage-efficiency metrics for an agent/session.
+ */
+export function computeAgentScorecard(agentId, events, findings, opts = {}) {
+  const list = Array.isArray(events) ? events : [];
+  const timeline = extractToolTimeline(list);
+  const findingList = Array.isArray(findings) ? findings : [];
   let penalty = 0;
   let wastedCalls = 0;
-  for (const f of list) {
+  for (const f of findingList) {
     penalty += f.severity === "high" ? 18 : 10;
     wastedCalls += Number(f.estimatedWastedCalls) || 1;
   }
   const failedCalls = timeline.filter((t) => t.failed).length;
   const totalCalls = timeline.length;
+  const deliverablesCount = timeline.filter((t) => DELIVERABLE_TOOLS.has(t.toolName)).length;
+
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let outputTokens = 0;
+  for (const ev of list) {
+    if (!ev || typeof ev !== "object") continue;
+    inputTokens += Number(ev.input_tokens) || 0;
+    cacheReadTokens += Number(ev.cache_read_tokens) || 0;
+    outputTokens += Number(ev.output_tokens) || 0;
+  }
+  const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+  const totalInput = inputTokens + cacheReadTokens;
+  const cacheHitRatio = totalInput > 0 ? Number((cacheReadTokens / totalInput).toFixed(4)) : 0;
+  const tokensPerDeliverable = deliverablesCount > 0 ? Math.round(totalTokens / deliverablesCount) : totalTokens;
+  const toolCallsPerDeliverable =
+    deliverablesCount > 0 ? Number((totalCalls / deliverablesCount).toFixed(2)) : totalCalls;
+  const wasteRatio = totalCalls > 0 ? Number(Math.min(1, wastedCalls / totalCalls).toFixed(4)) : 0;
+
   const score = Math.max(0, Math.min(100, 100 - penalty));
   const toolEfficiencyRatio =
     totalCalls > 0 ? Number(Math.max(0, (totalCalls - wastedCalls) / totalCalls).toFixed(3)) : 1;
 
   return {
     agentId,
+    planContext: opts.planContext || "any",
     score,
     totalToolCalls: totalCalls,
     failedToolCalls: failedCalls,
+    deliverablesCount,
     estimatedWastedCalls: wastedCalls,
     toolEfficiencyRatio,
-    findingsCount: list.length,
-    categories: [...new Set(list.map((f) => f.category))],
+    wasteRatio,
+    inputTokens,
+    cacheReadTokens,
+    outputTokens,
+    totalTokens,
+    cacheHitRatio,
+    tokensPerDeliverable,
+    toolCallsPerDeliverable,
+    findingsCount: findingList.length,
+    categories: [...new Set(findingList.map((f) => f.category))],
     updatedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Apply active learned rules present in an injected system prompt to a subsequent session's
+ * planned tool calls so closed-loop learning can be verified deterministically offline:
+ * when the prompt contains the learned anti-reread / anti-repeat rule, redundant calls are
+ * suppressed before execution so the next turn no longer trips the detector.
+ */
+export function applyLearnedRulesToSessionEvents(events, injectedPromptText) {
+  const prompt = String(injectedPromptText || "");
+  const guardReread = /never re-read a file path already read/i.test(prompt);
+  const guardRepeat = /do not invoke the same tool with identical arguments/i.test(prompt);
+  if (!guardReread && !guardRepeat) return Array.isArray(events) ? events : [];
+
+  const readSeen = new Set();
+  const invSeen = new Set();
+  const out = [];
+
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || ev.type !== "PLANNER_RESPONSE" || !Array.isArray(ev.tool_calls)) {
+      out.push(ev);
+      continue;
+    }
+    const keptCalls = [];
+    for (const tc of ev.tool_calls) {
+      const toolName = normalizeToolName(tc?.name);
+      const args = tc?.args && typeof tc.args === "object" ? tc.args : {};
+      const targetPath = extractToolPath(args);
+      const sig = `${toolName}:${canonicalizeArgs(args)}`;
+
+      if (WRITE_TOOLS.has(toolName) && targetPath) {
+        for (const k of [...readSeen]) {
+          if (k === targetPath || k.startsWith(`${targetPath}:`)) readSeen.delete(k);
+        }
+        keptCalls.push(tc);
+        continue;
+      }
+      if (guardReread && READ_TOOLS.has(toolName) && targetPath) {
+        const rangeKey = `${targetPath}:${unwrapArgValue(args?.StartLine ?? "")}:${unwrapArgValue(args?.EndLine ?? "")}`;
+        if (readSeen.has(rangeKey)) continue;
+        readSeen.add(rangeKey);
+      }
+      if (guardRepeat && toolName !== "update_focus") {
+        if (invSeen.has(sig)) continue;
+        invSeen.add(sig);
+      }
+      keptCalls.push(tc);
+    }
+    out.push({ ...ev, tool_calls: keptCalls });
+  }
+  return out;
 }
 
 /**

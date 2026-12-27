@@ -45,6 +45,19 @@ import {
   uninstallAuditorService,
   uninstallOverseerService,
 } from "../core/efficiency-overseer.mjs";
+import {
+  clearPlanOverride,
+  detectPlan,
+  getPlanStatus,
+  setPlanOverride,
+} from "../core/plan-detector.mjs";
+import {
+  buildTailoredWorkflow,
+  getBudgetStatus,
+  PLAN_BUDGET_PROFILES,
+  resetBudgetUsage,
+  setBudgetLimits,
+} from "../core/usage-budget.mjs";
 import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
 import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
@@ -73,9 +86,11 @@ Usage:
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check] [--force] [--antigravity-only] [--skip-mcp] [--install <dir>] [--isolated-patch-dir]
   agentic-patches guard <run|once|status|install-service|uninstall-service> [--install <dir>] [--isolated-patch-dir] [--skip-mcp] [--close-policy polite|wait|defer] [--poll-ms 5000] [--patch-check-ms 1800000] [--no-auto-update] [--no-relaunch]
-  agentic-patches efficiency <status|report|detect|propose|apply|reject|disable|rollback|seed|replay|preferences|decay> [--dry-run] [--json]
-  agentic-patches overseer <scan|dry-run|spawn|status|roster|install-service|uninstall-service> [--dry-run] [--json]
+  agentic-patches efficiency <status|report|detect|propose|apply|reject|disable|rollback|seed|replay|preferences|decay> [--plan <name>] [--dry-run] [--json]
+  agentic-patches overseer <scan|dry-run|spawn|status|roster|install-service|uninstall-service> [--plan <name>] [--budget] [--dry-run] [--json]
   agentic-patches auditor <run|spawn|status|install-service|uninstall-service> [--dry-run] [--json] [--run-tests]
+  agentic-patches plan <detect|status|set|clear> [plan] [--email <addr>] [--app-storage <path>] [--dry-run] [--json]
+  agentic-patches budget <status|set|limits|workflow|reset> [--plan <name>] [--window-tokens <n>] [--window-requests <n>] [--window-ms <n>] [--dry-run] [--json]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
 
   agentic-patches sticker list
@@ -781,7 +796,25 @@ async function cmdOverseer(argv) {
   if (sub === "scan" || sub === "dry-run" || sub === "spawn") {
     const allowList = getFlagValues(rest, "--allow");
     const denyList = getFlagValues(rest, "--deny");
-    const res = runOverseerScan({ configDir, workspaceRoot, allowList, denyList, dryRun });
+    const planFlag = getFlagValue(rest, "--plan");
+    const detectedPlan = planFlag || detectPlan({ configDir }).plan;
+    const planBudget =
+      rest.includes("--budget") || planFlag
+        ? {
+            plan: detectedPlan,
+            maxTokensWithoutDeliverable:
+              (PLAN_BUDGET_PROFILES[detectedPlan] || PLAN_BUDGET_PROFILES.Pro).maxTokensWithoutDeliverable,
+          }
+        : null;
+    const res = runOverseerScan({
+      configDir,
+      workspaceRoot,
+      allowList,
+      denyList,
+      dryRun,
+      planContext: detectedPlan !== "undetected" ? detectedPlan : "any",
+      ...(planBudget ? { planBudget } : {}),
+    });
     console.log(JSON.stringify(res, null, 2));
     return res.ok ? 0 : 1;
   }
@@ -828,6 +861,95 @@ async function cmdAuditor(argv) {
   throw new Error(`Unknown auditor subcommand: ${sub}`);
 }
 
+async function cmdPlan(argv) {
+  const sub = argv[0] || "status";
+  const rest = argv.slice(1);
+  const dryRun = rest.includes("--dry-run");
+  const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
+  const stateDir = getFlagValue(rest, "--state-dir") || undefined;
+  const email = getFlagValue(rest, "--email") || undefined;
+  const appStoragePath = getFlagValue(rest, "--app-storage") || undefined;
+
+  if (sub === "detect") {
+    console.log(JSON.stringify(detectPlan({ configDir, stateDir, email, appStoragePath }), null, 2));
+    return 0;
+  }
+  if (sub === "status") {
+    const planStatus = getPlanStatus({ configDir, stateDir, email, appStoragePath });
+    const budgetStatus = getBudgetStatus({ configDir, stateDir, plan: planStatus.plan });
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          plan: planStatus,
+          savingsIntensity: budgetStatus.savingsIntensity,
+          budget: budgetStatus.budget,
+          degradation: budgetStatus.degradation,
+          modelRouting: budgetStatus.modelRouting,
+        },
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+  if (sub === "set") {
+    const planArg = getFlagValue(rest, "--plan") || rest.find((a) => !a.startsWith("-"));
+    if (!planArg) {
+      throw new Error("Usage: agentic-patches plan set <Free|Pro|Standard|Max|Ultra|Enterprise> [--dry-run]");
+    }
+    console.log(JSON.stringify(setPlanOverride(configDir, planArg, { dryRun }), null, 2));
+    return 0;
+  }
+  if (sub === "clear") {
+    console.log(JSON.stringify(clearPlanOverride(configDir, { dryRun }), null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown plan subcommand: ${sub}`);
+}
+
+async function cmdBudget(argv) {
+  const sub = argv[0] || "status";
+  const rest = argv.slice(1);
+  const dryRun = rest.includes("--dry-run");
+  const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
+  const stateDir = getFlagValue(rest, "--state-dir") || undefined;
+  const planOverride = getFlagValue(rest, "--plan") || undefined;
+
+  if (sub === "status") {
+    console.log(JSON.stringify(getBudgetStatus({ configDir, stateDir, plan: planOverride }), null, 2));
+    return 0;
+  }
+  if (sub === "limits") {
+    console.log(JSON.stringify({ ok: true, profiles: PLAN_BUDGET_PROFILES }, null, 2));
+    return 0;
+  }
+  if (sub === "workflow") {
+    console.log(JSON.stringify(buildTailoredWorkflow({ configDir, stateDir, plan: planOverride }), null, 2));
+    return 0;
+  }
+  if (sub === "set") {
+    const limits = {};
+    const wt = getFlagValue(rest, "--window-tokens");
+    const wr = getFlagValue(rest, "--window-requests");
+    const wm = getFlagValue(rest, "--window-ms");
+    const mc = getFlagValue(rest, "--max-concurrency");
+    const cb = getFlagValue(rest, "--context-budget");
+    if (wt !== null) limits.windowTokens = Number(wt);
+    if (wr !== null) limits.windowRequests = Number(wr);
+    if (wm !== null) limits.windowMs = Number(wm);
+    if (mc !== null) limits.maxConcurrentAgents = Number(mc);
+    if (cb !== null) limits.contextBudgetChars = Number(cb);
+    console.log(JSON.stringify(setBudgetLimits(configDir, limits, { dryRun }), null, 2));
+    return 0;
+  }
+  if (sub === "reset") {
+    console.log(JSON.stringify(resetBudgetUsage(configDir, { dryRun }), null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown budget subcommand: ${sub}`);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
@@ -844,6 +966,8 @@ async function main() {
   if (cmd === "efficiency") return cmdEfficiency(rest);
   if (cmd === "overseer") return cmdOverseer(rest);
   if (cmd === "auditor") return cmdAuditor(rest);
+  if (cmd === "plan") return cmdPlan(rest);
+  if (cmd === "budget") return cmdBudget(rest);
   if (cmd === "mods" || cmd === "mod") return cmdMods(rest);
   if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
   if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);

@@ -1,0 +1,633 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const systemPromptPreamble = require("../patches/antigravity/systemPromptPreamble.js");
+
+import {
+  clearPlanOverride,
+  detectPlan,
+  getPlanStatus,
+  normalizePlanName,
+  setPlanOverride,
+} from "../core/plan-detector.mjs";
+import {
+  assertPrimaryQualityPreserved,
+  buildCacheFriendlyPromptLayout,
+  buildTailoredWorkflow,
+  checkRateLimit,
+  compactContextPreservingFacts,
+  computeDegradationPolicy,
+  computePlanRetryDecision,
+  createRequestCoalescer,
+  dedupeAndTruncateToolResult,
+  evaluateQuotaSnapshot,
+  getBudgetStatus,
+  PLAN_BUDGET_PROFILES,
+  recordTaskOutcome,
+  recordUsage,
+  routeModelForTask,
+  setBudgetLimits,
+  summarizeTranscriptUsage,
+} from "../core/usage-budget.mjs";
+import {
+  appendEfficiencyEntry,
+  applyAcceptedRulesToPrompt,
+  buildManagedLearnedRulesBlock,
+  compareAgainstBaseline,
+  computeEfficiencyBaseline,
+  proposeRuleFromEntry,
+  readEfficiencyLedger,
+  readEfficiencyState,
+  seedDefaultUserPreferences,
+} from "../core/efficiency-ledger.mjs";
+import {
+  applyLearnedRulesToSessionEvents,
+  computeAgentScorecard,
+  detectInefficienciesInTranscript,
+  detectPlanBudgetOverrun,
+} from "../core/efficiency-detectors.mjs";
+import { runOverseerScan } from "../core/efficiency-overseer.mjs";
+import { createIsolatedTestProfile } from "../core/test-profile-isolation.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..");
+const CLI_PATH = path.join(REPO_ROOT, "bin", "agentic-patches.mjs");
+
+function makeSandbox(label) {
+  return createIsolatedTestProfile(label);
+}
+
+test("plan detection: resolves real accountPlans per-account without falsely inheriting default for another account", () => {
+  const sb = makeSandbox("plan-real-signal");
+  try {
+    fs.writeFileSync(
+      path.join(sb.configDir, "config.json"),
+      JSON.stringify({
+        accountMode: "local",
+        accountPlans: {
+          "a@x.com": "Ultra",
+          default: "Ultra",
+        },
+        identity: { displayName: "viz", planBadge: "Max" },
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(sb.stateDir, "proxy-state.json"),
+      JSON.stringify({
+        autoSwitch: true,
+        activeProfile: "default",
+      }),
+      "utf8"
+    );
+
+    // 1. Exact account key match -> Ultra with confidence 1.0 and exact evidence
+    const resExact = detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir, email: "a@x.com" });
+    assert.equal(resExact.plan, "Ultra");
+    assert.equal(resExact.inferred, false);
+    assert.equal(resExact.confidence, 1);
+    assert.equal(resExact.source, "config_account_plans");
+    assert.equal(resExact.account, "a@x.com");
+    assert.ok(resExact.evidence.some((e) => e.key === 'accountPlans["a@x.com"]' && e.rawValue === "Ultra"));
+
+    // 2. Named account with NO entry -> MUST return undetected with confidence 0 (never inherit "default" Ultra!)
+    const resOther = detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir, email: "b@x.com" });
+    assert.equal(resOther.plan, "undetected");
+    assert.equal(resOther.confidence, 0);
+    assert.equal(resOther.source, "none");
+    assert.equal(resOther.missingAccountKey, 'accountPlans["b@x.com"]');
+
+    // 3. Unknown/unauthenticated account -> fallback_default with reduced confidence < 1.0
+    const resFallback = detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir });
+    assert.equal(resFallback.plan, "Ultra");
+    assert.equal(resFallback.source, "fallback_default");
+    assert.ok(resFallback.confidence < 1.0 && resFallback.confidence > 0);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("savings intensity: Ultra uses minimal zero-quality-cost savings even under high spend, Free uses aggressive savings", () => {
+  const ultraPolicy = computeDegradationPolicy(1.25, PLAN_BUDGET_PROFILES.Ultra);
+  assert.equal(ultraPolicy.savingsIntensity, "minimal");
+  assert.equal(ultraPolicy.level, "minimal_only");
+  assert.equal(ultraPolicy.offloadUtilityTasks, false);
+  assert.equal(ultraPolicy.enableBudgetCompaction, false);
+  assert.equal(ultraPolicy.rateLimitNonCritical, false);
+  assert.equal(ultraPolicy.preservePrimaryQualityTier, true);
+
+  const ultraPrimary = routeModelForTask({
+    taskClass: "primary_answer",
+    primaryModel: "gemini-4-neon-medium",
+    utilityModel: "gemini-2.5-flash-lite",
+    policy: ultraPolicy,
+  });
+  assert.equal(ultraPrimary.model, "gemini-4-neon-medium");
+  assert.equal(ultraPrimary.degraded, false);
+
+  const freePolicy = computeDegradationPolicy(1.05, PLAN_BUDGET_PROFILES.Free);
+  assert.equal(freePolicy.savingsIntensity, "aggressive");
+  assert.equal(freePolicy.level, "at_ceiling");
+  assert.equal(freePolicy.offloadUtilityTasks, true);
+  assert.equal(freePolicy.enableBudgetCompaction, true);
+  assert.equal(freePolicy.rateLimitNonCritical, true);
+  assert.equal(freePolicy.preservePrimaryQualityTier, true);
+
+  // retrieveUserQuota real signal evaluation
+  const quotaEval = evaluateQuotaSnapshot(
+    {
+      models: [
+        { modelId: "gemini-4-neon-medium", remainingFraction: 0.15, resetTime: "2026-12-27T21:00:00Z" },
+      ],
+    },
+    "gemini-4-neon-medium"
+  );
+  assert.equal(quotaEval.unit, "retrieveUserQuota_remainingFraction");
+  assert.equal(quotaEval.remainingFraction, 0.15);
+  assert.equal(quotaEval.utilizationFraction, 0.85);
+});
+
+test("closed learning loop: mistake detected -> ledger -> rule accepted -> written to system prompt -> next turn no longer trips detector", () => {
+  const sb = makeSandbox("closed-learning-loop");
+  try {
+    const mistakeTranscript = [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-27T11:00:00Z",
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/app.js" } }],
+      },
+      { step_index: 2, type: "GENERIC", created_at: "2026-12-27T11:00:02Z", content: "file content" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-27T11:00:05Z",
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/app.js" } }],
+      },
+      { step_index: 4, type: "GENERIC", created_at: "2026-12-27T11:00:07Z", content: "file content" },
+    ];
+
+    // 1. Detect mistake
+    const initialFindings = detectInefficienciesInTranscript(mistakeTranscript, { agentId: "loop-agent" });
+    const rereadFinding = initialFindings.find((f) => f.category === "redundant_file_reread");
+    assert.ok(rereadFinding, "expected redundant_file_reread finding on initial transcript");
+
+    // 2. Append ledger entry -> propose & accept rule -> write back to learned-rules-prompt.md
+    appendEfficiencyEntry(sb.configDir, { ...rereadFinding, planContext: "Pro" });
+    proposeRuleFromEntry(sb.configDir, {
+      category: rereadFinding.category,
+      rule: rereadFinding.rule,
+      evidence: rereadFinding.evidence,
+      planContext: "Pro",
+      highConfidence: true,
+    });
+    const writeBack = applyAcceptedRulesToPrompt(sb.configDir, { currentPlan: "Pro" });
+    assert.equal(writeBack.ok, true);
+    assert.ok(writeBack.appliedCount >= 1);
+
+    // 3. Inject into system prompt and verify rule text is present
+    const injectedPrompt = systemPromptPreamble.injectAgenticSystemPromptPreamble("Base system prompt.", {
+      learnedRulesPath: writeBack.promptPath,
+      includeLearnedRules: true,
+    });
+    assert.ok(
+      injectedPrompt.includes("Never re-read a file path already read"),
+      "learned rule must appear in injected system prompt"
+    );
+
+    // 4. Next turn guarded by the injected prompt rules no longer trips redundant_file_reread
+    const nextTurnTranscript = applyLearnedRulesToSessionEvents(mistakeTranscript, injectedPrompt);
+    const nextFindings = detectInefficienciesInTranscript(nextTurnTranscript, { agentId: "loop-agent" });
+    assert.equal(
+      nextFindings.filter((f) => f.category === "redundant_file_reread").length,
+      0,
+      "detector must report 0 redundant_file_reread findings once rule is in effect"
+    );
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("plan detection: no-signal case yields undetected with confidence 0 (never a hardcoded guess)", () => {
+  const sb = makeSandbox("plan-no-signal");
+  try {
+    const res = detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir });
+    assert.equal(res.plan, "undetected");
+    assert.equal(res.confidence, 0);
+    assert.equal(res.inferred, false);
+    assert.equal(res.source, "none");
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("plan detection: model-list inference yields explicit inferred=true and confidence < 0.8", () => {
+  const sb = makeSandbox("plan-infer");
+  try {
+    const res = detectPlan({
+      configDir: sb.configDir,
+      stateDir: sb.stateDir,
+      availableModels: ["gemini-4-neon-medium", "claude-opus-5-5-high"],
+    });
+    assert.equal(res.inferred, true);
+    assert.ok(res.confidence > 0 && res.confidence < 0.8, `expected inference confidence in (0, 0.8), got ${res.confidence}`);
+    assert.equal(res.source, "model_list_inference");
+    assert.notEqual(res.plan, "undetected");
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("plan detection: explicit --plan set override takes precedence and respects --dry-run", () => {
+  const sb = makeSandbox("plan-override");
+  try {
+    const dry = setPlanOverride(sb.configDir, "Pro", { dryRun: true });
+    assert.equal(dry.ok, true);
+    assert.equal(dry.dryRun, true);
+    assert.equal(detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir }).plan, "undetected");
+
+    const applied = setPlanOverride(sb.configDir, "pro", { dryRun: false });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.plan, "Pro");
+
+    const det = detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir });
+    assert.equal(det.plan, "Pro");
+    assert.equal(det.confidence, 1);
+    assert.equal(det.source, "explicit_override");
+
+    const cleared = clearPlanOverride(sb.configDir, { dryRun: false });
+    assert.equal(cleared.ok, true);
+    assert.equal(detectPlan({ configDir: sb.configDir, stateDir: sb.stateDir }).plan, "undetected");
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("budget accounting arithmetic, rate limiter, and degradation triggering exactly at ceiling", () => {
+  const sb = makeSandbox("budget-math");
+  try {
+    setPlanOverride(sb.configDir, "Free");
+    setBudgetLimits(sb.configDir, { windowTokens: 10_000, windowRequests: 5, windowMs: 60_000 });
+
+    const t0 = 1_700_000_000_000;
+    // Record 1: 4000 uncached input + 1000 output (3x weight = 3000) + 0 cache = 7000 weighted tokens (70%)
+    const r1 = recordUsage(
+      sb.configDir,
+      { inputTokens: 4_000, outputTokens: 1_000, cacheReadTokens: 0, requests: 1, model: "gemini-4-neon-medium" },
+      { nowMs: t0 }
+    );
+    assert.equal(r1.weightedTokens, 7_000);
+    assert.equal(r1.policy.level, "tightening");
+
+    // Record 2: +2000 input -> 9000 weighted tokens (90%) -> conserving
+    const r2 = recordUsage(
+      sb.configDir,
+      { inputTokens: 2_000, outputTokens: 0, cacheReadTokens: 0, requests: 1, model: "gemini-4-neon-medium" },
+      { nowMs: t0 + 1_000 }
+    );
+    assert.equal(r2.spendTokens, 9_000);
+    assert.equal(r2.headroomTokens, 1_000);
+    assert.equal(r2.policy.level, "conserving");
+
+    // Record 3: +1000 input -> 10000 weighted tokens (100% exact ceiling) -> at_ceiling & rate-limited
+    const r3 = recordUsage(
+      sb.configDir,
+      { inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 0, requests: 1, model: "gemini-4-neon-medium" },
+      { nowMs: t0 + 2_000 }
+    );
+    assert.equal(r3.spendTokens, 10_000);
+    assert.equal(r3.headroomTokens, 0);
+    assert.equal(r3.policy.level, "at_ceiling");
+
+    const rl = checkRateLimit(sb.configDir, { nowMs: t0 + 2_500 });
+    assert.equal(rl.allowed, false);
+    assert.equal(rl.reason, "token_ceiling_reached");
+    assert.ok(rl.retryAfterMs > 0);
+
+    // After rolling window expires, headroom resets to full
+    const rlAfter = checkRateLimit(sb.configDir, { nowMs: t0 + 65_000 });
+    assert.equal(rlAfter.allowed, true);
+    assert.equal(rlAfter.headroomTokens, 10_000);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("quality guard: primary path tier NEVER drops at ceiling while utility path DOES offload", () => {
+  const ceilingPolicy = computeDegradationPolicy(1.05, PLAN_BUDGET_PROFILES.Free);
+  assert.equal(ceilingPolicy.level, "at_ceiling");
+
+  const primaryRoute = routeModelForTask({
+    taskClass: "primary_answer",
+    primaryModel: "gemini-4-neon-medium",
+    utilityModel: "gemini-2.5-flash-lite",
+    policy: ceilingPolicy,
+  });
+  assert.equal(primaryRoute.model, "gemini-4-neon-medium");
+  assert.equal(primaryRoute.tier, "primary");
+  assert.equal(primaryRoute.degraded, false);
+
+  const codingRoute = routeModelForTask({
+    taskClass: "coding",
+    primaryModel: "claude-sonnet-5-5-medium",
+    utilityModel: "gemini-2.5-flash-lite",
+    policy: ceilingPolicy,
+  });
+  assert.equal(codingRoute.model, "claude-sonnet-5-5-medium");
+  assert.equal(codingRoute.tier, "primary");
+
+  const utilRoute = routeModelForTask({
+    taskClass: "tool_output_summarization",
+    primaryModel: "gemini-4-neon-medium",
+    utilityModel: "gemini-2.5-flash-lite",
+    policy: ceilingPolicy,
+  });
+  assert.equal(utilRoute.model, "gemini-2.5-flash-lite");
+  assert.equal(utilRoute.tier, "utility");
+  assert.equal(utilRoute.degraded, true);
+
+  // Direct quality-guard assertion must throw if anyone tries to downgrade primary path
+  assert.throws(
+    () => assertPrimaryQualityPreserved("gemini-4-neon-medium", "gemini-2.5-flash-lite", "primary_answer"),
+    /QUALITY_GUARD_VIOLATION/
+  );
+});
+
+test("usage-reduction mechanisms: compaction preserves load-bearing facts, dedupe/truncate, coalescer, retry planner", async () => {
+  const messages = [
+    { role: "user", content: "Fix app.asar sha256=8F9BC53C9069BB8D97568F45016224E7E7B937028272543BD6F58C816E7703D2 at C:/Users/nar/app.asar" },
+    { role: "assistant", content: "Noise ".repeat(400) },
+    { role: "tool", content: "Error: TypeError: cannot read property foo at line 42\n" + "trace ".repeat(300) },
+    { role: "assistant", content: "More filler ".repeat(400) },
+    { role: "user", content: "Keep exact commit aea04d6 and exit code 0." },
+  ];
+  const compacted = compactContextPreservingFacts(messages, { maxChars: 900 });
+  assert.ok(compacted.compacted === true);
+  assert.ok(compacted.totalChars <= 1_100);
+  const joined = compacted.messages.map((m) => m.content).join("\n");
+  assert.ok(joined.includes("8F9BC53C9069BB8D97568F45016224E7E7B937028272543BD6F58C816E7703D2"));
+  assert.ok(joined.includes("TypeError"));
+
+  const seen = new Map();
+  const longOut = "HEAD_LINE\n" + "middle line\n".repeat(400) + "ERROR: final failure line";
+  const first = dedupeAndTruncateToolResult("run_command", { cmd: "test" }, longOut, seen, { maxChars: 300 });
+  assert.equal(first.deduped, false);
+  assert.equal(first.truncated, true);
+  assert.ok(first.output.includes("HEAD_LINE"));
+  assert.ok(first.output.includes("ERROR: final failure line"));
+
+  const second = dedupeAndTruncateToolResult("run_command", { cmd: "test" }, longOut, seen, { maxChars: 300 });
+  assert.equal(second.deduped, true);
+  assert.ok(second.output.includes("cached_tool_result"));
+
+  let upstreamCalls = 0;
+  const coalescer = createRequestCoalescer({ ttlMs: 1_000 });
+  const [a, b] = await Promise.all([
+    coalescer.run("models:default", async () => {
+      upstreamCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return { models: ["m1"] };
+    }),
+    coalescer.run("models:default", async () => {
+      upstreamCalls += 1;
+      return { models: ["m1"] };
+    }),
+  ]);
+  assert.equal(upstreamCalls, 1);
+  assert.deepEqual(a, b);
+
+  const retryFree = computePlanRetryDecision({ statusCode: 429, attempt: 1, plan: "Free" });
+  assert.equal(retryFree.shouldRetry, false);
+  assert.ok(retryFree.delayMs >= 4_000);
+
+  const layout = buildCacheFriendlyPromptLayout({
+    staticPreamble: "STATIC_PREAMBLE",
+    learnedRules: "RULE_1",
+    dynamicContext: "TURN_42",
+  });
+  assert.ok(layout.prompt.indexOf("STATIC_PREAMBLE") < layout.prompt.indexOf("TURN_42"));
+  assert.ok(layout.prefixHash.length >= 12);
+});
+
+test("tailored workflow applies plan constraints plus all 8 seeded user preferences", () => {
+  const sb = makeSandbox("tailored-wf");
+  try {
+    setPlanOverride(sb.configDir, "Pro");
+    seedDefaultUserPreferences(sb.configDir);
+    const wf = buildTailoredWorkflow({ configDir: sb.configDir, stateDir: sb.stateDir });
+    assert.equal(wf.plan.plan, "Pro");
+    assert.equal(wf.concurrency.maxConcurrentAgents, PLAN_BUDGET_PROFILES.Pro.maxConcurrentAgents);
+    assert.equal(wf.userPreferences.length, 8);
+    assert.equal(wf.routing.primary_answer.tier, "primary");
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("plan-aware ledger entries, plan-scoped rule filtering, budget-aware prompt rule, and baseline comparison", () => {
+  const sb = makeSandbox("plan-ledger");
+  try {
+    appendEfficiencyEntry(sb.configDir, {
+      agentId: "a1",
+      agentName: "Worker 1",
+      category: "plan_budget_overrun",
+      planContext: "Pro",
+      symptom: "Burned 120k tokens with 0 edits",
+      evidence: "tokens=120000 deliverables=0",
+      rootCause: "Explored without editing",
+      rule: "On Pro plan, batch discovery into turn 1.",
+    });
+    const entries = readEfficiencyLedger(sb.configDir);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].planContext, "Pro");
+
+    proposeRuleFromEntry(sb.configDir, {
+      category: "plan_budget_overrun",
+      rule: "Pro-only parallelism rule: spawn up to 4 workers.",
+      planContext: "Pro",
+      planScoped: true,
+      highConfidence: true,
+    });
+    proposeRuleFromEntry(sb.configDir, {
+      category: "redundant_file_reread",
+      rule: "Universal rule: never reread unchanged files.",
+      planContext: "any",
+      highConfidence: true,
+    });
+
+    const state = readEfficiencyState(sb.configDir);
+    const forFree = buildManagedLearnedRulesBlock(state.rules, {
+      currentPlan: "Free",
+      budgetDegradationLevel: "conserving",
+    });
+    assert.ok(!forFree.text.includes("Pro-only parallelism rule"), "Pro-scoped rule must not blindly apply on Free plan");
+    assert.ok(forFree.text.includes("Universal rule"));
+    assert.ok(forFree.text.includes("Budget headroom is conserving"), "Budget-aware spend-less rule must be injected");
+
+    const forPro = buildManagedLearnedRulesBlock(state.rules, { currentPlan: "Pro" });
+    assert.ok(forPro.text.includes("Pro-only parallelism rule"));
+
+    // Baseline comparison
+    const base = computeEfficiencyBaseline([
+      { score: 80, totalTokens: 20_000, deliverablesCount: 2, wasteRatio: 0.2 },
+      { score: 90, totalTokens: 10_000, deliverablesCount: 2, wasteRatio: 0.1 },
+    ]);
+    assert.equal(base.sampleCount, 2);
+    const cmp = compareAgainstBaseline(
+      { score: 95, totalTokens: 8_000, deliverablesCount: 2, wasteRatio: 0.05 },
+      base
+    );
+    assert.equal(cmp.improved, true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("overseer plan-budget detector flags high tokens + low deliverables and builds cheaper-plan-aware replacement brief", () => {
+  const sb = makeSandbox("overseer-budget");
+  try {
+    setPlanOverride(sb.configDir, "Free");
+    seedDefaultUserPreferences(sb.configDir);
+
+    const events = [
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-27T10:00:00Z",
+        model: "gemini-4-neon-medium",
+        input_tokens: 45_000,
+        cache_read_tokens: 5_000,
+        output_tokens: 2_000,
+        tool_calls: [{ name: "read_file", args: { Path: "a.js" } }],
+      },
+      { step_index: 2, type: "GENERIC", created_at: "2026-12-27T10:00:05Z", content: "ok" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-27T10:00:10Z",
+        model: "gemini-4-neon-medium",
+        input_tokens: 45_000,
+        cache_read_tokens: 5_000,
+        output_tokens: 2_000,
+        tool_calls: [{ name: "read_file", args: { Path: "a.js" } }],
+      },
+      { step_index: 4, type: "GENERIC", created_at: "2026-12-27T10:00:15Z", content: "ok" },
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-27T10:00:20Z",
+        model: "gemini-4-neon-medium",
+        input_tokens: 45_000,
+        cache_read_tokens: 5_000,
+        output_tokens: 2_000,
+        tool_calls: [{ name: "read_file", args: { Path: "a.js" } }],
+      },
+      { step_index: 6, type: "GENERIC", created_at: "2026-12-27T10:00:25Z", content: "ok" },
+    ];
+
+    const usageSummary = summarizeTranscriptUsage(events);
+    assert.equal(usageSummary.inputTokens, 135_000);
+    assert.equal(usageSummary.cacheReadTokens, 15_000);
+    assert.equal(usageSummary.outputTokens, 6_000);
+
+    const budgetFinding = detectPlanBudgetOverrun(events, {
+      agentId: "w-burn",
+      agentName: "Burner",
+      plan: "Free",
+      maxTokensWithoutDeliverable: 50_000,
+    });
+    assert.ok(budgetFinding, "expected plan_budget_overrun finding");
+    assert.equal(budgetFinding.category, "plan_budget_overrun");
+
+    const sc = computeAgentScorecard("w-burn", events, [budgetFinding], { planContext: "Free" });
+    assert.equal(sc.totalTokens, 156_000);
+    assert.equal(sc.deliverablesCount, 0);
+    assert.equal(sc.planContext, "Free");
+
+    const scan = runOverseerScan({
+      configDir: sb.configDir,
+      dryRun: false,
+      nowMs: Date.parse("2026-12-27T10:05:00Z"),
+      planContext: "Free",
+      planBudget: { plan: "Free", maxTokensWithoutDeliverable: 50_000 },
+      agents: [
+        {
+          id: "w-burn",
+          name: "Burner",
+          role: "worker",
+          spawnMechanism: "swarm",
+          startedAtMs: Date.parse("2026-12-27T09:50:00Z"),
+          brief: "Implement feature X",
+          events,
+        },
+      ],
+    });
+    assert.equal(scan.ok, true);
+    assert.equal(scan.terminatedOrReplaced.length, 1);
+    const rep = scan.terminatedOrReplaced[0];
+    assert.equal(rep.action, "replace");
+    assert.ok(rep.categories.includes("plan_budget_overrun"));
+    assert.ok(rep.replacementCall.args.brief.includes("<plan_budget_constraints>"));
+    assert.ok(rep.replacementCall.args.brief.includes("Plan: Free"));
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("CLI plan and budget subcommands work offline and --dry-run mutates nothing", () => {
+  const sb = makeSandbox("cli-plan-budget");
+  try {
+    const env = { ...process.env, ...sb.env };
+
+    const drySet = spawnSync(
+      process.execPath,
+      [CLI_PATH, "plan", "set", "Pro", "--dry-run", "--config-dir", sb.configDir],
+      { env, encoding: "utf8" }
+    );
+    assert.equal(drySet.status, 0, drySet.stderr);
+    const drySetJson = JSON.parse(drySet.stdout);
+    assert.equal(drySetJson.dryRun, true);
+    assert.equal(fs.existsSync(path.join(sb.configDir, "plan-budget-state.json")), false, "--dry-run must mutate nothing");
+
+    const realSet = spawnSync(
+      process.execPath,
+      [CLI_PATH, "plan", "set", "Pro", "--config-dir", sb.configDir],
+      { env, encoding: "utf8" }
+    );
+    assert.equal(realSet.status, 0, realSet.stderr);
+
+    const statusOut = spawnSync(
+      process.execPath,
+      [CLI_PATH, "budget", "status", "--config-dir", sb.configDir],
+      { env, encoding: "utf8" }
+    );
+    assert.equal(statusOut.status, 0, statusOut.stderr);
+    const statusJson = JSON.parse(statusOut.stdout);
+    assert.equal(statusJson.plan.plan, "Pro");
+    assert.equal(statusJson.plan.confidence, 1);
+    assert.ok(statusJson.budget.ceiling.windowTokens > 0);
+    assert.ok(statusJson.degradation.level);
+    assert.equal(statusJson.modelRouting.primary_answer.tier, "primary");
+    assert.equal(statusJson.modelRouting.tool_output_summarization.tier, "utility");
+
+    // Verify task-outcome learning helper works
+    const outRes = recordTaskOutcome(sb.configDir, {
+      taskClass: "classification",
+      model: "gemini-2.5-flash-lite",
+      success: true,
+      tokens: 400,
+    });
+    assert.equal(outRes.ok, true);
+    assert.equal(normalizePlanName("g1-ultra-tier"), "Ultra");
+    assert.equal(getPlanStatus({ configDir: sb.configDir, stateDir: sb.stateDir }).plan, "Pro");
+  } finally {
+    sb.cleanup();
+  }
+});

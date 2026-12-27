@@ -185,6 +185,7 @@ export function formatEfficiencyEntry(entry) {
   const agentId = cleanLine(entry?.agentId || "unknown-agent", 96);
   const agentName = cleanLine(entry?.agentName || agentId, 80);
   const category = cleanLine(entry?.category || "inefficiency", 64);
+  const planContext = cleanLine(entry?.planContext || "any", 32);
   const symptom = cleanLine(entry?.symptom || "Observed inefficiency.", 240);
   const evidence = cleanLine(entry?.evidence || "No concrete evidence recorded.", 300);
   const rootCause = cleanLine(entry?.rootCause || "Unrecorded root cause.", 240);
@@ -197,6 +198,7 @@ export function formatEfficiencyEntry(entry) {
     `- Agent ID: ${agentId}`,
     `- Agent Name: ${agentName}`,
     `- Category: ${category}`,
+    `- Plan context: ${planContext}`,
     `- Symptom: ${symptom}`,
     `- Evidence: ${evidence}`,
     `- Root cause: ${rootCause}`,
@@ -223,6 +225,7 @@ export function parseEfficiencyLedger(markdownText) {
       agentId: "",
       agentName: "",
       category: "",
+      planContext: "any",
       symptom: "",
       evidence: "",
       rootCause: "",
@@ -238,6 +241,7 @@ export function parseEfficiencyLedger(markdownText) {
       else if (key === "agent id") entry.agentId = val;
       else if (key === "agent name") entry.agentName = val;
       else if (key === "category") entry.category = val;
+      else if (key === "plan context") entry.planContext = val || "any";
       else if (key === "symptom") entry.symptom = val;
       else if (key === "evidence") entry.evidence = val;
       else if (key === "root cause") entry.rootCause = val;
@@ -399,10 +403,20 @@ export function proposeRuleFromEntry(configDir, input, opts = {}) {
   } else {
     const id = cleanLine(input?.id || makeRuleId(category, ruleText), 64);
     const shouldAccept = Boolean(input?.highConfidence || input?.pinned || threshold <= 1);
+    const planContext = cleanLine(input?.planContext || "any", 32) || "any";
+    const planScoped = Boolean(input?.planScoped || (planContext !== "any" && input?.planScoped !== false && category === "plan_budget_overrun"));
+    const applicablePlans = Array.isArray(input?.applicablePlans)
+      ? input.applicablePlans.map((p) => cleanLine(p, 32)).filter(Boolean)
+      : planScoped && planContext !== "any"
+        ? [planContext]
+        : [];
     existing = {
       id,
       category,
       rule: ruleText,
+      planContext,
+      planScoped,
+      applicablePlans,
       status: shouldAccept ? "accepted" : "proposed",
       occurrences: 1,
       confidence: input?.highConfidence || input?.pinned ? 0.95 : 0.65,
@@ -486,6 +500,22 @@ export function applyConfidenceDecay(configDir, opts = {}) {
   return { ok: true, dryRun: Boolean(opts.dryRun), retiredIds, updated };
 }
 
+function ruleAppliesToPlan(rule, currentPlan) {
+  if (!rule) return false;
+  if (rule.pinned) return true;
+  if (!currentPlan || currentPlan === "any") return true;
+  const normCurrent = String(currentPlan).trim().toLowerCase();
+  const applicable = Array.isArray(rule.applicablePlans) ? rule.applicablePlans.map((p) => String(p).trim().toLowerCase()).filter(Boolean) : [];
+  if (applicable.length > 0) {
+    return applicable.includes("any") || applicable.includes(normCurrent);
+  }
+  const ctx = String(rule.planContext || "any").trim().toLowerCase();
+  if (rule.planScoped && ctx && ctx !== "any") {
+    return ctx === normCurrent;
+  }
+  return true;
+}
+
 export function buildManagedLearnedRulesBlock(rules, opts = {}) {
   const maxRules = Number.isFinite(Number(opts.maxRules))
     ? Math.max(1, Math.floor(Number(opts.maxRules)))
@@ -493,8 +523,12 @@ export function buildManagedLearnedRulesBlock(rules, opts = {}) {
   const maxChars = Number.isFinite(Number(opts.maxChars))
     ? Math.max(400, Math.floor(Number(opts.maxChars)))
     : DEFAULT_MAX_PROMPT_CHARS;
+  const currentPlan = opts.currentPlan ? String(opts.currentPlan).trim() : "";
+  const budgetDegradationLevel = opts.budgetDegradationLevel ? String(opts.budgetDegradationLevel).trim() : "";
 
-  const accepted = (Array.isArray(rules) ? rules : []).filter((r) => r && r.status === "accepted" && r.rule);
+  const accepted = (Array.isArray(rules) ? rules : []).filter(
+    (r) => r && r.status === "accepted" && r.rule && ruleAppliesToPlan(r, currentPlan)
+  );
   // Rank: pinned first, then highest effectiveConfidence/confidence, then highest occurrences, then most recently triggered.
   const ranked = [...accepted].sort((a, b) => {
     if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
@@ -512,8 +546,12 @@ export function buildManagedLearnedRulesBlock(rules, opts = {}) {
     LEARNED_RULES_START_MARKER,
     "### Learned efficiency and user-preference rules",
   ];
+  const budgetRuleLine =
+    budgetDegradationLevel && ["tightening", "conserving", "at_ceiling"].includes(budgetDegradationLevel)
+      ? `- Budget headroom is ${budgetDegradationLevel}: minimize redundant tool calls, batch reads, and keep intermediate outputs concise while preserving full answer quality.`
+      : "";
   const footerLine = LEARNED_RULES_END_MARKER;
-  let charCount = headerLines.join("\n").length + footerLine.length + 4;
+  let charCount = headerLines.join("\n").length + footerLine.length + (budgetRuleLine ? budgetRuleLine.length + 2 : 0) + 4;
 
   for (const r of ranked) {
     const bullet = `- ${cleanLine(r.rule, 240)}`;
@@ -525,9 +563,14 @@ export function buildManagedLearnedRulesBlock(rules, opts = {}) {
     charCount += bullet.length + 1;
   }
 
+  const bodyBullets = [
+    ...(budgetRuleLine ? [budgetRuleLine] : []),
+    ...selected.map((r) => `- ${cleanLine(r.rule, 240)}`),
+  ];
+
   const text =
-    selected.length > 0
-      ? [...headerLines, ...selected.map((r) => `- ${cleanLine(r.rule, 240)}`), footerLine].join("\n")
+    bodyBullets.length > 0
+      ? [...headerLines, ...bodyBullets, footerLine].join("\n")
       : [LEARNED_RULES_START_MARKER, "### Learned efficiency and user-preference rules", "- (no active rules)", LEARNED_RULES_END_MARKER].join("\n");
 
   return {
@@ -536,6 +579,71 @@ export function buildManagedLearnedRulesBlock(rules, opts = {}) {
     pruned,
     maxRules,
     maxChars,
+    currentPlan: currentPlan || null,
+    budgetRuleInjected: Boolean(budgetRuleLine),
+  };
+}
+
+/**
+ * Compute a rolling per-user efficiency baseline from historical agent scorecards.
+ */
+export function computeEfficiencyBaseline(scorecards) {
+  const list = Array.isArray(scorecards)
+    ? scorecards
+    : scorecards && typeof scorecards === "object"
+      ? Object.values(scorecards)
+      : [];
+  const valid = list.filter((s) => s && typeof s === "object" && Number.isFinite(Number(s.score)));
+  if (valid.length === 0) {
+    return {
+      sampleCount: 0,
+      avgScore: 100,
+      avgTokensPerDeliverable: 0,
+      avgWasteRatio: 0,
+    };
+  }
+  let scoreSum = 0;
+  let tpdSum = 0;
+  let tpdCount = 0;
+  let wasteSum = 0;
+  for (const s of valid) {
+    scoreSum += Number(s.score) || 0;
+    wasteSum += Number(s.wasteRatio) || 0;
+    const deliv = Number(s.deliverablesCount) || 0;
+    const tokens = Number(s.totalTokens) || 0;
+    if (deliv > 0 && tokens > 0) {
+      tpdSum += tokens / deliv;
+      tpdCount += 1;
+    }
+  }
+  return {
+    sampleCount: valid.length,
+    avgScore: Number((scoreSum / valid.length).toFixed(2)),
+    avgTokensPerDeliverable: tpdCount > 0 ? Math.round(tpdSum / tpdCount) : 0,
+    avgWasteRatio: Number((wasteSum / valid.length).toFixed(4)),
+  };
+}
+
+export function compareAgainstBaseline(scorecard, baseline) {
+  const base = baseline || computeEfficiencyBaseline([]);
+  const score = Number(scorecard?.score) || 0;
+  const wasteRatio = Number(scorecard?.wasteRatio) || 0;
+  const deliv = Number(scorecard?.deliverablesCount) || 0;
+  const tokens = Number(scorecard?.totalTokens) || 0;
+  const tpd = deliv > 0 ? Math.round(tokens / deliv) : tokens;
+
+  const scoreDelta = Number((score - base.avgScore).toFixed(2));
+  const wasteRatioDelta = Number((wasteRatio - base.avgWasteRatio).toFixed(4));
+  const tokensPerDeliverableDelta =
+    base.avgTokensPerDeliverable > 0 ? tpd - base.avgTokensPerDeliverable : 0;
+  const improved = scoreDelta >= 0 && wasteRatioDelta <= 0 && tokensPerDeliverableDelta <= 0;
+
+  return {
+    improved,
+    scoreDelta,
+    wasteRatioDelta,
+    tokensPerDeliverableDelta,
+    baselineSampleCount: base.sampleCount,
   };
 }
 
@@ -553,7 +661,12 @@ export function applyAcceptedRulesToPrompt(configDir, opts = {}) {
     ? Math.max(400, Math.floor(Number(opts.maxChars)))
     : DEFAULT_MAX_PROMPT_CHARS;
 
-  const built = buildManagedLearnedRulesBlock(state.rules, { maxRules, maxChars });
+  const built = buildManagedLearnedRulesBlock(state.rules, {
+    maxRules,
+    maxChars,
+    currentPlan: opts.currentPlan,
+    budgetDegradationLevel: opts.budgetDegradationLevel,
+  });
   const nowIso = new Date().toISOString();
 
   if (opts.dryRun) {

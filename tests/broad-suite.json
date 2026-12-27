@@ -15,5 +15,6 @@
   "tests/uiBugsBatch.test.mjs",
   "tests/updateGuard.test.mjs",
   "tests/efficiencySystem.test.mjs",
-  "tests/swarmEfficiencyIntegration.test.mjs"
+  "tests/swarmEfficiencyIntegration.test.mjs",
+  "tests/planBudgetSystem.test.mjs"
 ]

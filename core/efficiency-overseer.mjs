@@ -232,18 +232,41 @@ export function buildLiveSwarmRoster(opts = {}) {
   };
 }
 
-function injectLearnedRulesIntoReplacementBrief(call, configDir) {
+function injectLearnedRulesIntoReplacementBrief(call, configDir, opts = {}) {
   if (!call || !call.args || typeof call.args !== "object") return call;
   const state = readEfficiencyState(configDir);
-  const built = buildManagedLearnedRulesBlock(state.rules, { maxRules: state.ruleCap });
-  if (!built.selected || built.selected.length === 0) return call;
+  const currentPlan = opts.planContext || "";
+  const built = buildManagedLearnedRulesBlock(state.rules, {
+    maxRules: state.ruleCap,
+    currentPlan,
+    budgetDegradationLevel: opts.budgetDegradationLevel || "",
+  });
 
-  const block = [
-    "<learned_efficiency_rules>",
-    ...built.selected.slice(0, 8).map((r) => `- ${r.rule}`),
-    "</learned_efficiency_rules>",
-  ].join("\n");
+  const sections = [];
+  if (currentPlan || opts.planBudget) {
+    const planLabel = currentPlan || opts.planBudget?.plan || "Pro";
+    sections.push(
+      [
+        "<plan_budget_constraints>",
+        `- Plan: ${planLabel}`,
+        "- Preserve primary answer quality while eliminating wasted turns, redundant reads, and oversized intermediate tool outputs.",
+        "- Batch discovery into turn 1 and produce concrete file edits or deliverables immediately.",
+        "</plan_budget_constraints>",
+      ].join("\n")
+    );
+  }
+  if (built.selected && built.selected.length > 0) {
+    sections.push(
+      [
+        "<learned_efficiency_rules>",
+        ...built.selected.slice(0, 8).map((r) => `- ${r.rule}`),
+        "</learned_efficiency_rules>",
+      ].join("\n")
+    );
+  }
+  if (sections.length === 0) return call;
 
+  const block = sections.join("\n\n");
   const nextArgs = { ...call.args };
   if (typeof nextArgs.brief === "string" && !nextArgs.brief.includes("<learned_efficiency_rules>")) {
     nextArgs.brief = `${block}\n\n${nextArgs.brief}`;
@@ -355,13 +378,16 @@ export function runOverseerScan(opts = {}) {
         continue;
       }
 
+      const effectivePlanBudget = agent.planBudget || opts.planBudget || null;
+      const effectivePlanContext = opts.planContext || effectivePlanBudget?.plan || "any";
       const findings = detectInefficienciesInTranscript(events, {
         agentId,
         agentName,
         allowedPaths: agent.allowedPaths,
+        ...(effectivePlanBudget ? { planBudget: effectivePlanBudget } : {}),
       });
 
-      const scorecard = computeAgentScorecard(agentId, events, findings);
+      const scorecard = computeAgentScorecard(agentId, events, findings, { planContext: effectivePlanContext });
       effState.scorecards[agentId] = scorecard;
 
       const distinctCategories = [...new Set(findings.map((f) => f.category))];
@@ -426,7 +452,11 @@ export function runOverseerScan(opts = {}) {
           attempt: 1,
           workspaceRoot: opts.workspaceRoot,
         });
-        replacementCall = injectLearnedRulesIntoReplacementBrief(replacementCall, configDir);
+        replacementCall = injectLearnedRulesIntoReplacementBrief(replacementCall, configDir, {
+          planContext: effectivePlanContext !== "any" ? effectivePlanContext : "",
+          planBudget: effectivePlanBudget,
+          budgetDegradationLevel: distinctCategories.includes("plan_budget_overrun") ? "conserving" : "",
+        });
       }
 
       const record = {
@@ -467,6 +497,7 @@ export function runOverseerScan(opts = {}) {
           agentId,
           agentName,
           category: primary.category,
+          planContext: effectivePlanContext,
           symptom: `Overseer ${action}: ${primary.symptom}`,
           evidence: record.evidence,
           rootCause: primary.rootCause,
@@ -477,6 +508,8 @@ export function runOverseerScan(opts = {}) {
         // 3. Feed rule proposal pipeline
         proposeRuleFromEntry(configDir, {
           category: primary.category,
+          planContext: effectivePlanContext,
+          planScoped: primary.category === "plan_budget_overrun",
           rule: primary.rule,
           evidence: record.evidence,
           highConfidence: corroboratedBySignals,
