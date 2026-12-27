@@ -423,6 +423,39 @@
     return el;
   }
 
+  function hydrateTranscriptEntries(conversationId, opts = {}) {
+    if (typeof document === "undefined") return 0;
+    const cid = String(conversationId || "").trim().toLowerCase();
+    if (!cid) return 0;
+    const entries = loadTranscriptEntries(cid, opts.storage || null);
+    if (!Array.isArray(entries) || entries.length === 0) return 0;
+    const sorted = entries
+      .filter((e) => e && typeof e === "object" && e.id)
+      .slice()
+      .sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
+    const host =
+      opts.containerEl ||
+      document.querySelector?.("[data-agy-ask-user-transcript-log='1']") ||
+      document.querySelector?.("main, [role='log']") ||
+      null;
+    if (!host || typeof host.appendChild !== "function") return 0;
+    let inserted = 0;
+    for (const entry of sorted) {
+      if (typeof host.querySelector === "function") {
+        const already = host.querySelector(
+          `[data-agy-ask-user-transcript="1"][data-question-request-id="${entry.id}"][data-agy-message-kind="${entry.kind}"]`
+        );
+        if (already) continue;
+      }
+      const el = renderTranscriptEntryElement(entry);
+      if (el) {
+        host.appendChild(el);
+        inserted += 1;
+      }
+    }
+    return inserted;
+  }
+
   function buildResumedGeminiRequest(origReqObj, functionCall, answersPayload) {
     const cloned = JSON.parse(JSON.stringify(origReqObj || {}));
     const target = cloned.request && typeof cloned.request === "object" ? cloned.request : cloned;
@@ -579,7 +612,7 @@
       roundsByConv.delete(normConv(conversationId));
     }
 
-    function createPending({ conversationId = "", questions = [], modelHint = "" } = {}) {
+    function createPending({ conversationId = "", questions = [], modelHint = "", source = "tool" } = {}) {
       const valid = validateQuestions(questions);
       if (valid.length === 0) return null;
       const cid = normConv(conversationId);
@@ -633,6 +666,7 @@
         questions: valid,
         modelHint: String(modelHint || ""),
         createdAt,
+        source: String(source || "tool").trim() || "tool",
         acked: false,
         timer: null,
         unackedTimer,
@@ -654,7 +688,7 @@
         id,
         conversationId: String(conversationId || "").trim().toLowerCase(),
         questions: valid,
-        source: "tool",
+        source: String(source || "tool").trim() || "tool",
         seq: ++transcriptSeq,
       });
       recordTranscriptEntry(qEntry);
@@ -736,7 +770,7 @@
         questions: entry.questions,
         answers,
         skipped,
-        source: "tool",
+        source: String(entry.source || "tool").trim() || "tool",
         seq: ++transcriptSeq,
       });
       recordTranscriptEntry(aEntry);
@@ -788,9 +822,12 @@
         const fc = part?.functionCall || part?.function_call;
         if (fc && isAskUserToolName(fc.name)) {
           const thoughtSignature = part?.thoughtSignature || part?.thought_signature || undefined;
+          const rawName = String(fc.name || "").trim();
+          const detectedSource = /^[^:]+:/.test(rawName) ? "mcp" : "tool";
           calls.push({
             id: fc.id || undefined,
             name: ASK_USER_QUESTION_TOOL_NAME,
+            source: detectedSource,
             args: fc.args && typeof fc.args === "object" ? fc.args : {},
             ...(thoughtSignature ? { thoughtSignature } : {}),
           });
@@ -1012,6 +1049,7 @@
             conversationId,
             questions: validQuestions,
             modelHint,
+            source: String(fc?.source || "tool").trim() || "tool",
           });
           if (!pending) {
             answersPayload = {
@@ -1625,10 +1663,20 @@
     };
     pollGeneration += 1;
     const myGen = pollGeneration;
+    let lastHydratedCid = "";
+    const hydrateIfNeeded = (cid, force = false) => {
+      if (!cid) return;
+      if (force || cid !== lastHydratedCid) {
+        lastHydratedCid = cid;
+        try { hydrateTranscriptEntries(cid); } catch {}
+      }
+    };
+    hydrateIfNeeded(getActiveCid(), true);
     const pollOnce = async () => {
       if (myGen !== pollGeneration || !pollTimer) return;
       const activeCid = getActiveCid();
       dismissIfConversationChanged(activeCid);
+      hydrateIfNeeded(activeCid);
       if (!activeCid || activePickerEl || pollInFlight) return;
       pollInFlight = true;
       try {
@@ -1708,7 +1756,9 @@
       }
     };
     const onRouteChange = () => {
-      dismissIfConversationChanged(getActiveCid());
+      const cid = getActiveCid();
+      dismissIfConversationChanged(cid);
+      hydrateIfNeeded(cid, true);
       void pollOnce();
     };
     if (typeof window.addEventListener === "function") {
@@ -1768,6 +1818,7 @@
     persistTranscriptEntry,
     renderTranscriptEntryElement,
     appendTranscriptEntryToDom,
+    hydrateTranscriptEntries,
     buildResumedGeminiRequest,
     appendAskUserPromptText,
     injectAskUserQuestionIntoGeminiRequest,

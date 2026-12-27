@@ -2542,3 +2542,146 @@ test("AskUserQuestion visible Q&A trail: question & answer appear in order, dist
   assert.ok(frPart.response.visibleTranscript.questionBlock.includes(auq.AGENT_QUESTION_MARKER));
   assert.ok(frPart.response.visibleTranscript.answerBlock.includes(auq.USER_ANSWER_MARKER));
 });
+
+test("GAP 3 (7d1): hydrateTranscriptEntries re-renders persisted Q&A cards on reload in order and is idempotent", () => {
+  const src = fs.readFileSync(ASK_PATH, "utf8");
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const el = {
+      tagName: String(tag || "DIV").toUpperCase(),
+      className: "",
+      textContent: "",
+      children: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      querySelector(sel) {
+        const m = sel.match(/\[data-question-request-id="([^"]+)"\]\[data-agy-message-kind="([^"]+)"\]/);
+        if (!m) return null;
+        return this.children.find(
+          (c) =>
+            c.getAttribute("data-agy-ask-user-transcript") === "1" &&
+            c.getAttribute("data-question-request-id") === m[1] &&
+            c.getAttribute("data-agy-message-kind") === m[2]
+        ) || null;
+      },
+    };
+    return el;
+  };
+  const logHost = makeEl("div");
+  logHost.setAttribute("data-agy-ask-user-transcript-log", "1");
+  const doc = {
+    createElement: (t) => makeEl(t),
+    querySelector: (sel) => (sel.includes("data-agy-ask-user-transcript-log") ? logHost : null),
+  };
+  const win = { localStorage: mockStorage, document: doc };
+  vm.runInNewContext(src, { window: win, document: doc, console, Map, Set, Array, Object, String, Number, Boolean, Promise, JSON, Date, setTimeout, clearTimeout, setInterval, clearInterval });
+
+  const ui = win.__agyAskUserQuestion;
+  const qs = [{ id: "q1", header: "DB", question: "Which DB?", options: [{ label: "SQLite", recommended: true }, { label: "Postgres" }] }];
+  const qEntry = ui.createTranscriptEntry({ kind: ui.QUESTION_ENTRY_KIND, id: "auq_hyd_1", conversationId: "conv-hyd-1", questions: qs, seq: 1 });
+  const aEntry = ui.createTranscriptEntry({ kind: ui.ANSWER_ENTRY_KIND, id: "auq_hyd_1", conversationId: "conv-hyd-1", questions: qs, answers: { q1: { kind: "preset", value: "SQLite" } }, seq: 2 });
+  ui.persistTranscriptEntry(qEntry, mockStorage);
+  ui.persistTranscriptEntry(aEntry, mockStorage);
+
+  // Simulate reload into fresh empty DOM container
+  assert.equal(logHost.children.length, 0);
+  const firstCount = ui.hydrateTranscriptEntries("conv-hyd-1", { storage: mockStorage, containerEl: logHost });
+  assert.equal(firstCount, 2, "initial hydration must render both Q and A cards");
+  assert.equal(logHost.children.length, 2);
+  assert.equal(logHost.children[0].getAttribute("data-agy-message-kind"), "agent_question");
+  assert.equal(logHost.children[1].getAttribute("data-agy-message-kind"), "user_question_answer");
+
+  // Re-hydrate twice -> strictly idempotent, zero duplicates
+  const secondCount = ui.hydrateTranscriptEntries("conv-hyd-1", { storage: mockStorage, containerEl: logHost });
+  assert.equal(secondCount, 0, "second hydration must insert 0 duplicate cards");
+  assert.equal(logHost.children.length, 2);
+});
+
+test("GAP 4 (7d2) & 7e: Q&A transcript retrievable via conversationStore, agy-agents LS RPC enrichConversation, and GET /_agy/ask-user/transcript (with MCP source)", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const auq = require(ASK_PATH);
+  const convStoreMod = require(path.join(REPO_ROOT, "patches/antigravity/conversationStore.js"));
+  const { enrichConversation } = await import(pathToFileURL(path.join(REPO_ROOT, "patches/antigravity/agy-agents.mjs")).href);
+  const { AccountProxyManager } = require(PROXY_PATH);
+
+  const questions = [{ id: "q1", header: "Auth", question: "Which auth?", options: [{ label: "OAuth", recommended: true }, { label: "API key" }] }];
+  const state = auq.createQuestionState({ timeoutMs: 5000 });
+  const pending = state.createPending({ conversationId: "conv-ret-1", questions, source: "mcp" });
+  state.submitAnswer({ id: pending.id, answers: { q1: { kind: "preset", value: "OAuth" } }, skipped: false });
+  const entries = state.getTranscript("conv-ret-1");
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].source, "mcp");
+  assert.equal(entries[1].source, "mcp");
+
+  // 1. conversationStore preserves transcript across delta updates that omit it
+  const store = convStoreMod.createConversationStore({ autoPersist: false });
+  store.applySnapshot([{ id: "conv-ret-1", metadata: { projectId: "p1" }, annotations: { title: "Demo" } }], 1);
+  store.appendTranscriptEntry("conv-ret-1", entries[0]);
+  store.appendTranscriptEntry("conv-ret-1", entries[1]);
+  store.appendTranscriptEntry("conv-ret-1", entries[0]); // duplicate ignored
+  store.applyDelta({ upserts: [{ id: "conv-ret-1", annotations: { pinned: true } }] }, 2);
+  const storedTranscript = store.getTranscript("conv-ret-1");
+  assert.equal(storedTranscript.length, 2);
+  assert.equal(storedTranscript[0].kind, "agent_question");
+  assert.equal(storedTranscript[1].kind, "user_question_answer");
+
+  // 2. agy-agents.mjs LS RPC enrichment surfaces askUserTranscript in order
+  const enriched = enrichConversation(
+    { id: "conv-ret-1", metadata: { projectId: "p1" }, annotations: { title: "Demo" }, askUserTranscript: storedTranscript },
+    { p1: { id: "p1", name: "proj", workspace: "C:/repo" } },
+    ""
+  );
+  assert.equal(enriched.askUserTranscript.length, 2);
+  assert.equal(enriched.askUserTranscript[0].kind, "agent_question");
+  assert.equal(enriched.askUserTranscript[1].kind, "user_question_answer");
+
+  // 3. Read-only HTTP endpoint GET /_agy/ask-user/transcript?conversationId=...
+  const mgr = new AccountProxyManager({ port: 0 });
+  mgr.askUserQuestionState = state;
+  const token = mgr.askUserAuthToken || (mgr.askUserAuthToken = "test-transcript-token-123456");
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      writeHead(code) { this.statusCode = code; },
+      end(c) { if (c) chunks.push(Buffer.from(c)); },
+      json() { return JSON.parse(Buffer.concat(chunks).toString("utf8")); },
+    };
+  };
+  const getRes = makeMockRes();
+  await mgr.handleAskUserApiRequest(
+    "/_agy/ask-user/transcript",
+    { method: "GET", url: "/_agy/ask-user/transcript?conversationId=conv-ret-1", headers: { "x-agy-ask-user-token": token } },
+    getRes,
+    Buffer.alloc(0)
+  );
+  assert.equal(getRes.statusCode, 200);
+  const body = getRes.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.entries.length, 2);
+  assert.equal(body.entries[0].kind, "agent_question");
+  assert.equal(body.entries[1].kind, "user_question_answer");
+
+  // Non-GET rejected (strictly read-only)
+  const postRes = makeMockRes();
+  await mgr.handleAskUserApiRequest(
+    "/_agy/ask-user/transcript",
+    { method: "POST", url: "/_agy/ask-user/transcript", headers: { "x-agy-ask-user-token": token } },
+    postRes,
+    Buffer.alloc(0)
+  );
+  assert.equal(postRes.statusCode, 405);
+
+  // 4. GAP 7e: MCP-prefixed function call (mcp:ask_user_question) tags transcript entries with source: "mcp"
+  const { calls } = auq.extractRawAskUserCallsFromGeminiPayload({
+    candidates: [{ content: { role: "model", parts: [{ functionCall: { id: "fc_mcp", name: "mcp:ask_user_question", args: { questions } } }] } }],
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].source, "mcp");
+});

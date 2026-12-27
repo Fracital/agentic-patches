@@ -936,6 +936,211 @@ function createRequestCoalescer(opts = {}) {
   };
 }
 
+/**
+ * Fingerprint a generate request for zero-quality-cost request coalescing.
+ * Keyed strictly by account + model + endpoint path + exact effective payload bytes.
+ * Never coalesces across accounts, different models, or different tools/schemas/contents.
+ */
+function buildRequestCoalesceKey({ account = "", model = "", path: reqPath = "", reqBody = null } = {}) {
+  const normAccount = String(account || "").trim().toLowerCase();
+  const normModel = String(model || "").trim().toLowerCase();
+  const normPath = String(reqPath || "").trim().toLowerCase();
+  const bodyBuf = Buffer.isBuffer(reqBody)
+    ? reqBody
+    : Buffer.from(typeof reqBody === "string" ? reqBody : JSON.stringify(reqBody || {}), "utf8");
+  const h = crypto.createHash("sha256");
+  h.update(`acct:${normAccount}\n`);
+  h.update(`model:${normModel}\n`);
+  h.update(`path:${normPath}\n`);
+  h.update(`len:${bodyBuf.length}\n`);
+  h.update(bodyBuf);
+  return `gen:${h.digest("hex")}`;
+}
+
+/**
+ * Compute real utilization fraction for the target account + model.
+ * Priority 1: Live cached v1internal:retrieveUserQuota per-model remainingFraction (0 AI quota cost, read-only).
+ * Priority 2: Local accumulated per-account rolling-window spend in plan-budget-state.json.
+ * Priority 3: Last known utilization for this account in plan-budget-state.json.
+ * Priority 4: Deterministic conservative fallback (0.25) so utilization is never a silent 0 that disables escalation.
+ */
+function computeEffectiveUtilization({
+  quotaCache = null,
+  profileName = null,
+  email = null,
+  modelId = "",
+  pbState = null,
+  plan = "undetected",
+  budgetOverrides = null,
+  nowMs = Date.now(),
+} = {}) {
+  const cleanModel = String(modelId || "").trim().replace(/^models\//, "").toLowerCase();
+  const acctCandidates = [profileName, email]
+    .map((s) => String(s || "").trim().toLowerCase())
+    .filter(Boolean);
+  const accountKey = acctCandidates[0] || "default";
+
+  // 1. Live cached v1internal:retrieveUserQuota per-model bucket (no refresh, 0 AI quota cost)
+  const accounts = quotaCache?.data?.accounts;
+  if (Array.isArray(accounts) && cleanModel) {
+    const matchedAcct =
+      accounts.find((a) => {
+        if (!a || a.error) return false;
+        const aName = String(a.name || "").trim().toLowerCase();
+        const aEmail = String(a.email || "").trim().toLowerCase();
+        return acctCandidates.some((c) => c === aName || c === aEmail);
+      }) ||
+      (accounts.length === 1 && !accounts[0]?.error ? accounts[0] : null);
+    if (matchedAcct && Array.isArray(matchedAcct.models)) {
+      const matchedModel = matchedAcct.models.find(
+        (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
+      );
+      if (
+        matchedModel &&
+        typeof matchedModel.remainingFraction === "number" &&
+        Number.isFinite(matchedModel.remainingFraction)
+      ) {
+        const resetMs = matchedModel.resetTime ? Date.parse(matchedModel.resetTime) : 0;
+        const expired = Number.isFinite(resetMs) && resetMs > 0 && resetMs <= nowMs;
+        if (!expired) {
+          const remaining = Math.max(0, Math.min(1, matchedModel.remainingFraction));
+          const util = Math.max(0, Math.min(1, 1 - remaining));
+          return {
+            utilizationFraction: Number(util.toFixed(4)),
+            source: "retrieveUserQuota",
+            remainingFraction: remaining,
+            resetTime: matchedModel.resetTime || null,
+            accountKey,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Local accumulated per-account rolling-window spend from plan-budget-state.json
+  const profile = getPlanBudgetProfile(plan, budgetOverrides);
+  const cutoff = nowMs - profile.windowMs;
+  let acctEvents = [];
+  if (pbState?.accountUsage && typeof pbState.accountUsage === "object") {
+    for (const key of [...acctCandidates, "default"]) {
+      const evs = pbState.accountUsage[key]?.events;
+      if (Array.isArray(evs) && evs.length > 0) {
+        acctEvents = evs;
+        break;
+      }
+    }
+  }
+  const globalEvents = Array.isArray(pbState?.usageEvents) ? pbState.usageEvents : [];
+  const events = acctEvents.length > 0 ? acctEvents : globalEvents;
+  let spendTokens = 0;
+  for (const ev of events) {
+    if (!ev || typeof ev !== "object") continue;
+    const ts = Number(ev.atMs) || 0;
+    if (ts >= cutoff && ts <= nowMs + 60_000) {
+      spendTokens += Math.max(0, Number(ev.weightedTokens) || 0);
+    }
+  }
+  if (spendTokens > 0 && profile.windowTokens > 0) {
+    const util = Math.max(0, spendTokens / profile.windowTokens);
+    return {
+      utilizationFraction: Number(util.toFixed(4)),
+      source: "local_spend",
+      spendTokens,
+      windowTokens: profile.windowTokens,
+      accountKey,
+    };
+  }
+
+  // 3. Last known utilization persisted for this account
+  let lastKnown = null;
+  if (pbState?.lastKnownUtilization && typeof pbState.lastKnownUtilization === "object") {
+    for (const key of [...acctCandidates, "default"]) {
+      const candidate = pbState.lastKnownUtilization[key];
+      if (
+        candidate &&
+        typeof candidate.utilizationFraction === "number" &&
+        Number.isFinite(candidate.utilizationFraction)
+      ) {
+        lastKnown = candidate;
+        break;
+      }
+    }
+  }
+  if (lastKnown) {
+    return {
+      utilizationFraction: Number(Math.max(0, lastKnown.utilizationFraction).toFixed(4)),
+      source: "last_known",
+      recordedAt: lastKnown.recordedAt || null,
+      accountKey,
+    };
+  }
+
+  // 4. Deterministic conservative fallback (not a silent 0)
+  return {
+    utilizationFraction: 0.25,
+    source: "conservative_fallback",
+    accountKey,
+  };
+}
+
+/**
+ * Record estimated per-account spend and last-known utilization in plan-budget-state.json.
+ * Fail-open: never throws and never blocks a live generate request.
+ */
+function recordLocalRequestSpend({
+  configDir = null,
+  accountKey = "default",
+  model = "",
+  inputTokens = 0,
+  outputTokens = 0,
+  cacheReadTokens = 0,
+  utilizationFraction = null,
+  utilizationSource = null,
+  nowMs = Date.now(),
+} = {}) {
+  if (!configDir) return null;
+  try {
+    const filePath = path.join(configDir, "plan-budget-state.json");
+    const state = readJsonSafe(filePath) || {};
+    const acct = String(accountKey || "default").trim().toLowerCase() || "default";
+    const weightedTokens = computeWeightedTokens({ inputTokens, outputTokens, cacheReadTokens });
+    if (!state.accountUsage || typeof state.accountUsage !== "object") state.accountUsage = {};
+    if (!state.accountUsage[acct] || typeof state.accountUsage[acct] !== "object") {
+      state.accountUsage[acct] = { events: [] };
+    }
+    const events = Array.isArray(state.accountUsage[acct].events) ? state.accountUsage[acct].events : [];
+    const cutoff = nowMs - 86_400_000;
+    const pruned = events.filter((ev) => ev && (Number(ev.atMs) || 0) >= cutoff).slice(-499);
+    pruned.push({
+      atMs: nowMs,
+      model: String(model || "").trim(),
+      inputTokens: Math.max(0, Math.floor(Number(inputTokens) || 0)),
+      outputTokens: Math.max(0, Math.floor(Number(outputTokens) || 0)),
+      cacheReadTokens: Math.max(0, Math.floor(Number(cacheReadTokens) || 0)),
+      weightedTokens,
+      requests: 1,
+    });
+    state.accountUsage[acct].events = pruned;
+    if (typeof utilizationFraction === "number" && Number.isFinite(utilizationFraction)) {
+      if (!state.lastKnownUtilization || typeof state.lastKnownUtilization !== "object") {
+        state.lastKnownUtilization = {};
+      }
+      state.lastKnownUtilization[acct] = {
+        utilizationFraction: Number(Math.max(0, utilizationFraction).toFixed(4)),
+        source: String(utilizationSource || "local_spend"),
+        recordedAt: new Date(nowMs).toISOString(),
+      };
+    }
+    fs.mkdirSync(configDir, { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${nowMs}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf8");
+    fs.renameSync(tmpPath, filePath);
+    return state;
+  } catch {
+    return null;
+  }
+}
+
 function computePlanRetryDecision({ statusCode = 429, attempt = 0, plan = "Pro", retryAfterMs = 0 } = {}) {
   const profile = getPlanBudgetProfile(plan);
   const isRateLimit = Number(statusCode) === 429 || Number(statusCode) === 529;
@@ -1155,6 +1360,9 @@ module.exports = {
   compactContextPreservingFacts,
   dedupeAndTruncateToolResult,
   createRequestCoalescer,
+  buildRequestCoalesceKey,
+  computeEffectiveUtilization,
+  recordLocalRequestSpend,
   computePlanRetryDecision,
   applyPlanBudgetToGenerateRequest,
 };

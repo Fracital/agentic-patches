@@ -11654,6 +11654,42 @@ class AccountProxyManager {
       sendJson(result.ok ? 200 : 404, result);
       return;
     }
+    if (earlyPath === "/_agy/ask-user/transcript") {
+      if (req.method !== "GET") {
+        sendJson(405, { ok: false, error: "Method not allowed; transcript endpoint is read-only" });
+        return;
+      }
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || "/_agy/ask-user/transcript", "http://127.0.0.1");
+      } catch {
+        urlObj = new URL("http://127.0.0.1/_agy/ask-user/transcript");
+      }
+      const conversationId = String(urlObj.searchParams.get("conversationId") || "").trim().toLowerCase();
+      if (!conversationId) {
+        sendJson(200, { ok: true, conversationId: "", entries: [] });
+        return;
+      }
+      const rawEntries = typeof state.getTranscript === "function" ? state.getTranscript(conversationId) : [];
+      const entries = rawEntries
+        .slice()
+        .sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0))
+        .map((e) => ({
+          kind: e.kind,
+          id: e.id,
+          conversationId: e.conversationId,
+          source: e.source,
+          skipped: Boolean(e.skipped),
+          seq: e.seq,
+          timestamp: e.timestamp,
+          label: e.label,
+          text: e.text,
+          questions: e.questions,
+          answers: e.answers,
+        }));
+      sendJson(200, { ok: true, conversationId, entries });
+      return;
+    }
     sendJson(404, { ok: false, error: "Unknown ask-user endpoint" });
   }
 
@@ -12203,6 +12239,15 @@ class AccountProxyManager {
           activeProfilePlan: activeProf?.plan || null,
         });
         const coalescer = this.planRequestCoalescer || null;
+        const utilization = planBudgetRuntime.computeEffectiveUtilization({
+          quotaCache: this.quotaCache,
+          profileName: activeName,
+          email: activeProf?.email || resolved.account || null,
+          modelId: "",
+          pbState,
+          plan: resolved.plan,
+          budgetOverrides: pbState?.budgetOverrides || null,
+        });
         const payload = {
           ok: true,
           activeProfile: activeName,
@@ -12213,6 +12258,7 @@ class AccountProxyManager {
           source: resolved.source,
           missingAccountKey: resolved.missingAccountKey || null,
           savingsIntensity: planBudgetRuntime.getSavingsIntensityForPlan(resolved.plan),
+          utilization,
           evidence: resolved.evidence,
           accountPlans: cfg.accountPlans || {},
           quotaCachePresent: Boolean(this.quotaCache?.data),
@@ -12394,6 +12440,8 @@ class AccountProxyManager {
 
     let requestConversationId = "";
     let resolvedRequestModel = "";
+    let budgetPolicyForRequest = null;
+    let budgetAccountKey = "";
     if (isGenerateEndpoint) {
       if (isBareGoalClearRequest(reqBody)) {
         const clearMsg = "Goal cleared.\n\n<!-- GOAL_CANCELLED -->";
@@ -12488,15 +12536,59 @@ class AccountProxyManager {
             seenToolCache = new Map();
             this.planSeenToolCaches.set(convKey, seenToolCache);
           }
+          const targetModelForBudget = cleanRequestModel || planBudgetRuntime.DEFAULT_PRIMARY_MODEL;
+          budgetAccountKey = String(
+            resolvedPlanForBudget.account || activeProfForBudget?.email || activeNameForBudget || "default"
+          )
+            .trim()
+            .toLowerCase();
+          const utilizationInfo = planBudgetRuntime.computeEffectiveUtilization({
+            quotaCache: this.quotaCache,
+            profileName: activeNameForBudget,
+            email: activeProfForBudget?.email || resolvedPlanForBudget.account || null,
+            modelId: targetModelForBudget,
+            pbState: pbStateForBudget,
+            plan: resolvedPlanForBudget.plan,
+            budgetOverrides: pbStateForBudget?.budgetOverrides || null,
+          });
+          let effectiveUtil = utilizationInfo.utilizationFraction;
+          let effectiveUtilSource = utilizationInfo.source;
+          if (planBudgetRuntime.normalizePlanName(resolvedPlanForBudget.plan)) {
+            const estInputTokens = Math.max(1, Math.ceil((reqBody?.length || 0) / 4));
+            const updatedState = planBudgetRuntime.recordLocalRequestSpend({
+              configDir: cfgDirForBudget,
+              accountKey: budgetAccountKey,
+              model: targetModelForBudget,
+              inputTokens: estInputTokens,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              utilizationFraction: effectiveUtil,
+              utilizationSource: effectiveUtilSource,
+            });
+            if (effectiveUtilSource !== "retrieveUserQuota" && updatedState) {
+              const recomputed = planBudgetRuntime.computeEffectiveUtilization({
+                quotaCache: this.quotaCache,
+                profileName: activeNameForBudget,
+                email: activeProfForBudget?.email || resolvedPlanForBudget.account || null,
+                modelId: targetModelForBudget,
+                pbState: updatedState,
+                plan: resolvedPlanForBudget.plan,
+                budgetOverrides: updatedState?.budgetOverrides || null,
+              });
+              effectiveUtil = recomputed.utilizationFraction;
+              effectiveUtilSource = recomputed.source;
+            }
+          }
           const budgetApplyRes = planBudgetRuntime.applyPlanBudgetToGenerateRequest({
             parsedReqObj,
             reqBody,
             planStatus: resolvedPlanForBudget,
             budgetOverrides: pbStateForBudget?.budgetOverrides || null,
-            utilizationFraction: 0,
-            primaryModel: cleanRequestModel || planBudgetRuntime.DEFAULT_PRIMARY_MODEL,
+            utilizationFraction: effectiveUtil,
+            primaryModel: targetModelForBudget,
             seenToolCache,
           });
+          budgetPolicyForRequest = budgetApplyRes.policy || null;
           if (budgetApplyRes.changed) {
             reqBody = budgetApplyRes.reqBody;
             parsedReqObj = budgetApplyRes.parsedReqObj;
@@ -14734,12 +14826,66 @@ class AccountProxyManager {
         await this.switchProfile(profileName, { clearCooldown: false }).catch(() => {});
       }
 
-      let attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
-        authMethod: discEntry?.authMethod,
-        clientRes: res,
-        inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
-        rejectEmptyBody: isGenerateEndpoint,
-      });
+      const shouldCoalesceRequest =
+        isGenerateEndpoint &&
+        Boolean(budgetPolicyForRequest?.enableRequestCoalescing) &&
+        Boolean(this.planRequestCoalescer);
+      let attempt;
+      if (shouldCoalesceRequest) {
+        const coalesceKey = planBudgetRuntime.buildRequestCoalesceKey({
+          account: profileName || budgetAccountKey,
+          model: nativeRequestedModel || resolvedRequestModel,
+          path: earlyPath,
+          reqBody,
+        });
+        const sharedAttempt = await this.planRequestCoalescer.run(coalesceKey, async () => {
+          const leadAttempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
+            authMethod: discEntry?.authMethod,
+            inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
+            rejectEmptyBody: isGenerateEndpoint,
+          });
+          if (!leadAttempt || leadAttempt.networkError || !leadAttempt.stream) {
+            return leadAttempt;
+          }
+          // Buffer once so both leader and coalesced waiter(s) receive identical complete bytes.
+          const bufParts = [];
+          if (leadAttempt.initialRawBuffer && leadAttempt.initialRawBuffer.length > 0) {
+            bufParts.push(leadAttempt.initialRawBuffer);
+          }
+          try {
+            await new Promise((resolveStream, rejectStream) => {
+              leadAttempt.stream.on("data", (chunk) => bufParts.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+              leadAttempt.stream.on("end", resolveStream);
+              leadAttempt.stream.on("error", rejectStream);
+              leadAttempt.stream.resume?.();
+            });
+          } catch (streamErr) {
+            return {
+              ...leadAttempt,
+              networkError: streamErr?.message || "coalesced stream read error",
+              stream: null,
+              abort: () => {},
+            };
+          }
+          const fullBuf = bufParts.length === 0 ? Buffer.alloc(0) : bufParts.length === 1 ? bufParts[0] : Buffer.concat(bufParts);
+          const enc = String(leadAttempt.headers?.["content-encoding"] || "").toLowerCase();
+          return {
+            ...leadAttempt,
+            initialRawBuffer: fullBuf,
+            initialDecodedText: decodeMaybeGzip(fullBuf, enc),
+            stream: null,
+            abort: () => {},
+          };
+        });
+        attempt = sharedAttempt ? { ...sharedAttempt, abort: () => {} } : sharedAttempt;
+      } else {
+        attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
+          authMethod: discEntry?.authMethod,
+          clientRes: res,
+          inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
+          rejectEmptyBody: isGenerateEndpoint,
+        });
+      }
       if (attempt.statusCode === 401) {
         try {
           const refreshed = await this.getFreshAccessToken(profileName, true);

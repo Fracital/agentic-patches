@@ -26022,6 +26022,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     const mod = window.__agyAskUserQuestion;
     if (!mod) return null;
     if (isModEnabled("clarifyingQuestions")) {
+      const cid = getActiveConversationId();
+      try {
+        mod.hydrateTranscriptEntries?.(cid);
+      } catch {}
       mod.startAskUserPolling?.({
         apiFetch: personaApiFetch,
         getConversationId: () => getActiveConversationId(),

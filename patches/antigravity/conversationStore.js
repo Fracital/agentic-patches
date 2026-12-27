@@ -277,11 +277,57 @@
         if (mergedMetadata) merged.metadata = mergedMetadata;
         const mergedState = mergePlainSubObj(existing.state, next.state);
         if (mergedState) merged.state = mergedState;
+        if (!Array.isArray(next.askUserTranscript) && Array.isArray(existing.askUserTranscript)) {
+          merged.askUserTranscript = existing.askUserTranscript.slice();
+        }
         map.set(id, merged);
       } else {
         map.set(id, { ...next, id });
       }
       return true;
+    }
+
+    function mergeTranscriptLists(existingList, incomingList) {
+      const out = Array.isArray(existingList) ? existingList.slice() : [];
+      for (const entry of Array.isArray(incomingList) ? incomingList : []) {
+        if (!entry || typeof entry !== "object" || !entry.id) continue;
+        if (out.some((e) => e && e.id === entry.id && e.kind === entry.kind)) continue;
+        out.push({ ...entry });
+      }
+      out.sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
+      return out.slice(-200);
+    }
+
+    function setTranscript(rawId, entries) {
+      const id = normalizeId(rawId);
+      if (!id || !Array.isArray(entries)) return false;
+      const existing = map.get(id) || { id };
+      const nextList = mergeTranscriptLists([], entries);
+      map.set(id, { ...existing, id, askUserTranscript: nextList });
+      lastUpdatedAt = now();
+      if (autoPersist) schedulePersist();
+      notify({ type: "transcript", id, list: getList() });
+      return true;
+    }
+
+    function appendTranscriptEntry(rawId, entry) {
+      const id = normalizeId(rawId);
+      if (!id || !entry || typeof entry !== "object" || !entry.id) return false;
+      const existing = map.get(id) || { id };
+      const nextList = mergeTranscriptLists(existing.askUserTranscript, [entry]);
+      map.set(id, { ...existing, id, askUserTranscript: nextList });
+      lastUpdatedAt = now();
+      if (autoPersist) schedulePersist();
+      notify({ type: "transcript", id, list: getList() });
+      return true;
+    }
+
+    function getTranscript(rawId) {
+      const id = normalizeId(rawId);
+      if (!id) return [];
+      const existing = map.get(id);
+      const list = Array.isArray(existing?.askUserTranscript) ? existing.askUserTranscript : [];
+      return list.map((e) => ({ ...e }));
     }
 
     function applyDelete(rawId) {
@@ -528,6 +574,9 @@
       clearPrefetch,
       hydrateFromSessionStorage,
       persistToSessionStorage,
+      setTranscript,
+      appendTranscriptEntry,
+      getTranscript,
       stats,
     };
   }

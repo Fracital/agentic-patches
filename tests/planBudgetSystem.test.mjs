@@ -855,3 +855,229 @@ test("ALSO: detector treats re-read as non-inefficient for files covered by an a
   });
   assert.equal(withRule.filter((f) => f.category === "redundant_file_reread").length, 0);
 });
+
+test("GAP 1 (3A): live generate-request path coalesces identical concurrent requests when plan is resolved and fails open when undetected", async () => {
+  const sb = makeSandbox("gap1-live-coalesce");
+  const prevCfgEnv = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevStateEnv = process.env.AGY_STATE_DIR;
+  try {
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = sb.configDir;
+    process.env.AGY_STATE_DIR = sb.stateDir;
+    const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+
+    const makeMgr = (planValue) => {
+      const mgr = new AccountProxyManager({ stateDir: sb.stateDir });
+      mgr.profiles = [];
+      mgr.getStatus = () => ({
+        activeProfile: "acct-a",
+        profiles: [{ name: "acct-a", email: "acct-a@example.com", plan: planValue }],
+      });
+      mgr.getAgenticConfig = () => ({
+        accountMode: "local",
+        accountPlans: planValue ? { "acct-a@example.com": planValue } : {},
+        mods: { clarifyingQuestions: false },
+      });
+      mgr.chooseCandidateOrder = () => ["acct-a"];
+      mgr.getFreshAccessToken = async () => ({ accessToken: "fake-token" });
+      mgr.discoverProfiles = () => [];
+      mgr.quotaCache = {
+        fetchedAt: Date.now(),
+        data: {
+          accounts: [
+            {
+              name: "acct-a",
+              email: "acct-a@example.com",
+              models: [{ modelId: "gemini-4-neon-medium", remainingFraction: 0.9 }],
+            },
+          ],
+        },
+      };
+      let calls = 0;
+      mgr.forwardOnce = async (_base, _req, body) => {
+        calls += 1;
+        const callNum = calls;
+        await new Promise((r) => setTimeout(r, 25));
+        const payload = JSON.stringify({
+          candidates: [{ content: { role: "model", parts: [{ text: `resp-${callNum}-${body.length}` }] } }],
+        });
+        return {
+          statusCode: 200,
+          headers: { "content-type": "application/json" },
+          initialRawBuffer: Buffer.from(payload, "utf8"),
+          initialDecodedText: payload,
+          stream: null,
+          abort: () => {},
+          upstreamHost: "mock.local",
+          elapsedMs: 25,
+        };
+      };
+      return { mgr, getCalls: () => calls };
+    };
+
+    const callGen = (mgr, bodyObj) =>
+      new Promise((resolve) => {
+        const buf = Buffer.from(JSON.stringify(bodyObj), "utf8");
+        const chunks = [];
+        let statusCode = 0;
+        const req = {
+          method: "POST",
+          url: "/v1internal:generateContent",
+          headers: { host: "127.0.0.1:29414", "content-type": "application/json" },
+          socket: { remoteAddress: "127.0.0.1" },
+          on(ev, cb) {
+            if (ev === "data") cb(buf);
+            if (ev === "end") cb();
+            return this;
+          },
+          off() {},
+        };
+        const res = {
+          headersSent: false,
+          writableEnded: false,
+          destroyed: false,
+          writeHead(code) { statusCode = code; this.headersSent = true; },
+          write(c) { if (c) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))); return true; },
+          end(c) {
+            if (c) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+            this.writableEnded = true;
+            resolve({ statusCode, text: Buffer.concat(chunks).toString("utf8") });
+          },
+          on() {},
+          off() {},
+        };
+        mgr.handleProxyRequest("http://127.0.0.1:9", req, res);
+      });
+
+    const basePayload = {
+      model: "gemini-4-neon-medium",
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hello world" }] }],
+        tools: [{ functionDeclarations: [{ name: "read_file" }] }],
+      },
+    };
+
+    // 1. Two identical concurrent requests with resolved plan (Ultra) -> 1 upstream call, same answer
+    const { mgr: ultraMgr, getCalls: ultraCalls } = makeMgr("Ultra");
+    const [r1, r2] = await Promise.all([callGen(ultraMgr, basePayload), callGen(ultraMgr, basePayload)]);
+    assert.equal(ultraCalls(), 1, "identical concurrent requests must coalesce into 1 upstream call");
+    assert.equal(r1.statusCode, 200);
+    assert.equal(r2.statusCode, 200);
+    assert.equal(r1.text, r2.text, "coalesced waiter must receive the exact same response as the leader");
+    assert.ok(ultraMgr.planRequestCoalescer.stats().coalescedHits >= 1);
+
+    // 2. Two concurrent requests differing in tools -> 2 upstream calls (no false coalescing)
+    const { mgr: diffMgr, getCalls: diffCalls } = makeMgr("Pro");
+    const diffPayload = {
+      model: "gemini-4-neon-medium",
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hello world" }] }],
+        tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "write_file" }] }],
+      },
+    };
+    const [d1, d2] = await Promise.all([callGen(diffMgr, basePayload), callGen(diffMgr, diffPayload)]);
+    assert.equal(diffCalls(), 2, "requests differing in tools/schema must NOT coalesce");
+    assert.equal(d1.statusCode, 200);
+    assert.equal(d2.statusCode, 200);
+
+    // 3. No plan resolved (undetected) -> fail-open, 2 upstream calls
+    const { mgr: undetectedMgr, getCalls: undetectedCalls } = makeMgr(null);
+    const [u1, u2] = await Promise.all([callGen(undetectedMgr, basePayload), callGen(undetectedMgr, basePayload)]);
+    assert.equal(undetectedCalls(), 2, "undetected plan must fail-open and NOT coalesce");
+    assert.equal(u1.statusCode, 200);
+    assert.equal(u2.statusCode, 200);
+  } finally {
+    if (prevCfgEnv === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgEnv;
+    if (prevStateEnv === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = prevStateEnv;
+    sb.cleanup();
+  }
+});
+
+test("GAP 2 (3B): real utilization from retrieveUserQuota and local spend escalates Pro, engages Free ceiling, and never engages Ultra", () => {
+  const planBudgetRuntime = require("../patches/antigravity/planBudgetRuntime.js");
+  const sb = makeSandbox("gap2-utilization");
+  try {
+    // 1. Live cached retrieveUserQuota signal (remainingFraction=0.2 => util=0.8) escalates Pro to tightening
+    const quotaUtil = planBudgetRuntime.computeEffectiveUtilization({
+      quotaCache: {
+        data: {
+          accounts: [
+            {
+              name: "pro-acct",
+              email: "pro@example.com",
+              models: [{ modelId: "gemini-4-neon-medium", remainingFraction: 0.2, resetTime: "2099-01-01T00:00:00Z" }],
+            },
+          ],
+        },
+      },
+      profileName: "pro-acct",
+      email: "pro@example.com",
+      modelId: "gemini-4-neon-medium",
+      plan: "Pro",
+    });
+    assert.equal(quotaUtil.source, "retrieveUserQuota");
+    assert.equal(quotaUtil.utilizationFraction, 0.8);
+    const proTightPolicy = planBudgetRuntime.computeDegradationPolicy(
+      quotaUtil.utilizationFraction,
+      planBudgetRuntime.PLAN_BUDGET_PROFILES.Pro
+    );
+    assert.equal(proTightPolicy.level, "tightening");
+    assert.equal(proTightPolicy.enableToolResultTruncation, true);
+    assert.equal(proTightPolicy.enableBudgetCompaction, true);
+
+    // 2. Local accumulated spend (no quotaCache) drives utilization even before server signal exists
+    const nowMs = Date.now();
+    const updated = planBudgetRuntime.recordLocalRequestSpend({
+      configDir: sb.configDir,
+      accountKey: "pro@example.com",
+      model: "gemini-4-neon-medium",
+      inputTokens: 1_125_000, // 75% of Pro 1.5M windowTokens
+      outputTokens: 0,
+      nowMs,
+    });
+    const localUtil = planBudgetRuntime.computeEffectiveUtilization({
+      quotaCache: null,
+      profileName: "pro-acct",
+      email: "pro@example.com",
+      modelId: "gemini-4-neon-medium",
+      pbState: updated,
+      plan: "Pro",
+      nowMs,
+    });
+    assert.equal(localUtil.source, "local_spend");
+    assert.ok(localUtil.utilizationFraction >= 0.7, `expected >= 0.7 from local spend, got ${localUtil.utilizationFraction}`);
+    const proLocalPolicy = planBudgetRuntime.computeDegradationPolicy(
+      localUtil.utilizationFraction,
+      planBudgetRuntime.PLAN_BUDGET_PROFILES.Pro
+    );
+    assert.equal(proLocalPolicy.level, "tightening");
+
+    // 3. Free at ceiling (remainingFraction=0 => util=1.0) engages full aggressive savings
+    const freeCeilingPolicy = planBudgetRuntime.computeDegradationPolicy(1.0, planBudgetRuntime.PLAN_BUDGET_PROFILES.Free);
+    assert.equal(freeCeilingPolicy.level, "at_ceiling");
+    assert.equal(freeCeilingPolicy.enableToolResultTruncation, true);
+    assert.equal(freeCeilingPolicy.enableBudgetCompaction, true);
+
+    // 4. Ultra even at remainingFraction=0 (util=1.0) NEVER enables truncation or compaction
+    const ultraCeilingPolicy = planBudgetRuntime.computeDegradationPolicy(1.0, planBudgetRuntime.PLAN_BUDGET_PROFILES.Ultra);
+    assert.equal(ultraCeilingPolicy.level, "minimal_only");
+    assert.equal(ultraCeilingPolicy.enableToolResultTruncation, false);
+    assert.equal(ultraCeilingPolicy.enableBudgetCompaction, false);
+
+    // 5. Missing signal returns deterministic conservative fallback (not silent 0)
+    const fallbackUtil = planBudgetRuntime.computeEffectiveUtilization({
+      quotaCache: null,
+      profileName: "brand-new",
+      email: "brand-new@example.com",
+      modelId: "gemini-4-neon-medium",
+      pbState: {},
+      plan: "Pro",
+      nowMs,
+    });
+    assert.equal(fallbackUtil.source, "conservative_fallback");
+    assert.equal(fallbackUtil.utilizationFraction, 0.25);
+  } finally {
+    sb.cleanup();
+  }
+});
