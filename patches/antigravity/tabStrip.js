@@ -1120,9 +1120,10 @@
         };
       }
       const store = getConversationStore();
+      let nextRev = 0;
       if (store && typeof store.applyDelta === "function") {
         try {
-          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
           store.applyDelta({ id, pinned: false, annotations: { pinned: false } }, nextRev);
         } catch {}
       }
@@ -1131,7 +1132,24 @@
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
         annotations: { pinned: false },
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, pinned: false, annotations: { pinned: false } },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     function archiveConversation(convId) {
@@ -1148,9 +1166,10 @@
         };
       }
       const store = getConversationStore();
+      let nextRev = 0;
       if (store && typeof store.applyDelta === "function") {
         try {
-          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
           store.applyDelta({ id, deleted: true }, nextRev);
         } catch {}
       }
@@ -1159,7 +1178,24 @@
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
         annotations: { archived: true },
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, deleted: true },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     function deleteConversation(convId) {
@@ -1176,9 +1212,10 @@
         };
       }
       const store = getConversationStore();
+      let nextRev = 0;
       if (store && typeof store.applyDelta === "function") {
         try {
-          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
           store.applyDelta({ id, deleted: true }, nextRev);
         } catch {}
       }
@@ -1186,7 +1223,24 @@
       render();
       void callConversationRpc("DeleteConversation", {
         conversationId: id,
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, deleted: true },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     function getConversationStore() {
@@ -2696,6 +2750,10 @@
         if (getPendingRemoval(pid)) continue;
         const lsConv = lsById.get(pid);
         if (lsConv && !lsConv.pinned) {
+          knownPinnedTabs.delete(pid);
+          continue;
+        }
+        if (lsConversations.length > 0 && lsConversations.length < 100 && !lsById.has(pid) && !activeIds.has(pid)) {
           knownPinnedTabs.delete(pid);
           continue;
         }
@@ -6429,7 +6487,17 @@
     }
 
     function onStorageChange(ev) {
-      if (!ev || typeof ev.newValue !== "string" || !ev.newValue) {
+      if (!ev) return;
+      if (ev.key === DRAG_STATE_KEY) {
+        try {
+          remoteDragState = ev.newValue ? JSON.parse(ev.newValue) : null;
+        } catch (_err) {
+          remoteDragState = null;
+        }
+        if (!remoteDragState) removeSplitDropOverlay();
+        return;
+      }
+      if (typeof ev.newValue !== "string" || !ev.newValue) {
         return;
       }
       if (ev.key === STORAGE_KEY) {
@@ -6447,15 +6515,6 @@
           syncedMmSpan = nextSpan;
           if (mounted) render();
         }
-        return;
-      }
-      if (ev.key === DRAG_STATE_KEY) {
-        try {
-          remoteDragState = ev.newValue ? JSON.parse(ev.newValue) : null;
-        } catch (_err) {
-          remoteDragState = null;
-        }
-        if (!remoteDragState) removeSplitDropOverlay();
         return;
       }
       if (ev.key === MM_SHARED_TABS_KEY) {

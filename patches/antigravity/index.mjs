@@ -48,6 +48,7 @@ const RUNTIME_ASSETS = [
   "realBrowserAuth.js",
   "remoteSyncHub.js",
   "customPatches.js",
+  "agy-agents.mjs",
   "package.json",
   "icon-2.0.png",
   "avatar.png",

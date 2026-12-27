@@ -195,7 +195,7 @@ test("live.js syncComposerModelTriggerLabel promotes pendingNewThreadOrchestrato
   );
   assert.match(
     fnSrc,
-    /scope:\s*"orchestrator",\s*conversationId:\s*curConvId,\s*orchestratorVariantId:\s*promotedOrchVariant/,
+    /scope:\s*"orchestrator",\s*conversationId:\s*curConvId,\s*orchestratorVariantId:\s*(?:promotedOrchVariant|nextOrchAv)/,
     "promoted orchestrator variant must be persisted to curConvId"
   );
 });

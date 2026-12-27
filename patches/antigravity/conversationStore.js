@@ -257,11 +257,30 @@
       return true;
     }
 
+    function mergePlainSubObj(prevObj, nextObj) {
+      const a = prevObj && typeof prevObj === "object" && !Array.isArray(prevObj) ? prevObj : null;
+      const b = nextObj && typeof nextObj === "object" && !Array.isArray(nextObj) ? nextObj : null;
+      if (a && b) return { ...a, ...b };
+      return b || a || undefined;
+    }
+
     function applyUpsert(item) {
       const id = extractConversationId(item);
       if (!id) return false;
       const existing = map.get(id);
-      map.set(id, existing ? { ...existing, ...cloneEntry(item), id } : { ...cloneEntry(item), id });
+      const next = cloneEntry(item);
+      if (existing) {
+        const merged = { ...existing, ...next, id };
+        const mergedAnnotations = mergePlainSubObj(existing.annotations, next.annotations);
+        if (mergedAnnotations) merged.annotations = mergedAnnotations;
+        const mergedMetadata = mergePlainSubObj(existing.metadata, next.metadata);
+        if (mergedMetadata) merged.metadata = mergedMetadata;
+        const mergedState = mergePlainSubObj(existing.state, next.state);
+        if (mergedState) merged.state = mergedState;
+        map.set(id, merged);
+      } else {
+        map.set(id, { ...next, id });
+      }
       return true;
     }
 

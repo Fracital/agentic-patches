@@ -563,15 +563,34 @@ export async function executeTool(name, args = {}, deps = {}) {
     resolveElectronMcpStateDir(deps.homeDir ? { homeDir: deps.homeDir } : {});
   const store = deps.handleStore || new HandleStore({ stateDir, homeDir });
   const requestFn = deps.httpRequestFn || httpJsonRequest;
-  const execFn = deps.execFn || runExecFile;
+  const rawExecFn = deps.execFn || runExecFile;
+  const execFn = (bin, execArgs, execOpts) => {
+    if (/\.mjs$/i.test(String(bin || ""))) {
+      return rawExecFn(process.execPath, [bin, ...(execArgs || [])], execOpts);
+    }
+    if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(String(bin || ""))) {
+      return rawExecFn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", bin, ...(execArgs || [])], execOpts);
+    }
+    return rawExecFn(bin, execArgs, execOpts);
+  };
+  const winLocalApp = process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
   const agyAgentsBin =
     deps.agyAgentsBin !== undefined
       ? deps.agyAgentsBin
-      : findExecutable("agy-agents", [
-          path.join(homeDir, "bin"),
-          path.join(homeDir, ".local", "bin"),
-          path.join(homeDir, ".local", "share", "antigravity-patch"),
-        ]);
+      : process.platform === "win32"
+        ? (findExecutable("agy-agents.mjs", [
+            path.join(winLocalApp, "antigravity-patch"),
+            path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "antigravity"),
+          ]) ||
+          findExecutable("agy-agents.cmd", [
+            path.join(winLocalApp, "agentic-patches", "bin"),
+            path.join(winLocalApp, "antigravity-patch"),
+          ]))
+        : findExecutable("agy-agents", [
+            path.join(homeDir, "bin"),
+            path.join(homeDir, ".local", "bin"),
+            path.join(homeDir, ".local", "share", "antigravity-patch"),
+          ]);
 
   if (name === "handle_bind") {
     const bound = store.bind({

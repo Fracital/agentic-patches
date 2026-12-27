@@ -504,12 +504,21 @@ function detectFreebuffCli({
 } = {}) {
   const defaultCredsPath = cliCredentialsPath || getDefaultFreebuffCliCredentialsPath();
   let binaryPath = String(binaryPathOverride || process.env.FREEBUFF_BIN || "").trim();
+  const isWin = process.platform === "win32";
   if (!binaryPath && typeof execFileSyncImpl === "function") {
-    const knownCandidates = [
-      path.join(os.homedir(), ".local", "opt", "node", "bin", "freebuff"),
-      path.join(os.homedir(), ".local", "bin", "freebuff"),
-      "/usr/local/bin/freebuff",
-    ];
+    const winAppData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    const winLocalApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const knownCandidates = isWin
+      ? [
+          path.join(winAppData, "npm", "freebuff.cmd"),
+          path.join(winLocalApp, "Programs", "freebuff", "freebuff.exe"),
+          path.join(winLocalApp, "agentic-patches", "bin", "freebuff.cmd"),
+        ]
+      : [
+          path.join(os.homedir(), ".local", "opt", "node", "bin", "freebuff"),
+          path.join(os.homedir(), ".local", "bin", "freebuff"),
+          "/usr/local/bin/freebuff",
+        ];
     for (const candidate of knownCandidates) {
       try {
         if (fs.existsSync(candidate)) {
@@ -520,13 +529,14 @@ function detectFreebuffCli({
     }
     if (!binaryPath) {
       try {
-        binaryPath = String(
-          execFileSyncImpl("which", ["freebuff"], {
+        const whichRaw = String(
+          execFileSyncImpl(isWin ? "where.exe" : "which", ["freebuff"], {
             encoding: "utf8",
             timeout: 1500,
             stdio: ["ignore", "pipe", "ignore"],
           }) || ""
         ).trim();
+        binaryPath = whichRaw.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
       } catch {
         binaryPath = "";
       }
@@ -540,11 +550,13 @@ function detectFreebuffCli({
       version = cached.version;
     } else {
       try {
+        const isWinCmd = isWin && /\.(?:cmd|bat)$/i.test(binaryPath);
         const rawVer = String(
           execFileSyncImpl(binaryPath, ["--version"], {
             encoding: "utf8",
             timeout: 4000,
             stdio: ["ignore", "pipe", "ignore"],
+            ...(isWinCmd ? { shell: true } : {}),
           }) || ""
         ).trim();
         const lines = rawVer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

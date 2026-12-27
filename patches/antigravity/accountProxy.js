@@ -11047,19 +11047,27 @@ class AccountProxyManager {
     const stickersManifestPath = manifestCandidates.find((p) => {
       try { return fs.statSync(p).isFile(); } catch { return false; }
     }) || manifestCandidates[0];
-    const agyAgentsBinCandidates = [
-      path.join(getHome(), ".local", "bin", "agy-agents"),
-      path.join(__dirname, "agy-agents.mjs"),
-    ];
+    const isWin = process.platform === "win32";
+    const winLocalApp = process.env.LOCALAPPDATA || path.join(getHome(), "AppData", "Local");
+    const agyAgentsBinCandidates = isWin
+      ? [
+          path.join(__dirname, "agy-agents.mjs"),
+          path.join(winLocalApp, "antigravity-patch", "agy-agents.mjs"),
+          path.join(winLocalApp, "agentic-patches", "bin", "agy-agents.cmd"),
+        ]
+      : [
+          path.join(getHome(), ".local", "bin", "agy-agents"),
+          path.join(__dirname, "agy-agents.mjs"),
+        ];
     const agyAgentsBin = agyAgentsBinCandidates.find((p) => {
       try { return fs.existsSync(p); } catch { return false; }
-    }) || agyAgentsBinCandidates[1];
+    }) || agyAgentsBinCandidates[0];
     this.remoteMcpManager = mod.createRemoteMcpManager({
       configPath: path.join(getStateDir(), "remote-mcp.json"),
       stickersManifestPath,
       stickerDirs: getDefaultStickerDirs(),
       agyAgentsBin,
-      defaultAllowedRoots: [path.join(getHome(), "src")],
+      defaultAllowedRoots: [isWin ? path.join(process.env.USERPROFILE || getHome(), "Documents") : path.join(getHome(), "src")],
     });
     return this.remoteMcpManager;
   }
@@ -12323,6 +12331,7 @@ class AccountProxyManager {
             resolvedActiveVariantId = pendingOrch.activeVariantId;
             resolvedThinkingLevel = pendingOrch.thinkingLevel || "";
             this.setPinnedOrchestratorModel(conversationId, resolvedActiveVariantId, resolvedThinkingLevel);
+            this.clearPinnedOrchestratorModel("");
             const nextOrchThreads = {
               ...(pSettings.orchestratorThreadVariants || {}),
               [conversationId]: {

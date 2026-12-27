@@ -12639,7 +12639,8 @@ const OPENCODE_LOGO_SVG =
       const prevConvId = lastActiveConversationId;
       lastActiveConversationId = curConvId;
       const hit = getCachedPersonaStateForConv(curConvId);
-      let promotedNewThread = false;
+      let promotedDirect = false;
+      let promotedOrch = false;
       if (hit) {
         cachedPersonaState = hit;
       } else if (cachedPersonaState && typeof cachedPersonaState === "object") {
@@ -12651,6 +12652,11 @@ const OPENCODE_LOGO_SVG =
               : {};
         const tv = curConvId && tvMap[curConvId] && typeof tvMap[curConvId] === "object" ? tvMap[curConvId] : null;
         if (curConvId) {
+          let nextDirectAv = tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
+          let nextDirectTl = nextDirectAv && typeof tv?.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "";
+          let nextTvMap = tvMap;
+          let nextPendingDirect = cachedPersonaState.pendingNewThreadVariant;
+
           if (prevConvId === "" && !tv) {
             const rawPending =
               cachedPersonaState.pendingNewThreadVariant || latestConfig?.personaMod?.pendingNewThreadVariant || null;
@@ -12665,8 +12671,11 @@ const OPENCODE_LOGO_SVG =
             const promotedThinking =
               freshPending && typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "";
             if (promotedVariant) {
-              promotedNewThread = true;
-              const nextTvMap = {
+              promotedDirect = true;
+              nextDirectAv = promotedVariant;
+              nextDirectTl = promotedThinking;
+              nextPendingDirect = null;
+              nextTvMap = {
                 ...tvMap,
                 [curConvId]: {
                   activeVariantId: promotedVariant,
@@ -12674,114 +12683,114 @@ const OPENCODE_LOGO_SVG =
                   updatedAtMs: Date.now(),
                 },
               };
-              cachedPersonaState = {
-                ...cachedPersonaState,
-                conversationId: curConvId,
-                activeVariantId: promotedVariant,
-                thinkingLevel: promotedThinking,
-                pendingNewThreadVariant: null,
-                threadVariants: nextTvMap,
-                lastRoute: null,
-              };
-              void savePersonaConfigPatch({
-                scope: "direct",
-                conversationId: curConvId,
-                activeVariantId: promotedVariant,
-                thinkingLevel: promotedThinking,
-              }).catch(() => {});
             }
           }
-          if (!promotedNewThread) {
-            const tvAv = tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
-            const orchTvMap =
-              cachedPersonaState.orchestratorThreadVariants &&
-              typeof cachedPersonaState.orchestratorThreadVariants === "object"
-                ? cachedPersonaState.orchestratorThreadVariants
-                : latestConfig?.personaMod?.orchestratorThreadVariants &&
-                    typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
-                  ? latestConfig.personaMod.orchestratorThreadVariants
-                  : {};
-            const otv =
-              curConvId && orchTvMap[curConvId] && typeof orchTvMap[curConvId] === "object"
-                ? orchTvMap[curConvId]
-                : null;
-            let promotedOrchVariant = "";
-            let promotedOrchThinking = "";
-            if (prevConvId === "" && !otv) {
-              const rawOrchPending =
-                cachedPersonaState.pendingNewThreadOrchestratorVariant ||
-                latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant ||
-                null;
-              const orchAge = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
-              const freshOrchPending =
-                rawOrchPending &&
-                typeof rawOrchPending.activeVariantId === "string" &&
-                rawOrchPending.activeVariantId.trim() &&
-                orchAge >= 0 &&
-                orchAge < 10 * 60_000;
-              const pendingOrchPin =
-                typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
-              if (freshOrchPending) {
-                promotedOrchVariant = rawOrchPending.activeVariantId.trim();
-                promotedOrchThinking =
-                  typeof rawOrchPending.thinkingLevel === "string" ? rawOrchPending.thinkingLevel.trim() : "";
-              } else if (pendingOrchPin?.activeVariantId) {
-                promotedOrchVariant = pendingOrchPin.activeVariantId;
-                promotedOrchThinking = pendingOrchPin.thinkingLevel || "";
-              }
+
+          const orchTvMap =
+            cachedPersonaState.orchestratorThreadVariants &&
+            typeof cachedPersonaState.orchestratorThreadVariants === "object"
+              ? cachedPersonaState.orchestratorThreadVariants
+              : latestConfig?.personaMod?.orchestratorThreadVariants &&
+                  typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+                ? latestConfig.personaMod.orchestratorThreadVariants
+                : {};
+          const otv =
+            curConvId && orchTvMap[curConvId] && typeof orchTvMap[curConvId] === "object"
+              ? orchTvMap[curConvId]
+              : null;
+          let promotedOrchVariant = "";
+          let promotedOrchThinking = "";
+          if (prevConvId === "" && !otv) {
+            const rawOrchPending =
+              cachedPersonaState.pendingNewThreadOrchestratorVariant ||
+              latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant ||
+              null;
+            const orchAge = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
+            const freshOrchPending =
+              rawOrchPending &&
+              typeof rawOrchPending.activeVariantId === "string" &&
+              rawOrchPending.activeVariantId.trim() &&
+              orchAge >= 0 &&
+              orchAge < 10 * 60_000;
+            const pendingOrchPin =
+              typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
+            if (freshOrchPending) {
+              promotedOrchVariant = rawOrchPending.activeVariantId.trim();
+              promotedOrchThinking =
+                typeof rawOrchPending.thinkingLevel === "string" ? rawOrchPending.thinkingLevel.trim() : "";
+            } else if (pendingOrchPin?.activeVariantId) {
+              promotedOrchVariant = pendingOrchPin.activeVariantId;
+              promotedOrchThinking = pendingOrchPin.thinkingLevel || "";
             }
-            if (promotedOrchVariant) {
-              promotedNewThread = true;
-              if (typeof setPinnedOrchestratorVariant === "function") {
-                setPinnedOrchestratorVariant(curConvId, promotedOrchVariant, promotedOrchThinking);
-              }
-              const nextOrchTvMap = {
-                ...orchTvMap,
-                [curConvId]: {
-                  activeVariantId: promotedOrchVariant,
-                  thinkingLevel: promotedOrchThinking,
-                  updatedAtMs: Date.now(),
-                },
-              };
-              cachedPersonaState = {
-                ...cachedPersonaState,
-                conversationId: curConvId,
-                activeVariantId: tvAv,
-                thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
-                orchestratorVariantId: promotedOrchVariant,
-                orchestratorThinkingLevel: promotedOrchThinking,
-                pendingNewThreadOrchestratorVariant: null,
-                orchestratorThreadVariants: nextOrchTvMap,
-                lastRoute: null,
-              };
-              void savePersonaConfigPatch({
-                scope: "orchestrator",
-                conversationId: curConvId,
-                orchestratorVariantId: promotedOrchVariant,
-                orchestratorThinkingLevel: promotedOrchThinking,
-              }).catch(() => {});
-            } else {
-              const pinForConv =
-                typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
-              const otvAv = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
-              const otvTs = Number(otv?.updatedAtMs || 0);
-              const usePin = Boolean(pinForConv && !otvAv && (!otv || !otvTs || pinForConv.updatedAtMs >= otvTs));
-              cachedPersonaState = {
-                ...cachedPersonaState,
-                conversationId: curConvId,
-                activeVariantId: tvAv,
-                thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
-                orchestratorVariantId: otvAv || (usePin ? pinForConv.activeVariantId : ""),
-                orchestratorThinkingLevel: otvAv
-                  ? typeof otv.thinkingLevel === "string"
-                    ? otv.thinkingLevel.trim()
-                    : ""
-                  : usePin
-                    ? pinForConv.thinkingLevel
-                    : "",
-                lastRoute: null,
-              };
+          }
+
+          let nextOrchAv = "";
+          let nextOrchTl = "";
+          let nextOrchTvMap = orchTvMap;
+          let nextPendingOrch = cachedPersonaState.pendingNewThreadOrchestratorVariant;
+          if (promotedOrchVariant) {
+            promotedOrch = true;
+            nextOrchAv = promotedOrchVariant;
+            nextOrchTl = promotedOrchThinking;
+            nextPendingOrch = null;
+            if (typeof setPinnedOrchestratorVariant === "function") {
+              setPinnedOrchestratorVariant(curConvId, promotedOrchVariant, promotedOrchThinking);
             }
+            if (typeof clearPinnedOrchestratorVariant === "function") {
+              clearPinnedOrchestratorVariant("");
+            }
+            nextOrchTvMap = {
+              ...orchTvMap,
+              [curConvId]: {
+                activeVariantId: promotedOrchVariant,
+                thinkingLevel: promotedOrchThinking,
+                updatedAtMs: Date.now(),
+              },
+            };
+          } else {
+            const pinForConv =
+              typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
+            const otvAv = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+            const otvTs = Number(otv?.updatedAtMs || 0);
+            const usePin = Boolean(pinForConv && !otvAv && (!otv || !otvTs || pinForConv.updatedAtMs >= otvTs));
+            nextOrchAv = otvAv || (usePin ? pinForConv.activeVariantId : "");
+            nextOrchTl = otvAv
+              ? typeof otv.thinkingLevel === "string"
+                ? otv.thinkingLevel.trim()
+                : ""
+              : usePin
+                ? pinForConv.thinkingLevel
+                : "";
+          }
+
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            conversationId: curConvId,
+            activeVariantId: nextDirectAv,
+            thinkingLevel: nextDirectTl,
+            pendingNewThreadVariant: nextPendingDirect,
+            threadVariants: nextTvMap,
+            orchestratorVariantId: nextOrchAv,
+            orchestratorThinkingLevel: nextOrchTl,
+            pendingNewThreadOrchestratorVariant: nextPendingOrch,
+            orchestratorThreadVariants: nextOrchTvMap,
+            lastRoute: null,
+          };
+          if (promotedDirect) {
+            void savePersonaConfigPatch({
+              scope: "direct",
+              conversationId: curConvId,
+              activeVariantId: nextDirectAv,
+              thinkingLevel: nextDirectTl,
+            }).catch(() => {});
+          }
+          if (promotedOrch) {
+            void savePersonaConfigPatch({
+              scope: "orchestrator",
+              conversationId: curConvId,
+              orchestratorVariantId: nextOrchAv,
+              orchestratorThinkingLevel: nextOrchTl,
+            }).catch(() => {});
           }
         } else {
           const rawPending =
@@ -12822,7 +12831,7 @@ const OPENCODE_LOGO_SVG =
           };
         }
       }
-      if (!promotedNewThread && (!personaStatePromise || personaStateInFlightConvId !== curConvId)) {
+      if (!promotedDirect && !promotedOrch && (!personaStatePromise || personaStateInFlightConvId !== curConvId)) {
         personaStateInFlightConvId = curConvId;
         const p = refreshPersonaStateCache(curConvId).finally(() => {
           if (personaStatePromise === p) {
