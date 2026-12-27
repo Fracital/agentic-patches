@@ -98,12 +98,15 @@ test("mainLive.installSwarmIframeCssPatcher injects swarm.css ONLY into plugin:/
   assert.equal(injectedStyles.length, 1, "exactly one <style id='agy-swarm-fix'> must be injected (idempotent)");
   assert.equal(injectedStyles[0].id, "agy-swarm-fix");
 
-  // Parse the ACTUAL injected CSS text and verify opaque --sw-bg + sticky positioning are preserved
+  // Parse the ACTUAL injected CSS text and verify opaque --sw-bg, --sw-card (.o2-card), and sticky positioning are preserved
   const blocks = parseCssBlocks(injectedStyles[0].textContent);
   const darkRoot = blocks.find((b) => b.selectors.includes(':root[data-theme="dark"]'));
   const headerRule = blocks.find((b) => b.selectors.includes('#board[data-testid="swarm-board"] .header'));
   const toolbarRule = blocks.find((b) => b.selectors.includes('#board[data-testid="swarm-board"] .toolbar'));
+  const o2CardRule = blocks.find((b) => b.selectors.includes('#board[data-testid="swarm-board"] .o2-card'));
   assert.ok(darkRoot && /^#141418\b/i.test(darkRoot.decls["--sw-bg"] || ""), "dark --sw-bg must be opaque #141418");
+  assert.ok(darkRoot && /^#1b1c22\b/i.test(darkRoot.decls["--sw-card"] || ""), "dark --sw-card must be opaque #1b1c22");
+  assert.ok(o2CardRule && o2CardRule.decls.background?.includes("var(--sw-card)"), "#board[data-testid='swarm-board'] .o2-card must bind opaque --sw-card");
   assert.equal(headerRule?.decls?.position, "sticky");
   assert.equal(headerRule?.decls?.["z-index"], "10");
   assert.equal(toolbarRule?.decls?.position, "sticky");

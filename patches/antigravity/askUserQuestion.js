@@ -385,25 +385,27 @@
       }, timeoutMs);
       if (typeof timer.unref === "function") timer.unref();
 
+      const scheduleUnackedTimer = () => {
+        if (effectiveUnackedMs >= timeoutMs) return null;
+        const t = setTimeout(() => {
+          const entry = pending.get(id);
+          if (!entry || entry.acked) return;
+          pending.delete(id);
+          clearTimeout(entry.timer);
+          entry.resolve({
+            skipped: true,
+            timedOut: true,
+            unacked: true,
+            answers: [],
+            summary:
+              "No UI renderer acknowledged the clarifying question within timeout (possible auth or bridge error). Proceed immediately using your recommended defaults.",
+          });
+        }, effectiveUnackedMs);
+        if (typeof t.unref === "function") t.unref();
+        return t;
+      };
       const effectiveUnackedMs = Math.min(timeoutMs, unackedTimeoutMs);
-      const unackedTimer =
-        effectiveUnackedMs < timeoutMs
-          ? setTimeout(() => {
-              const entry = pending.get(id);
-              if (!entry || entry.acked) return;
-              pending.delete(id);
-              clearTimeout(entry.timer);
-              entry.resolve({
-                skipped: true,
-                timedOut: true,
-                unacked: true,
-                answers: [],
-                summary:
-                  "No UI renderer acknowledged the clarifying question within timeout (possible auth or bridge error). Proceed immediately using your recommended defaults.",
-              });
-            }, effectiveUnackedMs)
-          : null;
-      if (unackedTimer && typeof unackedTimer.unref === "function") unackedTimer.unref();
+      const unackedTimer = scheduleUnackedTimer();
 
       pending.set(id, {
         id,
@@ -414,6 +416,12 @@
         acked: false,
         timer,
         unackedTimer,
+        extendUnacked: () => {
+          const entry = pending.get(id);
+          if (!entry || entry.acked || effectiveUnackedMs >= timeoutMs) return;
+          if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
+          entry.unackedTimer = scheduleUnackedTimer();
+        },
         resolve: resolveFn,
       });
       return { id, questions: valid, round: curRounds + 1, maxRounds, promise };
@@ -424,6 +432,11 @@
       const strict = Boolean(filter?.strict);
       const out = [];
       for (const entry of pending.values()) {
+        // Any authenticated poll proves a live renderer is attached; extend unacked deadline
+        // so a pending question in another conversation survives until the user switches back.
+        if (!entry.acked && typeof entry.extendUnacked === "function") {
+          entry.extendUnacked();
+        }
         if (strict) {
           if (!filterCid || entry.conversationId !== filterCid) continue;
         } else if (filterCid && entry.conversationId && entry.conversationId !== filterCid) {
@@ -1272,14 +1285,8 @@
           return true;
         });
         if (!next) return;
-        if (!next.acked) {
-          void requestJson("/_agy/ask-user/ack", {
-            method: "POST",
-            body: { id: next.id },
-          }).catch(() => {});
-        }
         const anchor = document.querySelector?.(".surface-composer-card, [data-agy-role='composer']") || null;
-        openAskUserQuestionPicker({
+        const opened = openAskUserQuestionPicker({
           id: next.id,
           conversationId: next.conversationId || currentCid,
           questions: next.questions,
@@ -1309,6 +1316,13 @@
             }
           },
         });
+        // Ack ONLY after the picker DOM is actually mounted and visible.
+        if (opened && !next.acked) {
+          void requestJson("/_agy/ask-user/ack", {
+            method: "POST",
+            body: { id: next.id },
+          }).catch(() => {});
+        }
       } catch {} finally {
         pollInFlight = false;
       }

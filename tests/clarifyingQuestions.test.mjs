@@ -1187,4 +1187,24 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   assert.equal(resumedPayload?.unacked, true, "unacked question must flag unacked:true");
   assert.equal(endCalls, 1, "held SSE stream must terminate cleanly once");
   assert.equal(state.getPending({ conversationId: "conv-unacked" }).length, 0);
+
+  // Two-timer proof: when a live renderer IS actively polling (e.g. user on another chat),
+  // getPending() extends unackedTimer past unackedTimeoutMs so the user can switch back and still answer!
+  const st2 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 70 });
+  const p2 = st2.createPending({
+    conversationId: "conv-bg",
+    questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
+  });
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise((r) => setTimeout(r, 35));
+    // Live renderer polling another conversation keeps unacked deadline extended
+    st2.getPending({ conversationId: "conv-other", strict: true });
+  }
+  // > 105ms has elapsed (well past 70ms unackedTimeoutMs), yet conv-bg is still alive!
+  assert.equal(st2.getPending({ conversationId: "conv-bg", strict: true }).length, 1, "active polling must keep pending question alive past unackedTimeoutMs");
+  assert.equal(st2.ack(p2.id), true);
+  const ans = st2.submitAnswer({ id: p2.id, answers: { q1: "A" }, skipped: false });
+  assert.equal(ans.ok, true);
+  const resolved2 = await p2.promise;
+  assert.equal(resolved2.skipped, false, "user switching back past unackedTimeoutMs can still answer within the 5-minute window");
 });
