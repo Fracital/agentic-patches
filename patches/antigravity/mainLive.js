@@ -2056,6 +2056,30 @@ if (typeof process !== "undefined" && process.versions?.electron) {
   try {
     installRemoteTransientReconnectGuard(findCachedModuleBySuffix("/remote/remoteManager.js"));
   } catch {}
+  try {
+    installSwarmIframeCssPatcher();
+  } catch {}
+
+  try {
+    const voiceAgentMod = require(path.join(__dirname, "voiceAgentMain.js"));
+    if (typeof voiceAgentMod?.ensureVoiceAgentBridge === "function") {
+      voiceAgentMod.ensureVoiceAgentBridge({
+        loadConfig: () => {
+          const cfg = readAgenticConfig();
+          return cfg && typeof cfg.voiceAgent === "object" ? cfg.voiceAgent : undefined;
+        },
+        saveConfig: (next) => {
+          writeAgenticConfig({ voiceAgent: next });
+        },
+      });
+    }
+  } catch (err) {
+    try {
+      console.warn("[MainLive] voiceAgentMain.js bootstrap skipped:", err?.message || err);
+    } catch {}
+  }
+}
+
 let swarmIframePatcherInstalled = false;
 
 function readSwarmIframeCss(cssPathOverride = "") {
@@ -2143,30 +2167,6 @@ function installSwarmIframeCssPatcher(electronOverride = null, cssPathOverride =
     return true;
   } catch {
     return false;
-  }
-}
-
-  try {
-    installSwarmIframeCssPatcher();
-  } catch {}
-
-  try {
-    const voiceAgentMod = require(path.join(__dirname, "voiceAgentMain.js"));
-    if (typeof voiceAgentMod?.ensureVoiceAgentBridge === "function") {
-      voiceAgentMod.ensureVoiceAgentBridge({
-        loadConfig: () => {
-          const cfg = readAgenticConfig();
-          return cfg && typeof cfg.voiceAgent === "object" ? cfg.voiceAgent : undefined;
-        },
-        saveConfig: (next) => {
-          writeAgenticConfig({ voiceAgent: next });
-        },
-      });
-    }
-  } catch (err) {
-    try {
-      console.warn("[MainLive] voiceAgentMain.js bootstrap skipped:", err?.message || err);
-    } catch {}
   }
 }
 
