@@ -11545,7 +11545,11 @@ class AccountProxyManager {
       res.end(JSON.stringify(payload));
     };
     const originHeader = String(req.headers?.origin || req.headers?.Origin || "").trim();
-    if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    const isAllowedElectronOrigin =
+      !originHeader ||
+      originHeader === "null" ||
+      /^(file|app|plugin|vscode-file|vscode-webview):\/\//i.test(originHeader);
+    if (!isAllowedElectronOrigin) {
       sendJson(403, { ok: false, error: "Cross-origin browser requests forbidden" });
       return;
     }

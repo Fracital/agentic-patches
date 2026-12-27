@@ -984,3 +984,103 @@ test("AskUserQuestion fallback fetch attaches window.__agyAskUserAuthToken and l
   mod.stopAskUserPolling();
   assert.ok(warnings.some((w) => /401/.test(w)), "401 rejection on fallback poll must log loudly via console.warn");
 });
+
+test("E2E IPC auth & capability handshake: first request succeeds (no lazy-init race), stale asar bypasses to authenticated mainLive, Bearer/401/403 enforced, and master token never leaks to renderer window", async () => {
+  const http = await import("node:http");
+  const auq = require(ASK_PATH);
+  const proxyMod = require(PROXY_PATH);
+  const mainLive = require(path.join(REPO_ROOT, "patches/antigravity/mainLive.js"));
+  const customPatchesSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/customPatches.js"), "utf8");
+
+  // Master token must NOT be injected into renderer page context (window.__agyAskUserAuthToken)
+  assert.doesNotMatch(customPatchesSrc, /window\.__agyAskUserAuthToken\s*=/, "master auth token must stay in main process, never injected into renderer window");
+
+  // Simulate cold boot: clear globalThis.__agyAskUserAuthToken so first request tests lazy-init race
+  const prevGlobalTok = globalThis.__agyAskUserAuthToken;
+  delete globalThis.__agyAskUserAuthToken;
+
+  const fakeMgr = Object.create(proxyMod.AccountProxyManager.prototype);
+  fakeMgr.askUserQuestionState = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000 });
+  fakeMgr.askUserQuestionState.createPending({
+    conversationId: "conv-e2e",
+    questions: [{ id: "q1", header: "E2E", question: "Works?", options: [{ label: "Yes", recommended: true }, { label: "No" }] }],
+  });
+
+  const srv = http.createServer(async (req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", async () => {
+      const earlyPath = new URL(req.url || "/", "http://127.0.0.1").pathname;
+      await fakeMgr.handleAskUserApiRequest(earlyPath, req, res, Buffer.concat(chunks));
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+
+  try {
+    // 1. FIRST request after boot via mainLive.forwardProxyApiHttp succeeds (200) and returns the pending question
+    const firstRes = await mainLive.forwardProxyApiHttp(port, {
+      apiPath: "/_agy/ask-user/pending?conversationId=conv-e2e",
+      method: "GET",
+    });
+    assert.equal(firstRes.ok, true, `first request after boot must succeed, got ${JSON.stringify(firstRes)}`);
+    assert.equal(firstRes.status, 200);
+    assert.equal(firstRes.data?.pending?.length, 1);
+    const liveToken = globalThis.__agyAskUserAuthToken;
+    assert.ok(typeof liveToken === "string" && liveToken.length === 48, "lazy token must be 192-bit hex (48 chars)");
+
+    // 2. Stale asar capability handshake: orig advertises __agySupportsProxyApi=true but NOT __agySupportsAskUserAuth
+    let staleHandlerCalled = false;
+    const staleOrig = async () => {
+      staleHandlerCalled = true;
+      return { __agyProxyApi: true, ok: false, status: 401 };
+    };
+    staleOrig.__agySupportsProxyApi = true;
+    const prevOrig = globalThis.__agyOrigListProviderModelsHandler;
+    let registeredHandler = null;
+    const mockElectron = {
+      ipcMain: {
+        _invokeHandlers: new Map([["agy-account:listProviderModels", staleOrig]]),
+        removeHandler() {},
+        handle(_ch, fn) { registeredHandler = fn; },
+      },
+    };
+    try {
+      mainLive.installProxyApiIpcBridge({ electronMod: mockElectron, portOverride: port });
+      assert.equal(typeof registeredHandler, "function");
+      assert.equal(registeredHandler.__agySupportsAskUserAuth, true);
+      const ipcOut = await registeredHandler({}, "__agy_proxy_api__", {
+        apiPath: "/_agy/ask-user/pending?conversationId=conv-e2e",
+        method: "GET",
+      });
+      assert.equal(staleHandlerCalled, false, "stale asar handler without __agySupportsAskUserAuth must be bypassed for /_agy/ask-user/*");
+      assert.equal(ipcOut.status, 200);
+      assert.equal(ipcOut.data?.pending?.length, 1);
+    } finally {
+      globalThis.__agyOrigListProviderModelsHandler = prevOrig;
+    }
+
+    // 3. Real HTTP boundary checks: no token -> 401, Bearer garbage -> 401, Bearer valid -> 200, browser Origin -> 403
+    const rNoTok = await fetch(`http://127.0.0.1:${port}/_agy/ask-user/pending?conversationId=conv-e2e`);
+    assert.equal(rNoTok.status, 401);
+
+    const rBadBearer = await fetch(`http://127.0.0.1:${port}/_agy/ask-user/pending?conversationId=conv-e2e`, {
+      headers: { Authorization: "Bearer garbage_token" },
+    });
+    assert.equal(rBadBearer.status, 401);
+
+    const rGoodBearer = await fetch(`http://127.0.0.1:${port}/_agy/ask-user/pending?conversationId=conv-e2e`, {
+      headers: { Authorization: `Bearer ${liveToken}` },
+    });
+    assert.equal(rGoodBearer.status, 200);
+
+    const rEvilOrigin = await fetch(`http://127.0.0.1:${port}/_agy/ask-user/pending?conversationId=conv-e2e`, {
+      headers: { Authorization: `Bearer ${liveToken}`, Origin: "https://evil.example" },
+    });
+    assert.equal(rEvilOrigin.status, 403);
+  } finally {
+    await new Promise((r) => srv.close(r));
+    if (prevGlobalTok !== undefined) globalThis.__agyAskUserAuthToken = prevGlobalTok;
+    else delete globalThis.__agyAskUserAuthToken;
+  }
+});

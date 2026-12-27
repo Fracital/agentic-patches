@@ -25440,10 +25440,75 @@ html.agy-custom-theme-active .agy-btn-primary {
     return mod;
   }
 
+  let sidecarThemeSyncBound = false;
+  function postOpaqueThemeToSidecarIframe(iframe) {
+    if (!iframe || !iframe.contentWindow || typeof iframe.contentWindow.postMessage !== "function") return false;
+    const root = document.documentElement;
+    if (!root || !root.classList?.contains("agy-bg-active")) return false;
+    const isLight = root.classList.contains("agy-theme-light") || root.classList.contains("light");
+    const bgHex = isLight ? "#f7f7f8" : "#141418";
+    const cardHex = isLight ? "#ffffff" : "#1b1c22";
+    try {
+      iframe.contentWindow.postMessage(
+        {
+          type: "theme-change",
+          payload: {
+            themeType: isLight ? "light" : "dark",
+            cssVariables: {
+              "--background": bgHex,
+              "--card": cardHex,
+              "--sw-bg": bgHex,
+              "--sw-card": cardHex,
+            },
+          },
+        },
+        "*"
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function syncAllSidecarIframesOpaqueTheme() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return 0;
+    let count = 0;
+    for (const iframe of document.querySelectorAll('iframe[data-testid="sidecar-iframe"]')) {
+      if (!iframe.__agySidecarThemeLoadBound && typeof iframe.addEventListener === "function") {
+        iframe.__agySidecarThemeLoadBound = true;
+        iframe.addEventListener("load", () => {
+          postOpaqueThemeToSidecarIframe(iframe);
+          setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 120);
+        });
+      }
+      if (postOpaqueThemeToSidecarIframe(iframe)) count += 1;
+    }
+    return count;
+  }
+
+  function ensureSidecarOpaqueThemeSync() {
+    syncAllSidecarIframesOpaqueTheme();
+    if (sidecarThemeSyncBound || typeof MutationObserver !== "function" || typeof document === "undefined") return;
+    sidecarThemeSyncBound = true;
+    try {
+      const htmlObs = new MutationObserver(() => {
+        syncAllSidecarIframesOpaqueTheme();
+      });
+      if (document.documentElement) {
+        htmlObs.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-agy-theme", "data-theme"] });
+      }
+      const domBus = ensureAgyDomBus();
+      domBus?.subscribeChildList?.(() => {
+        syncAllSidecarIframesOpaqueTheme();
+      });
+    } catch {}
+  }
+
   let tabStripAndMmBound = false;
   function initMultiMonitorAndTabStrip() {
     ensureVoiceAgentUi();
     ensureAskUserQuestionUi();
+    ensureSidecarOpaqueThemeSync();
     if (isModEnabled("multiMonitor") && window.__agyMultiMonitorUi?.init) {
       window.__agyMultiMonitorUi.setCallbacks?.({
         onStateChange: () => {

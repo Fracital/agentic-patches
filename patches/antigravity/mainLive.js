@@ -1356,7 +1356,10 @@ function forwardProxyApiHttp(port, opts = {}) {
     }
     let payload = null;
     const headers = {};
-    if ((apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) && typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) {
+    if (apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) {
+      if (typeof globalThis.__agyAskUserAuthToken !== "string" || !globalThis.__agyAskUserAuthToken) {
+        globalThis.__agyAskUserAuthToken = crypto.randomBytes(24).toString("hex");
+      }
       headers["x-agy-ask-user-token"] = globalThis.__agyAskUserAuthToken;
     }
     if (opts.body !== undefined && opts.body !== null && method !== "GET" && method !== "HEAD") {
@@ -1458,11 +1461,15 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
       }
       if (provider === "__agy_proxy_api__") {
         const reqApiPath = typeof opts?.apiPath === "string" ? opts.apiPath.trim() : "";
-        if (reqApiPath === "/_agy/ask-user" || reqApiPath.startsWith("/_agy/ask-user/")) {
+        const orig = globalThis.__agyOrigListProviderModelsHandler;
+        const isAskUser = reqApiPath === "/_agy/ask-user" || reqApiPath.startsWith("/_agy/ask-user/");
+        if (isAskUser) {
+          if (typeof orig === "function" && orig.__agySupportsAskUserAuth === true) {
+            return orig(event, provider, opts);
+          }
           const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
           return forwardProxyApiHttp(port, opts || {});
         }
-        const orig = globalThis.__agyOrigListProviderModelsHandler;
         if (typeof orig === "function" && orig.__agySupportsProxyApi === true) {
           return orig(event, provider, opts);
         }
@@ -1477,6 +1484,7 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
     };
     wrappedHandler.__agyProxyApiWrapper = true;
     wrappedHandler.__agySupportsProxyApi = true;
+    wrappedHandler.__agySupportsAskUserAuth = true;
     wrappedHandler.__agySupportsNativeContextMenu = true;
     try { ipcMain.removeHandler(channel); } catch {}
     ipcMain.handle(channel, wrappedHandler);

@@ -1819,6 +1819,7 @@ function registerIpcHandlers(mgr) {
 
     if (channels["agy-account:listProviderModels"]) {
       channels["agy-account:listProviderModels"].__agySupportsProxyApi = true;
+      channels["agy-account:listProviderModels"].__agySupportsAskUserAuth = true;
     }
 
     for (const [channel, handler] of Object.entries(channels)) {
@@ -3220,34 +3221,15 @@ async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch 
       if (mgr && !mgr.started && typeof mgr.ensureStarted === "function") {
         await withTimeout(mgr.ensureStarted(), LIVE_IPC_TIMEOUT_MS, "proxy ensureStarted").catch(() => {});
       }
-      if (mgr && !mgr.askUserAuthToken) {
-        try {
-          mgr.askUserAuthToken =
-            (typeof globalThis.__agyAskUserAuthToken === "string" && globalThis.__agyAskUserAuthToken) ||
-            crypto.randomBytes(24).toString("hex");
-          globalThis.__agyAskUserAuthToken = mgr.askUserAuthToken;
-        } catch {}
-      } else if (mgr?.askUserAuthToken) {
-        globalThis.__agyAskUserAuthToken = mgr.askUserAuthToken;
-      }
       const localPort = Number(mgr?.cloudCodePort || 0);
-      const tokenSnippet =
-        typeof mgr?.askUserAuthToken === "string" && mgr.askUserAuthToken
-          ? `window.__agyAskUserAuthToken = ${JSON.stringify(mgr.askUserAuthToken)};`
-          : "";
-      if ((Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) || tokenSnippet) {
-        const initScript = [
-          Number.isFinite(localPort) && localPort > 0 && localPort <= 65535
-            ? `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`
-            : "",
-          tokenSnippet,
-        ]
-          .filter(Boolean)
-          .join("\n");
+      if (Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) {
         await withTimeout(
-          hubContents.executeJavaScript(initScript, true),
+          hubContents.executeJavaScript(
+            `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,
+            true
+          ),
           LIVE_IPC_TIMEOUT_MS,
-          "set __agyPersonaProxyBase & __agyAskUserAuthToken"
+          "set __agyPersonaProxyBase"
         );
       }
       await withTimeout(hubContents.executeJavaScript(js, true), LIVE_JS_TIMEOUT_MS, "live.js");
