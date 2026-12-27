@@ -33,7 +33,7 @@ function printHelp() {
 
 Usage:
   agentic-patches status [--json]
-  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--install <dir>] [--exclude-install <dir>] [--patch-dir <path>] [--isolated-patch-dir]
+  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls] [--install <dir>] [--exclude-install <dir>] [--force-include-excluded] [--patch-dir <path>] [--isolated-patch-dir|--shared-patch-dir]
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
@@ -164,8 +164,10 @@ async function cmdApply(argv) {
   const skipLs = argv.includes("--skip-ls");
   const includeInstalls = getFlagValues(argv, "--install");
   const excludeInstalls = getFlagValues(argv, "--exclude-install");
+  const forceIncludeExcluded = argv.includes("--force-include-excluded");
   const patchDir = getFlagValue(argv, "--patch-dir") || undefined;
   const isolatedPatchDir = argv.includes("--isolated-patch-dir");
+  const sharedPatchDir = argv.includes("--shared-patch-dir");
   if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
     throw new Error("Choose only one of --antigravity-only, --claude-only or --opencode-only");
   }
@@ -177,8 +179,10 @@ async function cmdApply(argv) {
       skipLs,
       includeInstalls,
       excludeInstalls,
+      forceIncludeExcluded,
       patchDir,
       isolatedPatchDir,
+      sharedPatchDir,
     });
   }
   if (!agyOnly && !opencodeOnly) {

@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyAsarPatch, inspectAsarStatus, readAsar, restoreAsarPatch } from "../../core/asar.mjs";
+import { loadConfig } from "../../core/config.mjs";
 import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
 import {
@@ -364,29 +365,81 @@ export function getInstallDirName(inst) {
   return path.basename(path.dirname(resDir));
 }
 
-export function filterAntigravityInstallations(installs, { includeInstalls = [], excludeInstalls = [] } = {}) {
+function matchesInstallPattern(dirName, pattern) {
+  const name = String(dirName || "").trim().toLowerCase();
+  const pat = String(pattern || "").trim().toLowerCase();
+  if (!name || !pat) return false;
+  if (!pat.includes("*")) return name === pat;
+  const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(name);
+}
+
+export function filterAntigravityInstallations(
+  installs,
+  { includeInstalls = [], excludeInstalls = [], configExcludedInstalls = [], forceIncludeExcluded = false } = {}
+) {
   const inc = new Set((includeInstalls || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
-  const exc = new Set((excludeInstalls || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
+  const excPatterns = [
+    ...(Array.isArray(configExcludedInstalls) ? configExcludedInstalls : []),
+    ...(Array.isArray(excludeInstalls) ? excludeInstalls : []),
+  ]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
   const targeted = [];
   const excluded = [];
+  const forcedOverrides = [];
   for (const inst of installs || []) {
     const dirName = getInstallDirName(inst);
     const key = dirName.toLowerCase();
+    const matchedExclusion = excPatterns.find((p) => matchesInstallPattern(dirName, p)) || "";
+    if (matchedExclusion) {
+      if (inc.has(key) && forceIncludeExcluded === true) {
+        targeted.push(inst);
+        forcedOverrides.push({ inst, dirName, matchedExclusion });
+      } else {
+        excluded.push({
+          inst,
+          dirName,
+          reason: inc.has(key)
+            ? `excluded by operator/config policy (${matchedExclusion}); pass --force-include-excluded to override`
+            : `excluded by operator/config policy (${matchedExclusion})`,
+        });
+      }
+      continue;
+    }
     if (inc.size > 0) {
-      if (inc.has(key) && !exc.has(key)) {
+      if (inc.has(key)) {
         targeted.push(inst);
       } else {
         excluded.push({ inst, dirName, reason: "excluded by operator request" });
       }
-    } else if (exc.has(key)) {
-      excluded.push({ inst, dirName, reason: "excluded by operator request" });
-    } else if (/[-_]ref$/i.test(key)) {
-      excluded.push({ inst, dirName, reason: "excluded by default (*-ref safety guard)" });
     } else {
       targeted.push(inst);
     }
   }
-  return { targeted, excluded };
+  return { targeted, excluded, forcedOverrides };
+}
+
+export function resolveInstallPatchDir(
+  inst,
+  {
+    defaultPatchDir = getAntigravityPatchDir(),
+    patchDir = "",
+    isolatedPatchDir = false,
+    sharedPatchDir = false,
+    totalDiscoveredCount = 1,
+  } = {}
+) {
+  if (patchDir) return path.resolve(patchDir);
+  const shouldIsolate = Boolean(isolatedPatchDir || (totalDiscoveredCount > 1 && !sharedPatchDir));
+  if (!shouldIsolate) return path.resolve(defaultPatchDir);
+  const dirName = getInstallDirName(inst);
+  if (!dirName) {
+    throw new Error(
+      `[antigravity] Cannot determine install directory name for ${inst?.asarPath || "unknown install"}; refusing to fall back to shared PATCH_DIR.`
+    );
+  }
+  return path.join(path.dirname(path.resolve(defaultPatchDir)), `${path.basename(path.resolve(defaultPatchDir))}-${dirName}`);
 }
 
 export function bakeCustomPatchesForInstall(repoCustomPatchesPath, bakedPatchDir) {
@@ -394,7 +447,7 @@ export function bakeCustomPatchesForInstall(repoCustomPatchesPath, bakedPatchDir
   if (!bakedPatchDir) return src;
   return src.replace(
     /^const BAKED_PATCH_DIR = "";$/m,
-    `const BAKED_PATCH_DIR = ${JSON.stringify(path.resolve(bakedPatchDir))};`
+    () => `const BAKED_PATCH_DIR = ${JSON.stringify(path.resolve(bakedPatchDir))};`
   );
 }
 
@@ -456,23 +509,46 @@ export function applyAntigravityPatches(opts = {}) {
       ]
     : discoverAntigravityInstallations();
 
-  const { targeted: installs, excluded: excludedInstalls } = opts.asarPath
-    ? { targeted: discoveredInstalls, excluded: [] }
+  const configExcludedInstalls = Array.isArray(opts.configExcludedInstalls)
+    ? opts.configExcludedInstalls
+    : (loadConfig()?.excludedInstalls || []);
+
+  const { targeted: installs, excluded: excludedInstalls, forcedOverrides } = opts.asarPath
+    ? { targeted: discoveredInstalls, excluded: [], forcedOverrides: [] }
     : filterAntigravityInstallations(discoveredInstalls, {
         includeInstalls: opts.includeInstalls,
         excludeInstalls: opts.excludeInstalls,
+        configExcludedInstalls,
+        forceIncludeExcluded: Boolean(opts.forceIncludeExcluded),
       });
 
-  const defaultPatchDir = getAntigravityPatchDir();
-  const primaryInstallName = installs.length === 1 ? getInstallDirName(installs[0]) : "";
-  const patchDir = opts.patchDir
-    ? path.resolve(opts.patchDir)
-    : opts.isolatedPatchDir && primaryInstallName
-      ? path.join(path.dirname(defaultPatchDir), `${path.basename(defaultPatchDir)}-${primaryInstallName}`)
-      : defaultPatchDir;
+  for (const ov of forcedOverrides) {
+    console.warn(
+      `[antigravity] WARNING: --force-include-excluded overriding exclusion (${ov.matchedExclusion}) for ${ov.dirName} (${ov.inst.asarPath})!`
+    );
+  }
 
-  const runtime = syncRuntimePatchDir(patchDir);
-  const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(patchDir);
+  const defaultPatchDir = getAntigravityPatchDir();
+  const totalDiscoveredCount = discoveredInstalls.length;
+  const resolvedPatchDirs = new Map();
+  for (const inst of installs) {
+    const instPatchDir = resolveInstallPatchDir(inst, {
+      defaultPatchDir,
+      patchDir: opts.patchDir,
+      isolatedPatchDir: Boolean(opts.isolatedPatchDir),
+      sharedPatchDir: Boolean(opts.sharedPatchDir),
+      totalDiscoveredCount,
+    });
+    resolvedPatchDirs.set(inst, instPatchDir);
+  }
+  const uniquePatchDirs = [...new Set(resolvedPatchDirs.values())];
+  const fallbackPatchDir = opts.patchDir ? path.resolve(opts.patchDir) : defaultPatchDir;
+  const syncedRuntimes =
+    uniquePatchDirs.length > 0
+      ? uniquePatchDirs.map((pd) => syncRuntimePatchDir(pd))
+      : [syncRuntimePatchDir(fallbackPatchDir)];
+  const runtime = syncedRuntimes[0];
+  const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(runtime.patchDir);
   const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
   const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
   const kaliMcp = opts.skipPrefs ? null : registerKaliMcp(opts);
@@ -486,9 +562,10 @@ export function applyAntigravityPatches(opts = {}) {
   const lsCustomModelsResults = [];
   const customPatchesPath = path.join(SRC_DIR, "customPatches.js");
   const iconPath = path.join(SRC_DIR, "icon-2.0.png");
-  const shouldBakePatchDir = Boolean(opts.isolatedPatchDir || (opts.patchDir && path.resolve(opts.patchDir) !== path.resolve(defaultPatchDir)));
 
   for (const inst of installs) {
+    const instPatchDir = resolvedPatchDirs.get(inst) || fallbackPatchDir;
+    const shouldBakePatchDir = path.resolve(instPatchDir) !== path.resolve(defaultPatchDir);
     let customPatchesForInst = customPatchesPath;
     let tmpCustomPatches = null;
     if (shouldBakePatchDir && !opts.liveOnly) {
@@ -496,7 +573,7 @@ export function applyAntigravityPatches(opts = {}) {
         os.tmpdir(),
         `agy-customPatches-${process.pid}-${Math.random().toString(36).slice(2, 8)}.js`
       );
-      fs.writeFileSync(tmpCustomPatches, bakeCustomPatchesForInstall(customPatchesPath, patchDir), "utf8");
+      fs.writeFileSync(tmpCustomPatches, bakeCustomPatchesForInstall(customPatchesPath, instPatchDir), "utf8");
       customPatchesForInst = tmpCustomPatches;
     }
     try {

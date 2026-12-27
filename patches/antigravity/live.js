@@ -10970,6 +10970,15 @@
   const CONV_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
   let lastActiveConversationId = "";
 
+  function isDraftChatRoute(loc) {
+    const pathAndHash = `${loc?.pathname || ""}${loc?.hash || ""}`;
+    if (/(?:^|[\/#])(?:new|draft|welcome|home)(?:[\/?#]|$)/i.test(pathAndHash)) return true;
+    try {
+      if (document.querySelector?.('[data-testid="new-chat-draft"], [data-agy-draft="1"]')) return true;
+    } catch {}
+    return false;
+  }
+
   function getActiveConversationId(anchorEl = null) {
     try {
       const scanAncestors = (startEl) => {
@@ -10999,14 +11008,20 @@
         if (fromAnchor) return fromAnchor;
       }
 
-      // Otherwise prefer authoritative active-conversation signals (URL, active tabstrip tab,
-      // active sidebar row) BEFORE DOM-order model-selector-trigger so split panes / multiple
-      // mounted tabs never return Chat A's UUID while the user is viewing Chat B.
+      // Collect candidates by independent source family so we prefer corroborated IDs
+      // (defeating both New Chat draft stale-URL and just-closed-tab stale-tabStrip hazards).
+      const candidates = [];
+      const pushCand = (family, id) => {
+        if (!id) return;
+        candidates.push({ family, id: String(id).toLowerCase() });
+      };
+
       const loc = window.location;
-      if (loc) {
+      const draftRoute = isDraftChatRoute(loc);
+      if (loc && !draftRoute) {
         const raw = `${loc.pathname || ""}${loc.search || ""}${loc.hash || ""}`;
         const m = raw.match(CONV_UUID_RE);
-        if (m) return m[0].toLowerCase();
+        if (m) pushCand("url", m[0]);
       }
       const activeTab = document.querySelector?.(
         '#agy-browser-tabstrip .agy-tab--active, #agy-browser-tabstrip .agy-tab[data-active="1"], #agy-browser-tabstrip .agy-tab[data-active="true"], #agy-browser-tabstrip .agy-tab[aria-selected="true"], #agy-browser-tabstrip .agy-tab.active'
@@ -11016,14 +11031,14 @@
           const val = activeTab.getAttribute?.(attr);
           if (val) {
             const m = String(val).match(CONV_UUID_RE);
-            if (m) return m[0].toLowerCase();
+            if (m) { pushCand("tabStrip", m[0]); break; }
           }
         }
       }
       const tabStripActiveId = window.__agyTabStrip?.getState?.()?.activeId;
       if (tabStripActiveId) {
         const m = String(tabStripActiveId).match(CONV_UUID_RE);
-        if (m) return m[0].toLowerCase();
+        if (m) pushCand("tabStrip", m[0]);
       }
       const activeSidebarRow = document.querySelector?.(
         '[data-testid="conversation-row-sidebar"][aria-current="page"], [data-testid="conversation-row-sidebar"][data-active="true"], [data-testid="conversation-row-sidebar"][data-selected="true"]'
@@ -11033,14 +11048,28 @@
           const val = activeSidebarRow.getAttribute?.(attr);
           if (val) {
             const m = String(val).match(CONV_UUID_RE);
-            if (m) return m[0].toLowerCase();
+            if (m) { pushCand("sidebar", m[0]); break; }
           }
         }
       }
       const fromFocused = document.activeElement ? scanAncestors(document.activeElement) : "";
-      if (fromFocused) return fromFocused;
+      if (fromFocused) pushCand("dom", fromFocused);
       const fromTrigger = scanAncestors(document.querySelector?.('button[data-testid="model-selector-trigger"]'));
-      if (fromTrigger) return fromTrigger;
+      if (fromTrigger) pushCand("dom", fromTrigger);
+
+      if (candidates.length === 0) return "";
+      const familiesById = new Map();
+      for (const c of candidates) {
+        if (!familiesById.has(c.id)) familiesById.set(c.id, new Set());
+        familiesById.get(c.id).add(c.family);
+      }
+      // Prefer the highest-priority candidate corroborated by >= 2 independent source families.
+      for (const c of candidates) {
+        if ((familiesById.get(c.id)?.size || 0) >= 2) {
+          return c.id;
+        }
+      }
+      return candidates[0].id;
     } catch {}
     return "";
   }

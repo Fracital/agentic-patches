@@ -1762,39 +1762,73 @@ test("Regression Bug 2: multi-question Next advances to Q2 without wrapping to Q
   mod.stopAskUserPolling();
 });
 
-test("Per-install PATCH_DIR isolation & *-ref safety filter: excludes antigravity-ref by default and bakes isolated BAKED_PATCH_DIR without false skew", async () => {
+test("Per-install PATCH_DIR isolation, config exclusions, --force-include-excluded, and E2E BAKED_PATCH_DIR runtime resolution", async () => {
   const os = await import("node:os");
   const {
     filterAntigravityInstallations,
+    resolveInstallPatchDir,
     bakeCustomPatchesForInstall,
     checkAsarCustomPatchesSkew,
   } = await import("../patches/antigravity/index.mjs");
-  const { writeAsar } = await import("../core/asar.mjs");
+  const { readAsar, writeAsar } = await import("../core/asar.mjs");
+  const { DEFAULT_CONFIG } = await import("../core/config.mjs");
+
+  assert.ok(Array.isArray(DEFAULT_CONFIG.excludedInstalls), "DEFAULT_CONFIG must expose config-backed excludedInstalls");
 
   const installs = [
     { resourcesDir: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity\\resources", asarPath: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity\\resources\\app.asar" },
     { resourcesDir: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity-ref\\resources", asarPath: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity-ref\\resources\\app.asar" },
+    { resourcesDir: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity-staging\\resources", asarPath: "C:\\Users\\nar\\AppData\\Local\\Programs\\antigravity-staging\\resources\\app.asar" },
   ];
 
-  // Default filter excludes *-ref
-  const def = filterAntigravityInstallations(installs);
-  assert.equal(def.targeted.length, 1);
-  assert.equal(def.targeted[0].resourcesDir, installs[0].resourcesDir);
-  assert.equal(def.excluded.length, 1);
-  assert.equal(def.excluded[0].dirName, "antigravity-ref");
-  assert.match(def.excluded[0].reason, /\*-ref safety guard/);
+  // Config-backed exclusion list excludes antigravity-ref and antigravity-staging
+  const cfgFiltered = filterAntigravityInstallations(installs, {
+    configExcludedInstalls: ["*-ref", "antigravity-staging"],
+  });
+  assert.equal(cfgFiltered.targeted.length, 1);
+  assert.equal(cfgFiltered.targeted[0].resourcesDir, installs[0].resourcesDir);
+  assert.equal(cfgFiltered.excluded.length, 2);
 
-  // Explicit --install antigravity excludes antigravity-ref as operator request
-  const explicit = filterAntigravityInstallations(installs, { includeInstalls: ["antigravity"] });
-  assert.equal(explicit.targeted.length, 1);
-  assert.equal(explicit.excluded.length, 1);
-  assert.equal(explicit.excluded[0].reason, "excluded by operator request");
+  // Gap 2: --install antigravity-ref WITHOUT --force-include-excluded MUST still be blocked!
+  const blocked = filterAntigravityInstallations(installs, {
+    includeInstalls: ["antigravity-ref"],
+    configExcludedInstalls: ["*-ref"],
+    forceIncludeExcluded: false,
+  });
+  assert.equal(blocked.targeted.length, 0, "--install must NOT bypass excludedInstalls without --force-include-excluded");
+  assert.ok(blocked.excluded.some((e) => e.dirName === "antigravity-ref" && /--force-include-excluded/.test(e.reason)));
 
-  // Baking isolated BAKED_PATCH_DIR into customPatches.js must not trigger false ASAR skew
+  // Gap 2: --install antigravity-ref WITH --force-include-excluded overrides with warning record
+  const forced = filterAntigravityInstallations(installs, {
+    includeInstalls: ["antigravity-ref"],
+    configExcludedInstalls: ["*-ref"],
+    forceIncludeExcluded: true,
+  });
+  assert.equal(forced.targeted.length, 1);
+  assert.equal(forced.forcedOverrides.length, 1);
+  assert.equal(forced.forcedOverrides[0].dirName, "antigravity-ref");
+
+  // Gap 1: 2+ installs default to per-install isolated dirs (never silently falling back to shared dir)
+  const defaultPatchDir = "C:\\Users\\nar\\AppData\\Local\\antigravity-patch";
+  const dirA = resolveInstallPatchDir(installs[0], { defaultPatchDir, totalDiscoveredCount: 2 });
+  const dirS = resolveInstallPatchDir(installs[2], { defaultPatchDir, totalDiscoveredCount: 2 });
+  assert.equal(dirA, path.resolve("C:\\Users\\nar\\AppData\\Local\\antigravity-patch-antigravity"));
+  assert.equal(dirS, path.resolve("C:\\Users\\nar\\AppData\\Local\\antigravity-patch-antigravity-staging"));
+  assert.notEqual(dirA, path.resolve(defaultPatchDir), "multi-install default must NOT fall back to shared dir");
+  // Explicit --shared-patch-dir opts into shared dir
+  assert.equal(
+    resolveInstallPatchDir(installs[0], { defaultPatchDir, totalDiscoveredCount: 2, sharedPatchDir: true }),
+    path.resolve(defaultPatchDir)
+  );
+  // Missing install dir name throws rather than silently falling back to shared dir
+  assert.throws(() => resolveInstallPatchDir({}, { defaultPatchDir, isolatedPatchDir: true }), /refusing to fall back/);
+
+  // Gap 4: E2E BAKED_PATCH_DIR runtime test (writeAsar -> readAsar -> evaluate resolvePatchDir() with/without AGY_PATCH_DIR)
   const repoCpPath = path.join(REPO_ROOT, "patches/antigravity/customPatches.js");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-iso-"));
   try {
-    const isolatedDir = path.join(tmpDir, "antigravity-patch-antigravity");
+    const isolatedDir = path.join(tmpDir, "antigravity-patch-antigravity$$safe");
+    const overrideDir = path.join(tmpDir, "env-override-patch");
     const bakedSrc = bakeCustomPatchesForInstall(repoCpPath, isolatedDir);
     assert.ok(bakedSrc.includes(`const BAKED_PATCH_DIR = ${JSON.stringify(path.resolve(isolatedDir))};`));
     const bakedBuf = Buffer.from(bakedSrc, "utf8");
@@ -1806,7 +1840,98 @@ test("Per-install PATCH_DIR isolation & *-ref safety filter: excludes antigravit
     );
     const skew = checkAsarCustomPatchesSkew(bakedAsarPath, repoCpPath);
     assert.equal(skew.drifted, false, "baked per-install BAKED_PATCH_DIR must not trigger false ASAR skew");
+
+    // Read baked dist/customPatches.js back from the real .asar and evaluate resolvePatchDir() at runtime
+    const parsed = readAsar(bakedAsarPath);
+    const entry = parsed.header.files.dist.files["customPatches.js"];
+    const extractedTxt = parsed.raw
+      .subarray(parsed.dataOffset + Number(entry.offset), parsed.dataOffset + Number(entry.offset) + Number(entry.size))
+      .toString("utf8");
+    const fnMatch = extractedTxt.match(/(const BAKED_PATCH_DIR = [\s\S]*?function resolvePatchDir\(\) \{[\s\S]*?\n\})/);
+    assert.ok(fnMatch, "must locate baked BAKED_PATCH_DIR + resolvePatchDir() inside extracted ASAR");
+
+    const runResolve = (envPatchDir) =>
+      vm.runInNewContext(`${fnMatch[1]}; resolvePatchDir();`, {
+        process: { platform: process.platform, env: envPatchDir ? { AGY_PATCH_DIR: envPatchDir } : {} },
+        os,
+        path,
+      });
+
+    assert.equal(runResolve(""), path.resolve(isolatedDir), "with AGY_PATCH_DIR unset, resolvePatchDir() must return baked isolatedDir");
+    assert.equal(runResolve(overrideDir), path.resolve(overrideDir), "with AGY_PATCH_DIR set, env override must win over BAKED_PATCH_DIR");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Hub navigation fixes (a), (b) & Gap 6: getActiveConversationId corroboration + draft-route guard + onThreadUrlChange emits agy:route-change", () => {
+  const liveSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  const startIdx = liveSrc.indexOf("  const CONV_UUID_RE =");
+  const endIdx = liveSrc.indexOf("  const PERSONA_STATE_CACHE_TTL_MS =");
+  assert.ok(startIdx > 0 && endIdx > startIdx, "must locate getActiveConversationId block in live.js");
+  const convBlock = liveSrc.slice(startIdx, endIdx);
+
+  const uuidA = "11111111-1111-4111-8111-111111111111";
+  const uuidB = "22222222-2222-4222-8222-222222222222";
+
+  const evalGetActive = ({ loc, triggerId, tabId, sidebarId, isDraftDom = false }) => {
+    const mkAttrEl = (id) => (id ? { getAttribute: (k) => (k === "data-conv-id" ? id : null), id: "", parentElement: null } : null);
+    const fakeDoc = {
+      activeElement: null,
+      querySelector(sel) {
+        if (sel.includes("new-chat-draft")) return isDraftDom ? {} : null;
+        if (sel.includes("model-selector-trigger")) return mkAttrEl(triggerId);
+        if (sel.includes("#agy-browser-tabstrip")) return mkAttrEl(tabId);
+        if (sel.includes("conversation-row-sidebar")) return mkAttrEl(sidebarId);
+        return null;
+      },
+    };
+    const fakeWin = { location: loc, __agyTabStrip: { getState: () => ({ activeId: tabId || "" }) } };
+    return vm.runInNewContext(`${convBlock}; getActiveConversationId();`, { window: fakeWin, document: fakeDoc });
+  };
+
+  // Fix (a): Split-pane — DOM-order trigger has Chat A, while URL + tabstrip corroborate Chat B -> returns Chat B
+  assert.equal(
+    evalGetActive({ loc: { pathname: `/chat/${uuidB}`, search: "", hash: "" }, triggerId: uuidA, tabId: uuidB, sidebarId: "" }),
+    uuidB,
+    "split-pane: URL + tabstrip corroborating Chat B must beat DOM-order trigger Chat A"
+  );
+
+  // Gap 6 hazard 1: New Chat draft — URL still carries stale Chat A UUID on /new route -> untrusted -> must NOT return Chat A
+  assert.equal(
+    evalGetActive({ loc: { pathname: "/new", search: `?prev=${uuidA}`, hash: "" }, triggerId: "", tabId: "", sidebarId: "" }),
+    "",
+    "draft route (/new) must not trust stale previous-chat UUID in URL"
+  );
+
+  // Gap 6 hazard 2: Tab just closed — tabStrip still holds closed Chat A, while URL + sidebar corroborate Chat B -> returns Chat B
+  assert.equal(
+    evalGetActive({ loc: { pathname: `/chat/${uuidB}`, search: "", hash: "" }, triggerId: "", tabId: uuidA, sidebarId: uuidB }),
+    uuidB,
+    "closed-tab hazard: URL + sidebar corroborating Chat B must beat stale tabStrip Chat A"
+  );
+
+  // Fix (b): onThreadUrlChange emits agy:route-change via window.__agyDomBus.emitRouteChange
+  const routeIdx = liveSrc.indexOf("  const onThreadUrlChange = () => {");
+  const routeEnd = liveSrc.indexOf("  const origPushState =", routeIdx);
+  assert.ok(routeIdx > 0 && routeEnd > routeIdx);
+  const routeBlock = liveSrc.slice(routeIdx, routeEnd);
+  const emitted = [];
+  const runRouteChange = vm.runInNewContext(
+    `let lastThreadUrlKey = ""; let pendingStickerScan = false; let lastActiveConversationId = ""; let pendingTriggerSyncRaf = null;
+     const getActiveConversationId = () => "${uuidB}";
+     const scheduleResumeScrollToBottom = () => {};
+     const isModEnabled = () => false;
+     const scheduleDomScan = () => {};
+     ${routeBlock}
+     onThreadUrlChange();`,
+    {
+      window: {
+        location: { pathname: `/chat/${uuidB}`, search: "", hash: "" },
+        __agyDomBus: { emitRouteChange: (u) => emitted.push(u) },
+      },
+    }
+  );
+  void runRouteChange;
+  assert.deepEqual(emitted, [`/chat/${uuidB}`], "onThreadUrlChange must emit agy:route-change via __agyDomBus.emitRouteChange");
 });
