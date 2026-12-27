@@ -12236,6 +12236,18 @@ const OPENCODE_LOGO_SVG =
   }
 
   function clickOrchestratorSelectFallback(popEl) {
+    const triggerBtn = document.querySelector?.('button[data-testid="model-selector-trigger"]');
+    const isAlreadyOrch = Boolean(
+      /^\s*orchestrator\b/i.test(String(triggerBtn?.getAttribute?.("data-model-label") || "")) ||
+        /^\s*orchestrator\b/i.test(String(triggerBtn?.textContent || "")) ||
+        /^\s*orchestrator\b/i.test(String(triggerBtn?.dataset?.agyOrigModelText || "")) ||
+        triggerBtn?.dataset?.agyOrchPinned === "1" ||
+        triggerBtn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"] [data-testid="menu-item-check"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"][aria-selected="true"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"][data-selected="true"]')
+    );
+    if (isAlreadyOrch) return false;
     const candidates = [
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-default"]') : null,
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-row"]') : null,
@@ -12693,26 +12705,83 @@ const OPENCODE_LOGO_SVG =
               curConvId && orchTvMap[curConvId] && typeof orchTvMap[curConvId] === "object"
                 ? orchTvMap[curConvId]
                 : null;
-            const pinForConv =
-              typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
-            const otvAv = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
-            const otvTs = Number(otv?.updatedAtMs || 0);
-            const usePin = Boolean(pinForConv && !otvAv && (!otv || !otvTs || pinForConv.updatedAtMs >= otvTs));
-            cachedPersonaState = {
-              ...cachedPersonaState,
-              conversationId: curConvId,
-              activeVariantId: tvAv,
-              thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
-              orchestratorVariantId: otvAv || (usePin ? pinForConv.activeVariantId : ""),
-              orchestratorThinkingLevel: otvAv
-                ? typeof otv.thinkingLevel === "string"
-                  ? otv.thinkingLevel.trim()
-                  : ""
-                : usePin
-                  ? pinForConv.thinkingLevel
-                  : "",
-              lastRoute: null,
-            };
+            let promotedOrchVariant = "";
+            let promotedOrchThinking = "";
+            if (prevConvId === "" && !otv) {
+              const rawOrchPending =
+                cachedPersonaState.pendingNewThreadOrchestratorVariant ||
+                latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant ||
+                null;
+              const orchAge = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
+              const freshOrchPending =
+                rawOrchPending &&
+                typeof rawOrchPending.activeVariantId === "string" &&
+                rawOrchPending.activeVariantId.trim() &&
+                orchAge >= 0 &&
+                orchAge < 10 * 60_000;
+              const pendingOrchPin =
+                typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
+              if (freshOrchPending) {
+                promotedOrchVariant = rawOrchPending.activeVariantId.trim();
+                promotedOrchThinking =
+                  typeof rawOrchPending.thinkingLevel === "string" ? rawOrchPending.thinkingLevel.trim() : "";
+              } else if (pendingOrchPin?.activeVariantId) {
+                promotedOrchVariant = pendingOrchPin.activeVariantId;
+                promotedOrchThinking = pendingOrchPin.thinkingLevel || "";
+              }
+            }
+            if (promotedOrchVariant) {
+              promotedNewThread = true;
+              if (typeof setPinnedOrchestratorVariant === "function") {
+                setPinnedOrchestratorVariant(curConvId, promotedOrchVariant, promotedOrchThinking);
+              }
+              const nextOrchTvMap = {
+                ...orchTvMap,
+                [curConvId]: {
+                  activeVariantId: promotedOrchVariant,
+                  thinkingLevel: promotedOrchThinking,
+                  updatedAtMs: Date.now(),
+                },
+              };
+              cachedPersonaState = {
+                ...cachedPersonaState,
+                conversationId: curConvId,
+                activeVariantId: tvAv,
+                thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
+                orchestratorVariantId: promotedOrchVariant,
+                orchestratorThinkingLevel: promotedOrchThinking,
+                pendingNewThreadOrchestratorVariant: null,
+                orchestratorThreadVariants: nextOrchTvMap,
+                lastRoute: null,
+              };
+              void savePersonaConfigPatch({
+                scope: "orchestrator",
+                conversationId: curConvId,
+                orchestratorVariantId: promotedOrchVariant,
+                orchestratorThinkingLevel: promotedOrchThinking,
+              }).catch(() => {});
+            } else {
+              const pinForConv =
+                typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
+              const otvAv = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+              const otvTs = Number(otv?.updatedAtMs || 0);
+              const usePin = Boolean(pinForConv && !otvAv && (!otv || !otvTs || pinForConv.updatedAtMs >= otvTs));
+              cachedPersonaState = {
+                ...cachedPersonaState,
+                conversationId: curConvId,
+                activeVariantId: tvAv,
+                thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
+                orchestratorVariantId: otvAv || (usePin ? pinForConv.activeVariantId : ""),
+                orchestratorThinkingLevel: otvAv
+                  ? typeof otv.thinkingLevel === "string"
+                    ? otv.thinkingLevel.trim()
+                    : ""
+                  : usePin
+                    ? pinForConv.thinkingLevel
+                    : "",
+                lastRoute: null,
+              };
+            }
           }
         } else {
           const rawPending =
@@ -13438,7 +13507,7 @@ const OPENCODE_LOGO_SVG =
     const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
     if (personas.length === 0 && catalog.length === 0) return;
 
-    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false) => {
+    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false, extraPatch = null) => {
       if (!popEl?.isConnected || !rowEl?.isConnected || (typeof hasOpenModelSelector === "function" && !hasOpenModelSelector())) {
         closeAllModelFlyouts();
         return;
@@ -13456,7 +13525,8 @@ const OPENCODE_LOGO_SVG =
       closeActiveEffortFlyout();
       if (!popEl || !popEl.isConnected) return;
 
-      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+      const effortScope = isOrchestratorSubmenu ? "orchestrator" : "direct";
+      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId, effortScope);
       const flyEl = document.createElement("div");
       flyEl.setAttribute("role", "menu");
       flyEl.setAttribute("aria-label", "Reasoning effort");
@@ -13515,41 +13585,53 @@ const OPENCODE_LOGO_SVG =
           item.appendChild(checkWrap);
         }
 
+        const applyOptimisticEffort = (patch, scopedFields) => {
+          personaMutationSeq += 1;
+          personaStateFetchGen += 1;
+          const cid = getActiveConversationId();
+          const bm = patch.personaBaseModels ? { ...(cachedPersonaState?.personaBaseModels || {}), ...patch.personaBaseModels } : cachedPersonaState?.personaBaseModels;
+          if (!isOrchestratorSubmenu) recordLocalModelSwitch(cid, targetId, lvl);
+          return { cid, bm, scopedFields };
+        };
+
         const selectLevel = async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
           const rootPop = activeKaliFlyout?.popEl || popEl;
           const scope = isOrchestratorSubmenu ? "orchestrator" : "direct";
-          // Update the cached level first so the trigger label and checkmark are right
-          // the moment the flyout closes, before the save round trip finishes.
+          const scopedFields = isOrchestratorSubmenu
+            ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
+            : { activeVariantId: targetId, thinkingLevel: lvl };
+          const patch = { ...(extraPatch && typeof extraPatch === "object" ? extraPatch : {}), scope, ...scopedFields };
+          if (isOrchestratorSubmenu) delete patch.thinkingLevel;
           try {
-            const nextScopedState = isOrchestratorSubmenu
-              ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
-              : { activeVariantId: targetId, thinkingLevel: lvl };
-            cachedPersonaState = { ...(cachedPersonaState || {}), ...nextScopedState };
+            const { cid, bm } = applyOptimisticEffort(patch, scopedFields);
+            cachedPersonaState = { ...(cachedPersonaState || {}), conversationId: cid, ...(bm ? { personaBaseModels: bm } : {}), ...scopedFields };
+            lastActiveConversationId = cid;
+            setCachedPersonaStateForConv(cid, cachedPersonaState);
           } catch {}
           suppressNativePersonaClearUntil = Date.now() + 1200;
           if (isOrchestratorSubmenu) {
             setTriggerOrchPinned(true);
-            if (typeof setPinnedOrchestratorVariant === "function") {
-              setPinnedOrchestratorVariant(getActiveConversationId(), targetId, lvl);
-            }
+            setPinnedOrchestratorVariant?.(getActiveConversationId(), targetId, lvl);
             clickOrchestratorSelectFallback(rootPop);
           } else {
             setTriggerOrchPinned(false);
             clickNonOrchestratorSelectFallback(rootPop);
           }
           closeAllModelFlyouts();
-          await savePersonaConfigPatch(
-            isOrchestratorSubmenu
-              ? { scope, orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
-              : { scope, activeVariantId: targetId, thinkingLevel: lvl }
-          ).catch(() => {});
-          syncComposerModelTriggerLabel();
-          if (rootPop && rootPop.isConnected) {
-            try {
-              rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-            } catch {}
+          await savePersonaConfigPatch(patch).catch(() => {});
+          syncComposerModelTriggerLabel({ generation: ++composerTriggerWriteGen });
+          enhanceOpenModelDropdown(true);
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => syncComposerModelTriggerLabel());
+          if (rootPop?.isConnected) {
+            try { rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch {}
+          }
+          if (isOrchestratorSubmenu) {
+            const outer = document.querySelector?.('[data-testid="model-selector-scroll-container"]')?.closest?.('[role="menu"], [role="listbox"]');
+            if (outer?.isConnected && outer !== rootPop) {
+              try { outer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch {}
+            }
           }
         };
 
@@ -13665,7 +13747,8 @@ const OPENCODE_LOGO_SVG =
       row.appendChild(labelSpan);
 
       if (hasEffort || inlineBaseLabel) {
-        const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId) : "";
+        const rowScope = isOrchestratorSubmenu ? "orchestrator" : "direct";
+        const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId, rowScope) : "";
         const effortPart = currentLevel && THINKING_LEVEL_LABELS[currentLevel] ? THINKING_LEVEL_LABELS[currentLevel] : "";
         const combined = [inlineBaseLabel, effortPart].filter(Boolean).join(" ");
         if (combined) {
@@ -13724,11 +13807,11 @@ const OPENCODE_LOGO_SVG =
       }
 
       if (hasEffort) {
-        row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
-        row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false, extraPatch));
+        row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false, extraPatch));
         row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout());
         row.addEventListener("mouseleave", () => scheduleCloseEffortFlyout());
-        row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false, extraPatch));
       }
 
       const activateRow = async (ev) => {
@@ -13809,6 +13892,14 @@ const OPENCODE_LOGO_SVG =
             rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           } catch {}
         }
+        if (isOrchestratorSubmenu) {
+          const outerMenu = document.querySelector?.('[data-testid="model-selector-scroll-container"]')?.closest?.('[role="menu"], [role="listbox"]');
+          if (outerMenu && outerMenu.isConnected && outerMenu !== rootPop) {
+            try {
+              outerMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            } catch {}
+          }
+        }
       };
 
       row.addEventListener("pointerdown", (ev) => {
@@ -13840,7 +13931,7 @@ const OPENCODE_LOGO_SVG =
         if (hasEffort && ev.key === "ArrowRight") {
           ev.preventDefault();
           ev.stopPropagation();
-          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, true);
+          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, true, extraPatch);
           return;
         }
         if (ev.key === "Enter" || ev.key === " ") {
@@ -13977,10 +14068,13 @@ const OPENCODE_LOGO_SVG =
         const enabledKey = toggleInfo.toggleable ? Array.from(toggleInfo.enabledSet || []).sort().join(",") : "";
         sigParts.push(`${pid}:${isConnected ? "1" : "0"}:${pModels.map((m) => m?.id || m?.key || "").join(",")}:${enabledKey}`);
       }
+      const personaScope = isOrchestratorSubmenu ? "orchestrator" : "direct";
       for (const persona of pickerPersonas) {
-        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const chosenBase = scopedActiveVariant.startsWith(`${persona.id}@`)
+          ? scopedActiveVariant.slice(persona.id.length + 1)
+          : getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
-        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId, personaScope);
         sigParts.push(`p:${persona.id}:${persona.name || ""}:${chosenBase}:${personaLevel || ""}`);
       }
       const listSig = sigParts.join("|");
@@ -14412,11 +14506,13 @@ const OPENCODE_LOGO_SVG =
 
       let kaliInsertBefore = listEl.firstChild || null;
       for (const persona of pickerPersonas) {
-        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const chosenBase = activeVariant.startsWith(`${persona.id}@`)
+          ? activeVariant.slice(persona.id.length + 1)
+          : getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
-        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId, personaScope);
         const personaEffortLabel = personaLevel && THINKING_LEVEL_LABELS[personaLevel] ? THINKING_LEVEL_LABELS[personaLevel] : "";
         const inlineBase = [baseLabel, personaEffortLabel].filter(Boolean).join(" ");
         const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, inlineBase, true);
@@ -14440,8 +14536,8 @@ const OPENCODE_LOGO_SVG =
             openKaliBaseModelFlyout(pRow, persona, pop);
           });
         }
-        // The base-model flyout stays the row's hover target. The inline effort text is a
-        // separate affordance that opens the effort flyout for the persona's chosen base.
+        // The base-model flyout stays the row's hover target. Clicking the inline effort text
+        // opens the effort flyout for the persona's chosen base without hijacking row hover.
         const pEffortLbl = pRow.querySelector?.('[data-agy-effort-inline-label="1"]');
         if (pEffortLbl && typeof pEffortLbl.addEventListener === "function" && getAvailableThinkingLevels(cachedPersonaState, targetId).length > 0) {
           pEffortLbl.style.cursor = "pointer";
@@ -14455,7 +14551,6 @@ const OPENCODE_LOGO_SVG =
           pEffortLbl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
           pEffortLbl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
           pEffortLbl.addEventListener("click", (ev) => openPersonaEffort(ev, false));
-          pEffortLbl.addEventListener("mouseenter", (ev) => openPersonaEffort(ev, false));
         }
         pRow.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();

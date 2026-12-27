@@ -12309,11 +12309,11 @@ class AccountProxyManager {
         !resolvedActiveVariantId &&
         isPlannerTurn &&
         !Object.prototype.hasOwnProperty.call(pSettings.orchestratorThreadVariants || {}, conversationId) &&
-        pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
+        (pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId || this.getPinnedOrchestratorModel("")?.activeVariantId)
       ) {
-        const pendingOrch = pSettings.pendingNewThreadOrchestratorVariant;
+        const pendingOrch = pSettings.pendingNewThreadOrchestratorVariant || this.getPinnedOrchestratorModel("");
         const pendingOrchAgeMs = Date.now() - Number(pendingOrch.updatedAtMs || 0);
-        if (!Number.isFinite(pendingOrchAgeMs) || pendingOrchAgeMs > 120_000 || pendingOrchAgeMs < 0) {
+        if (!Number.isFinite(pendingOrchAgeMs) || pendingOrchAgeMs > 10 * 60_000 || pendingOrchAgeMs < 0) {
           this.saveAgenticConfig({ personaMod: { pendingNewThreadOrchestratorVariant: null } });
         } else {
           const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
@@ -12350,7 +12350,7 @@ class AccountProxyManager {
       ) {
         const pendingVar = pSettings.pendingNewThreadVariant;
         const pendingVarAgeMs = Date.now() - Number(pendingVar.updatedAtMs || 0);
-        if (!Number.isFinite(pendingVarAgeMs) || pendingVarAgeMs > 120_000 || pendingVarAgeMs < 0) {
+        if (!Number.isFinite(pendingVarAgeMs) || pendingVarAgeMs > 10 * 60_000 || pendingVarAgeMs < 0) {
           this.saveAgenticConfig({ personaMod: { pendingNewThreadVariant: null } });
         } else {
           const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;

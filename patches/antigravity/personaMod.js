@@ -5092,8 +5092,17 @@ function readLocalImageAsBase64(uri, mimeHint = "") {
   let filePath = "";
   if (/^file:\/\//i.test(raw)) {
     try {
-      const parsed = new URL(raw);
-      filePath = decodeURIComponent(parsed.pathname || "");
+      const winDriveMatch =
+        process.platform === "win32" ? raw.match(/^file:\/\/\/?([a-zA-Z]:[\\/].*)$/i) : null;
+      if (winDriveMatch) {
+        filePath = decodeURIComponent(winDriveMatch[1]);
+      } else {
+        const parsed = new URL(raw);
+        filePath = decodeURIComponent(parsed.pathname || "");
+        if (process.platform === "win32" && /^\/[a-zA-Z]:[\\/]/.test(filePath)) {
+          filePath = filePath.slice(1);
+        }
+      }
     } catch {
       return null;
     }
