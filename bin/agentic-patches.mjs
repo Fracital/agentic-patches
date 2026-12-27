@@ -410,6 +410,7 @@ async function cmdGuard(argv) {
   }
   if (sub === "once" || sub === "run") {
     const once = sub === "once" || rest.includes("--once");
+    const alwaysRelaunch = rest.includes("--relaunch");
     const res = await runGuardDaemon({
       installName,
       closePolicy,
@@ -417,10 +418,12 @@ async function cmdGuard(argv) {
       patchCheckIntervalMs,
       autoUpdate,
       relaunch,
+      alwaysRelaunch,
       forceClose,
       forcePatchCheck,
       forceRepatch,
       skipLs,
+      dryRun,
       once,
     });
     console.log(JSON.stringify(res, null, 2));

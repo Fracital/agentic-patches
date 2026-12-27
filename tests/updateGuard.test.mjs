@@ -314,7 +314,7 @@ test("Update Guard: handles app-relaunched-itself (--force-run), file-lock probe
         appliedForNewCommit = true;
         assert.equal(args.isolatedPatchDir, sb.isolatedPatchDir);
         assert.equal(args.skipMcp, true);
-        assert.equal(args.spawnFreshNode, true);
+        assert.equal(args.inProcess, true);
         return { ok: true };
       },
     });
@@ -366,6 +366,71 @@ test("Update Guard: single-instance lockfile prevents duplicates, reclaims stale
     assert.equal(uninst.uninstalled, true);
     assert.equal(uninst.removedLauncher, true);
     assert.equal(fs.existsSync(inst.launcherVbsPath), false);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("Update Guard: --dry-run prints complete plan without closing, patching, writing state, or relaunching; never relaunches when app was closed", async () => {
+  const sb = makeSandbox();
+  try {
+    const asarBefore = sha256File(sb.asarPath);
+    let closedCalled = false;
+    let relaunchedCalled = false;
+    const dry = await runGuardCycle({
+      installations: [sb.asarPath, sb.refAsarPath],
+      installName: "antigravity",
+      config: { excludedInstalls: ["*-ref"] },
+      configDir: sb.configDir,
+      sharedPatchDir: sb.sharedPatchDir,
+      isolatedPatchDir: sb.isolatedPatchDir,
+      updaterDir: sb.updaterDir,
+      stabilityMs: 0,
+      autoUpdate: false,
+      dryRun: true,
+      closePolicy: "polite",
+      isInstallerRunning: () => false,
+      listProcesses: () => [{ pid: 14396, name: "Antigravity.exe", executablePath: path.join(sb.installDir, "Antigravity.exe") }],
+      probeFileLock: () => ({ unlocked: false, reason: "asar_file_locked" }),
+      requestClose: () => { closedCalled = true; },
+      relaunch: () => { relaunchedCalled = true; },
+    });
+    assert.equal(dry.action, "dry_run");
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.plan.wouldRepatch, true);
+    assert.equal(dry.plan.detectedVersion, "2.44.0");
+    assert.equal(dry.plan.stockOrPatched, "stock");
+    assert.deepEqual(dry.plan.wouldClosePids, [14396]);
+    assert.equal(dry.plan.wouldReseedOrig, true);
+    assert.equal(dry.plan.isolatedPatchDir, sb.isolatedPatchDir);
+    assert.equal(dry.plan.wouldRestoreRemoteSyncHub, true);
+    assert.equal(dry.plan.wouldRelaunch, true);
+    assert.equal(closedCalled, false, "dry-run must NOT close any process");
+    assert.equal(relaunchedCalled, false, "dry-run must NOT relaunch any process");
+    assert.equal(sha256File(sb.asarPath), asarBefore, "dry-run must NOT modify app.asar");
+    assert.equal(fs.existsSync(getGuardPaths(sb.configDir).statePath), false, "dry-run must NOT write state");
+
+    // When app was NOT running and --relaunch was NOT passed -> must NOT launch the app after repatch
+    const repatchClosedApp = await runGuardCycle({
+      installations: [sb.asarPath, sb.refAsarPath],
+      installName: "antigravity",
+      config: { excludedInstalls: ["*-ref"] },
+      configDir: sb.configDir,
+      sharedPatchDir: sb.sharedPatchDir,
+      isolatedPatchDir: sb.isolatedPatchDir,
+      updaterDir: sb.updaterDir,
+      stabilityMs: 0,
+      autoUpdate: false,
+      skipLs: true,
+      isInstallerRunning: () => false,
+      listProcesses: () => [],
+      probeFileLock: () => ({ unlocked: true }),
+      relaunch: () => { relaunchedCalled = true; return { launched: true }; },
+    });
+    assert.equal(repatchClosedApp.action, "repatched");
+    assert.equal(repatchClosedApp.wasRunning, false);
+    assert.equal(repatchClosedApp.relaunch.launched, false);
+    assert.equal(relaunchedCalled, false, "must NOT launch an app the user intentionally closed");
   } finally {
     sb.cleanup();
   }

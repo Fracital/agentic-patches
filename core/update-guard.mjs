@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -653,10 +653,10 @@ export async function runGuardCycle(opts = {}) {
     try {
       const checkFn = opts.checkForUpdates || checkForUpdates;
       const pullFn = opts.updateFromGitHub || updateFromGitHub;
-      const check = await checkFn({ repoDir: opts.repoDir || REPO_ROOT, remote: opts.remote });
-      state.lastPatchCheckMs = nowMs;
+      const check = await checkFn({ repoDir: opts.repoDir || REPO_ROOT, remote: opts.remote, useGitRemote: true });
+      if (!opts.dryRun) state.lastPatchCheckMs = nowMs;
       patchUpdate = { checked: true, updated: false, check };
-      if (check.updateAvailable) {
+      if (check.updateAvailable && !opts.dryRun) {
         log("INFO", "Newer patch commits detected; pulling fast-forward update", {
           localSha: check.localSha,
           remoteSha: check.remoteSha,
@@ -674,7 +674,7 @@ export async function runGuardCycle(opts = {}) {
       }
     } catch (err) {
       patchUpdate = { checked: true, updated: false, error: String(err?.message || err) };
-      log("WARN", "Patch auto-update check/pull failed", { error: patchUpdate.error });
+      if (!opts.dryRun) log("WARN", "Patch auto-update check/pull failed", { error: patchUpdate.error });
     }
   }
 
@@ -687,13 +687,63 @@ export async function runGuardCycle(opts = {}) {
   });
 
   const needsPatchFromRepoUpdate = Boolean(
-    state.pendingPatchCommit && state.pendingPatchCommit !== state.lastAppliedPatchCommit
+    (state.pendingPatchCommit && state.pendingPatchCommit !== state.lastAppliedPatchCommit) ||
+      (opts.dryRun && patchUpdate.check?.updateAvailable)
   );
   const needsRepatch = Boolean(
     (detection.updateDetected && detection.readyToPatch) || needsPatchFromRepoUpdate || opts.forceRepatch
   );
 
+  // --- Dry-run mode: compute complete plan with ZERO mutations, closes, patches, or relaunches ---
+  if (opts.dryRun) {
+    const runningNow = listProcs(target.installDir, opts);
+    const probeLock = opts.probeFileLock || probeAsarUnlocked;
+    const lockProbe = probeLock(target.asarPath, opts);
+    const asarStatus = inspectAsarStatus(target.asarPath);
+    const origPath = `${target.asarPath}.orig`;
+    const stockSha = !asarStatus.patched && fs.existsSync(target.asarPath) ? sha256File(target.asarPath) : null;
+    const wouldReseedOrig = Boolean(
+      !asarStatus.patched && (!fs.existsSync(origPath) || (stockSha && sha256File(origPath) !== stockSha))
+    );
+    const triggerReason = detection.updateDetected
+      ? detection.reason
+      : needsPatchFromRepoUpdate
+        ? "new_patch_commit"
+        : opts.forceRepatch
+          ? "forced_repatch"
+          : detection.reason;
+    const wouldClosePids =
+      needsRepatch && runningNow.length > 0 && closePolicy === "polite" ? runningNow.map((p) => p.pid) : [];
+    const wouldRelaunch = Boolean(
+      needsRepatch && opts.relaunch !== false && (runningNow.length > 0 || opts.alwaysRelaunch === true)
+    );
+    return {
+      action: "dry_run",
+      dryRun: true,
+      plan: {
+        wouldRepatch: needsRepatch,
+        triggerReason,
+        installName: target.installName,
+        asarPath: target.asarPath,
+        detectedVersion: detection.version || readAppVersionFromAsar(target.asarPath),
+        stockOrPatched: asarStatus.patched ? "patched" : "stock",
+        runningPids: runningNow.map((p) => p.pid),
+        closePolicy,
+        wouldClosePids,
+        lockUnlocked: Boolean(lockProbe.unlocked),
+        wouldReseedOrig,
+        isolatedPatchDir: target.isolatedPatchDir,
+        wouldRestoreRemoteSyncHub: fs.existsSync(path.join(target.sharedPatchDir, "remoteSyncHub.js")),
+        wouldRelaunch,
+        patchUpdateAvailable: Boolean(patchUpdate.check?.updateAvailable),
+      },
+      detection,
+      patchUpdate,
+    };
+  }
+
   if (!needsRepatch) {
+    const noopAction = detection.updateDetected ? "deferred_updating" : "noop";
     if (detection.updateDetected && !detection.readyToPatch) {
       log("INFO", "Antigravity update in progress; deferring repatch until stable", {
         reason: detection.reason,
@@ -701,10 +751,11 @@ export async function runGuardCycle(opts = {}) {
       });
     }
     if (detection.version) state.lastVersion = detection.version;
+    state.lastAction = noopAction;
     state.lastCheckedAt = new Date(nowMs).toISOString();
     writeGuardState(paths.statePath, state);
     return {
-      action: detection.updateDetected ? "deferred_updating" : "noop",
+      action: noopAction,
       reason: detection.reason,
       target: {
         installName: target.installName,
@@ -743,6 +794,7 @@ export async function runGuardCycle(opts = {}) {
         install: target.installName,
         pids: running.map((p) => p.pid),
       });
+      state.lastAction = "deferred_running";
       state.lastCheckedAt = new Date(nowMs).toISOString();
       writeGuardState(paths.statePath, state);
       return {
@@ -782,6 +834,7 @@ export async function runGuardCycle(opts = {}) {
         pids: running.map((p) => p.pid),
         closeTimeoutMs,
       });
+      state.lastAction = "deferred_running";
       state.lastCheckedAt = new Date(nowMs).toISOString();
       writeGuardState(paths.statePath, state);
       return {
@@ -803,6 +856,7 @@ export async function runGuardCycle(opts = {}) {
       install: target.installName,
       reason: lockProbe.reason,
     });
+    state.lastAction = "deferred_locked";
     state.lastCheckedAt = new Date(nowMs).toISOString();
     writeGuardState(paths.statePath, state);
     return {
@@ -827,7 +881,7 @@ export async function runGuardCycle(opts = {}) {
     });
   }
 
-  // --- Apply Patches into Isolated Patch Dir (NEVER shared dir, NEVER excluded installs) ---
+  // --- Single unified in-process apply path (inside the same lockfile & mutex — NEVER spawns a second apply) ---
   let applyResult;
   try {
     if (typeof opts.applyPatches === "function") {
@@ -836,28 +890,8 @@ export async function runGuardCycle(opts = {}) {
         installName: target.installName,
         isolatedPatchDir: target.isolatedPatchDir,
         skipMcp: true,
-        spawnFreshNode: Boolean(patchUpdate.updated),
+        inProcess: true,
       });
-    } else if (patchUpdate.updated && opts.spawnFreshAfterPull !== false) {
-      // Spawn a fresh Node subprocess so newly pulled patch files are loaded from disk.
-      const res = spawnSync(
-        process.execPath,
-        [
-          CLI_ENTRY_PATH,
-          "apply",
-          "--antigravity-only",
-          "--skip-mcp",
-          "--install",
-          target.installName,
-          "--patch-dir",
-          target.isolatedPatchDir,
-        ],
-        { encoding: "utf8", timeout: 120_000 }
-      );
-      if (res.status !== 0) {
-        throw new Error(`Fresh post-update apply exited ${res.status}: ${(res.stderr || res.stdout || "").trim()}`);
-      }
-      applyResult = { spawnedFresh: true, status: res.status };
     } else {
       applyResult = applyAntigravityPatches({
         asarPath: target.asarPath,
@@ -870,6 +904,7 @@ export async function runGuardCycle(opts = {}) {
   } catch (err) {
     const errMsg = String(err?.message || err);
     log("ERROR", "Repatch apply failed", { install: target.installName, error: errMsg });
+    state.lastAction = "failed";
     state.lastError = { at: new Date(nowMs).toISOString(), error: errMsg };
     writeGuardState(paths.statePath, state);
     return {
@@ -920,13 +955,21 @@ export async function runGuardCycle(opts = {}) {
     };
   }
 
-  // --- Relaunch if it was running or explicitly requested ---
+  // --- Relaunch current binary ONLY if app was running before or --relaunch explicitly requested, and NSIS is NOT running ---
   let relaunch = { launched: false, skipped: true };
-  if (opts.relaunch !== false && (wasRunning || opts.alwaysRelaunch)) {
-    relaunch = relaunchFn(target.installDir, opts);
-    log("INFO", "Relaunched Antigravity after repatch", relaunch);
+  const checkInstallerRunning = opts.isInstallerRunning || isUpdaterInstallerRunning;
+  const updaterDir = opts.updaterDir !== undefined ? opts.updaterDir : getDefaultUpdaterDir(opts.platform);
+  if (opts.relaunch !== false && (wasRunning || opts.alwaysRelaunch === true)) {
+    if (checkInstallerRunning(updaterDir, target.installDir, opts)) {
+      relaunch = { launched: false, skipped: true, reason: "installer_running" };
+      log("WARN", "Skipped relaunch because NSIS installer is running", relaunch);
+    } else {
+      relaunch = relaunchFn(target.installDir, opts);
+      log("INFO", "Relaunched Antigravity after repatch", relaunch);
+    }
   }
 
+  state.lastAction = "repatched";
   state.lastVersion = readAppVersionFromAsar(target.asarPath) || detection.version || "";
   state.lastAsarSha256 = sha256File(target.asarPath);
   state.lastRepatchedAt = new Date(nowMs).toISOString();
@@ -1254,6 +1297,7 @@ export function getGuardServiceStatus(opts = {}) {
     taskName: platform === "win32" ? GUARD_TASK_NAME : GUARD_SYSTEMD_SERVICE_NAME,
     lastRunTime,
     nextRunTime,
+    lastAction: state.lastAction || null,
     lastDetectedAt: state.lastDetectedAt || null,
     lastRepatchedAt: state.lastRepatchedAt || null,
     lastAppliedPatchCommit: state.lastAppliedPatchCommit || null,
