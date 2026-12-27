@@ -3493,11 +3493,17 @@ function sanitizeAccountSummary(acct, activeId, nowMs = Date.now()) {
     (acct.authMode === "api-key" ? "API Key Account" : "MiniMax Account");
   const rawCooldown = Number(acct.cooldownUntilMs) || 0;
   const inCooldown = rawCooldown > nowMs;
+  const authMode = acct.authMode === "api-key" ? "api-key" : "oauth";
+  const hasToken = Boolean(acct.accessToken || acct.refreshToken || acct.apiKey);
+  const authExpired =
+    Boolean(acct.authExpired) ||
+    (inCooldown && acct.cooldownReason === "auth_expired") ||
+    (authMode === "oauth" && !acct.accessToken && !acct.refreshToken);
   return {
     id: acct.id,
     label,
     region: resolveMinimaxRegion(acct.region),
-    authMode: acct.authMode === "api-key" ? "api-key" : "oauth",
+    authMode,
     source: acct.source || "agentic-patches",
     subject: acct.subject || "",
     accountId: acct.accountId || "",
@@ -3510,9 +3516,12 @@ function sanitizeAccountSummary(acct, activeId, nowMs = Date.now()) {
     cooldownUntilMs: inCooldown ? rawCooldown : 0,
     inCooldown,
     cooldownReason: inCooldown && typeof acct.cooldownReason === "string" ? acct.cooldownReason : "",
+    authExpired,
+    authExpiredAtMs: authExpired ? Number(acct.authExpiredAtMs) || 0 : 0,
+    authExpiredReason: authExpired && typeof acct.authExpiredReason === "string" ? acct.authExpiredReason : "",
     quotaExhausted: isQuotaExhausted(acct, nowMs),
     quota: acct.quota || null,
-    hasToken: Boolean(acct.accessToken || acct.refreshToken || acct.apiKey),
+    hasToken,
     updatedAtMs: Number(acct.updatedAtMs) || 0,
   };
 }
@@ -3690,6 +3699,14 @@ function createMinimaxLoginManager({
           : input.accessToken || input.refreshToken || input.apiKey
             ? ""
             : prev?.cooldownReason || "",
+      authExpired: input.accessToken || input.refreshToken || input.apiKey ? false : Boolean(prev?.authExpired),
+      authExpiredAtMs: input.accessToken || input.refreshToken || input.apiKey ? 0 : Number(prev?.authExpiredAtMs) || 0,
+      authExpiredReason:
+        input.accessToken || input.refreshToken || input.apiKey
+          ? ""
+          : typeof prev?.authExpiredReason === "string"
+            ? prev.authExpiredReason
+            : "",
       quota: input.quota !== undefined ? input.quota : prev?.quota || null,
       updatedAtMs: Number(input.updatedAtMs) || now(),
     };
@@ -3792,15 +3809,28 @@ function createMinimaxLoginManager({
     }
     target.cooldownUntilMs = cooldownUntilMs;
     target.cooldownReason = reason || "rate_limit";
-    if (store.activeId === id) {
-      const nextHealthy = store.accounts.find(
-        (a) =>
-          a.id !== id &&
-          a.inPool !== false &&
-          (Number(a.cooldownUntilMs) || 0) <= nowMs &&
-          !isQuotaExhausted(a, nowMs)
-      );
-      if (nextHealthy) store.activeId = nextHealthy.id;
+    if (reason === "auth_expired") {
+      target.authExpired = true;
+      target.authExpiredAtMs = nowMs;
+      target.authExpiredReason =
+        (typeof opts?.detail === "string" && opts.detail.trim()) ||
+        (typeof opts?.errorCode === "string" && opts.errorCode.trim()) ||
+        "HTTP 401";
+    }
+    if (store.activeId === target.id) {
+      const nextHealthy =
+        store.accounts.find(
+          (a) =>
+            a.id !== target.id &&
+            a.inPool !== false &&
+            !a.authExpired &&
+            (Number(a.cooldownUntilMs) || 0) <= nowMs &&
+            !isQuotaExhausted(a, nowMs)
+        ) ||
+        store.accounts.find((a) => a.id !== target.id && a.inPool !== false && !a.authExpired);
+      if (nextHealthy) {
+        store.activeId = nextHealthy.id;
+      }
     }
     writeAccountsStore(store);
   }
@@ -3892,6 +3922,13 @@ function createMinimaxLoginManager({
         target.scopes = refreshed.scopes;
         target.subject = refreshed.subject || target.subject || "";
         target.accountId = refreshed.accountId || target.accountId || "";
+        target.authExpired = false;
+        target.authExpiredAtMs = 0;
+        target.authExpiredReason = "";
+        if (target.cooldownReason === "auth_expired") {
+          target.cooldownUntilMs = 0;
+          target.cooldownReason = "";
+        }
         target.updatedAtMs = updatedAt;
         if (freshStore.accounts.includes(target)) {
           writeAccountsStore(freshStore);
@@ -3957,6 +3994,7 @@ function createMinimaxLoginManager({
       const cooling = cdUntil > nowMs;
       const exhausted = isQuotaExhausted(acct, nowMs);
       const authExpired =
+        Boolean(acct.authExpired) ||
         (cooling && acct.cooldownReason === "auth_expired") ||
         (acct.authMode === "oauth" && !acct.accessToken && !acct.refreshToken);
       if (cooling) {
@@ -4020,7 +4058,7 @@ function createMinimaxLoginManager({
     for (const a of pooled) {
       if (a.id !== store.activeId) ordered.push(a);
     }
-    const notCooling = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
+    const notCooling = ordered.filter((a) => !a.authExpired && (Number(a.cooldownUntilMs) || 0) <= nowMs);
     const healthy = notCooling.filter((a) => !isQuotaExhausted(a, nowMs));
     let baseList;
     if (healthy.length > 0) {

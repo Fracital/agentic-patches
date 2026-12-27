@@ -5724,7 +5724,16 @@
     };
     addBadge("agy-acct-badge--muted", "MiniMax");
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
-    if (inCooldown) {
+    const isAuthExpired =
+      Boolean(acct?.authExpired) ||
+      (inCooldown && acct?.cooldownReason === "auth_expired") ||
+      acct?.hasToken === false;
+    if (isAuthExpired) {
+      const expEl = addBadge("agy-acct-badge--suspended", "Auth expired");
+      expEl.title = acct?.authExpiredReason
+        ? `MiniMax token expired (${acct.authExpiredReason}). Re-authenticate this account.`
+        : "MiniMax token expired (HTTP 401). Re-authenticate this account.";
+    } else if (inCooldown) {
       const cdUntilMs = Number(acct.cooldownUntilMs);
       const remSec = Math.max(1, Math.ceil((cdUntilMs - Date.now()) / 1000));
       const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
