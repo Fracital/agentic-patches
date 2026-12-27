@@ -15,6 +15,36 @@ import {
   runGuardDaemon,
   uninstallGuardService,
 } from "../core/update-guard.mjs";
+import {
+  appendEfficiencyEntry,
+  applyAcceptedRulesToPrompt,
+  applyConfidenceDecay,
+  disableRule,
+  getEfficiencyStatus,
+  proposeRuleFromEntry,
+  readEfficiencyState,
+  recordUserCorrection,
+  rejectRule,
+  rollbackPromptBlock,
+  seedDefaultUserPreferences,
+} from "../core/efficiency-ledger.mjs";
+import {
+  computeAgentScorecard,
+  detectInefficienciesInTranscript,
+  parseTranscriptJsonl,
+  replaySessionAgainstRules,
+} from "../core/efficiency-detectors.mjs";
+import {
+  buildLiveSwarmRoster,
+  getAuditorStatus,
+  getOverseerStatus,
+  installAuditorService,
+  installOverseerService,
+  runBugAuditor,
+  runOverseerScan,
+  uninstallAuditorService,
+  uninstallOverseerService,
+} from "../core/efficiency-overseer.mjs";
 import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
 import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
@@ -43,6 +73,9 @@ Usage:
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check] [--force] [--antigravity-only] [--skip-mcp] [--install <dir>] [--isolated-patch-dir]
   agentic-patches guard <run|once|status|install-service|uninstall-service> [--install <dir>] [--isolated-patch-dir] [--skip-mcp] [--close-policy polite|wait|defer] [--poll-ms 5000] [--patch-check-ms 1800000] [--no-auto-update] [--no-relaunch]
+  agentic-patches efficiency <status|report|detect|propose|apply|reject|disable|rollback|seed|replay|preferences|decay> [--dry-run] [--json]
+  agentic-patches overseer <scan|dry-run|spawn|status|roster|install-service|uninstall-service> [--dry-run] [--json]
+  agentic-patches auditor <run|spawn|status|install-service|uninstall-service> [--dry-run] [--json] [--run-tests]
   agentic-patches mods [status|off|on|enable <id>|disable <id>]
 
   agentic-patches sticker list
@@ -590,6 +623,211 @@ async function cmdAccounts(argv) {
   throw new Error(`Unknown accounts subcommand: ${sub}`);
 }
 
+async function cmdEfficiency(argv) {
+  const sub = argv[0] || "status";
+  const rest = argv.slice(1);
+  const dryRun = rest.includes("--dry-run");
+  const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
+
+  if (sub === "status") {
+    console.log(JSON.stringify(getEfficiencyStatus({ configDir }), null, 2));
+    return 0;
+  }
+  if (sub === "report") {
+    const category = getFlagValue(rest, "--category") || "inefficiency";
+    const agentId = getFlagValue(rest, "--agent-id") || "manual";
+    const agentName = getFlagValue(rest, "--agent-name") || agentId;
+    const symptom = getFlagValue(rest, "--symptom") || rest.find((a) => !a.startsWith("-")) || "";
+    const evidence = getFlagValue(rest, "--evidence") || "reported via CLI";
+    const rootCause = getFlagValue(rest, "--root-cause") || "operator report";
+    const rule = getFlagValue(rest, "--rule") || symptom;
+    const res = appendEfficiencyEntry(
+      configDir,
+      { category, agentId, agentName, symptom, evidence, rootCause, rule, foldedIntoPrompt: false },
+      { dryRun }
+    );
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (sub === "detect") {
+    const transcriptPath = getFlagValue(rest, "--transcript") || rest.find((a) => !a.startsWith("-"));
+    if (!transcriptPath) throw new Error("Usage: agentic-patches efficiency detect --transcript <path> [--dry-run]");
+    const events = parseTranscriptJsonl(transcriptPath);
+    const agentId = getFlagValue(rest, "--agent-id") || path.basename(path.dirname(path.dirname(path.dirname(transcriptPath))));
+    const findings = detectInefficienciesInTranscript(events, { agentId });
+    const scorecard = computeAgentScorecard(agentId, events, findings);
+    if (!dryRun && rest.includes("--record")) {
+      for (const f of findings) {
+        appendEfficiencyEntry(configDir, { ...f, foldedIntoPrompt: false });
+        proposeRuleFromEntry(configDir, f);
+      }
+    }
+    console.log(JSON.stringify({ ok: true, dryRun, agentId, findingsCount: findings.length, scorecard, findings }, null, 2));
+    return 0;
+  }
+  if (sub === "propose") {
+    const category = getFlagValue(rest, "--category") || "inefficiency";
+    const rule = getFlagValue(rest, "--rule") || rest.find((a) => !a.startsWith("-"));
+    if (!rule) throw new Error("Usage: agentic-patches efficiency propose --rule <text> [--category <cat>] [--high-confidence] [--dry-run]");
+    const res = proposeRuleFromEntry(
+      configDir,
+      { category, rule, highConfidence: rest.includes("--high-confidence"), evidence: getFlagValue(rest, "--evidence") || "" },
+      { dryRun }
+    );
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (sub === "apply") {
+    const maxRulesRaw = getFlagValue(rest, "--max-rules");
+    const res = applyAcceptedRulesToPrompt(configDir, {
+      dryRun,
+      ...(maxRulesRaw ? { maxRules: Number(maxRulesRaw) } : {}),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (sub === "reject") {
+    const ruleId = rest.find((a) => !a.startsWith("-"));
+    if (!ruleId) throw new Error("Usage: agentic-patches efficiency reject <ruleId> [--reason <text>] [--dry-run]");
+    const res = rejectRule(configDir, ruleId, getFlagValue(rest, "--reason") || "", { dryRun });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "disable") {
+    const ruleId = rest.find((a) => !a.startsWith("-"));
+    if (!ruleId) throw new Error("Usage: agentic-patches efficiency disable <ruleId> [--reason <text>] [--dry-run]");
+    const res = disableRule(configDir, ruleId, getFlagValue(rest, "--reason") || "", { dryRun });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "rollback") {
+    const res = rollbackPromptBlock(configDir, {
+      dryRun,
+      snapshotPath: getFlagValue(rest, "--snapshot") || undefined,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "decay") {
+    const res = applyConfidenceDecay(configDir, { dryRun });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (sub === "seed") {
+    const prefRes = seedDefaultUserPreferences(configDir, { dryRun });
+    const transcriptPath = getFlagValue(rest, "--transcript");
+    let transcriptFindings = 0;
+    if (transcriptPath && fs.existsSync(transcriptPath)) {
+      const events = parseTranscriptJsonl(transcriptPath);
+      const findings = detectInefficienciesInTranscript(events, { agentId: "seed-session" });
+      transcriptFindings = findings.length;
+      if (!dryRun) {
+        for (const f of findings) {
+          appendEfficiencyEntry(configDir, { ...f, foldedIntoPrompt: false });
+          proposeRuleFromEntry(configDir, f);
+        }
+      }
+    }
+    const applyRes = rest.includes("--apply") ? applyAcceptedRulesToPrompt(configDir, { dryRun }) : null;
+    console.log(JSON.stringify({ ok: true, dryRun, preferences: prefRes, transcriptFindings, applied: applyRes }, null, 2));
+    return 0;
+  }
+  if (sub === "preferences") {
+    const raw = getFlagValue(rest, "--raw") || getFlagValue(rest, "--rule");
+    if (raw) {
+      const res = recordUserCorrection(
+        configDir,
+        {
+          source: getFlagValue(rest, "--source") || "cli",
+          rawCorrection: raw,
+          distilledPreference: getFlagValue(rest, "--distilled") || raw,
+        },
+        { dryRun, immediatePromote: rest.includes("--promote") }
+      );
+      console.log(JSON.stringify(res, null, 2));
+      return 0;
+    }
+    const state = readEfficiencyState(configDir);
+    console.log(JSON.stringify({ ok: true, preferences: state.preferences }, null, 2));
+    return 0;
+  }
+  if (sub === "replay") {
+    const transcriptPath = getFlagValue(rest, "--transcript") || rest.find((a) => !a.startsWith("-"));
+    if (!transcriptPath) throw new Error("Usage: agentic-patches efficiency replay --transcript <path>");
+    const events = parseTranscriptJsonl(transcriptPath);
+    const state = readEfficiencyState(configDir);
+    const res = replaySessionAgainstRules(events, state.rules);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown efficiency subcommand: ${sub}`);
+}
+
+async function cmdOverseer(argv) {
+  const sub = argv[0] || "status";
+  const rest = argv.slice(1);
+  const dryRun = sub === "dry-run" || rest.includes("--dry-run");
+  const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
+  const workspaceRoot = getFlagValue(rest, "--workspace") || process.cwd();
+
+  if (sub === "status") {
+    console.log(JSON.stringify(getOverseerStatus({ configDir }), null, 2));
+    return 0;
+  }
+  if (sub === "roster") {
+    console.log(JSON.stringify(buildLiveSwarmRoster({ configDir, writeSnapshot: !dryRun }), null, 2));
+    return 0;
+  }
+  if (sub === "scan" || sub === "dry-run" || sub === "spawn") {
+    const allowList = getFlagValues(rest, "--allow");
+    const denyList = getFlagValues(rest, "--deny");
+    const res = runOverseerScan({ configDir, workspaceRoot, allowList, denyList, dryRun });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "install-service") {
+    const scheduleMinutes = Number(getFlagValue(rest, "--minutes") || 5);
+    console.log(JSON.stringify(installOverseerService({ configDir, scheduleMinutes, dryRun }), null, 2));
+    return 0;
+  }
+  if (sub === "uninstall-service") {
+    console.log(JSON.stringify(uninstallOverseerService({ configDir, dryRun }), null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown overseer subcommand: ${sub}`);
+}
+
+async function cmdAuditor(argv) {
+  const sub = argv[0] || "status";
+  const rest = argv.slice(1);
+  const dryRun = rest.includes("--dry-run");
+  const configDir = getFlagValue(rest, "--config-dir") || getConfigDir();
+
+  if (sub === "status") {
+    console.log(JSON.stringify(getAuditorStatus({ configDir }), null, 2));
+    return 0;
+  }
+  if (sub === "run" || sub === "spawn") {
+    const res = runBugAuditor({
+      configDir,
+      dryRun,
+      runTests: rest.includes("--run-tests"),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "install-service") {
+    const scheduleMinutes = Number(getFlagValue(rest, "--minutes") || 15);
+    console.log(JSON.stringify(installAuditorService({ configDir, scheduleMinutes, dryRun }), null, 2));
+    return 0;
+  }
+  if (sub === "uninstall-service") {
+    console.log(JSON.stringify(uninstallAuditorService({ configDir, dryRun }), null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown auditor subcommand: ${sub}`);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
@@ -603,6 +841,9 @@ async function main() {
   if (cmd === "restore") return cmdRestore(rest);
   if (cmd === "update") return cmdUpdate(rest);
   if (cmd === "guard") return cmdGuard(rest);
+  if (cmd === "efficiency") return cmdEfficiency(rest);
+  if (cmd === "overseer") return cmdOverseer(rest);
+  if (cmd === "auditor") return cmdAuditor(rest);
   if (cmd === "mods" || cmd === "mod") return cmdMods(rest);
   if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
   if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);

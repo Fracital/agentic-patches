@@ -12180,6 +12180,40 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/efficiency/status") {
+      try {
+        const cfgDir =
+          process.env.AGENTIC_PATCHES_CONFIG_DIR ||
+          (process.platform === "win32"
+            ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "agentic-patches")
+            : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agentic-patches"));
+        const readJson = (name, fallback) => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(cfgDir, name), "utf8"));
+          } catch {
+            return fallback;
+          }
+        };
+        const effState = readJson("efficiency-state.json", { rules: [], scorecards: {} });
+        const swarmRoster = readJson("swarm-roster.json", { agents: [], recentEfficiencyFeed: [] });
+        const payload = {
+          ok: true,
+          activeRulesCount: (effState.rules || []).filter((r) => r.status === "accepted" && !r.prunedByBudget).length,
+          ruleCap: effState.ruleCap || 25,
+          lastPromptWriteBackAt: effState.lastPromptWriteBackAt || null,
+          lastAuditAt: effState.lastAuditAt || null,
+          lastTerminationAt: effState.lastTerminationAt || null,
+          swarmRoster,
+        };
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify(payload));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
     if (earlyPath === "/_agy/debug-errors") {
       await this.handleDebugErrorsApiRequest(earlyPath, req, res, reqBody);
       return;
