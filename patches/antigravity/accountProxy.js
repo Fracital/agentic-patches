@@ -184,7 +184,7 @@ const personaMod = new Proxy(
 const DEFAULT_CLOUD_CODE_UPSTREAM = "https://daily-cloudcode-pa.googleapis.com";
 const DEFAULT_API_SERVER_UPSTREAM = "https://generativelanguage.googleapis.com";
 const DEFAULT_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.42.0 (aidev_client; os_type=linux; arch=amd64)";
+const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.43.1 (aidev_client; os_type=linux; arch=amd64)";
 // Outside Linux's default ephemeral range (32768-60999) so persistent SSH language_server
 // processes keep a stable --cloud_code_endpoint across daemon restarts.
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
