@@ -137,6 +137,7 @@
 
   // Quick background swatches for fine-tuning workspace and shader base color.
   const BG_SWATCHES = Object.freeze([
+    Object.freeze({ name: "OLED Black", hex: "#000000" }),
     Object.freeze({ name: "Obsidian", hex: "#08080a" }),
     Object.freeze({ name: "Obsidian Plum", hex: "#05000a" }),
     Object.freeze({ name: "Midnight Navy", hex: "#0a1026" }),
@@ -179,6 +180,25 @@
       inputBg: "#0d0d10",
       inputFocusBg: "#16161b",
       border: "#26262e",
+    },
+    {
+      name: "oled",
+      label: "OLED Black",
+      description: "Pure #000000 true black surfaces with crisp white contrast and no grey wash.",
+      background: "#000000",
+      accent: "#ffffff",
+      fg: "#f5f5f5",
+      sidebar: "#000000",
+      card: "#000000",
+      secondary: "#0a0a0a",
+      muted: "#000000",
+      composerBg: "#000000",
+      inputBg: "#000000",
+      inputFocusBg: "#050505",
+      sidebarActive: "#121212",
+      hoverBg: "#121212",
+      selectedBg: "#161616",
+      border: "#1f1f1f",
     },
     {
       name: "tmobile-card",
@@ -662,6 +682,8 @@
 
   // Backward-compatible aliases for previously saved localStorage names.
   const PRESET_ALIASES = Object.freeze({
+    "oled-black": "oled",
+    "true-black": "oled",
     "nord-light": "nordlight",
     "tokyo-night": "tokyo",
     catppuccin: "mocha",

@@ -3826,10 +3826,674 @@
     return { ...config };
   }
 
+  const SURFACE_DEFS = [
+    {
+      id: "codeBlock",
+      label: "Code Blocks",
+      description: "Markdown fenced code blocks (<pre>)",
+      selectors: [
+        ":is(.prose, .markdown, article, main) pre",
+        ":is(.prose, .markdown, article, main) div:has(> pre)",
+      ],
+    },
+    {
+      id: "markdown",
+      label: "Markdown",
+      description: "Assistant prose, blockquotes, and tables",
+      selectors: [
+        ":is(.prose, .markdown)",
+        ":is(.prose, .markdown) blockquote",
+        ":is(.prose, .markdown) table",
+      ],
+    },
+    {
+      id: "userMessage",
+      label: "User Bubbles",
+      description: "Your sent message bubbles",
+      selectors: [
+        '[data-message-author="user"]',
+        '[data-testid*="user-message" i]',
+        '[class*="user-message" i]',
+        '[class*="userMessage" i]',
+      ],
+    },
+    {
+      id: "composer",
+      label: "Composer",
+      description: "Chat input box at the bottom",
+      selectors: [
+        ".surface-composer-card",
+        '[data-agy-role="composer"]',
+      ],
+    },
+    {
+      id: "sidebar",
+      label: "Sidebar",
+      description: "Left navigation and conversation list",
+      selectors: [
+        "aside",
+        "[data-agy-sidebar]",
+        ".sidebar",
+      ],
+    },
+    {
+      id: "cards",
+      label: "Tool & Diff Cards",
+      description: "Tool calls, diffs, and review cards",
+      selectors: [
+        '[data-testid*="tool" i]',
+        '[data-testid*="diff" i]',
+        '[class*="tool-call" i]',
+        '[class*="review-card" i]',
+        ".agy-review-card",
+      ],
+    },
+    {
+      id: "topBar",
+      label: "Top & Tab Bar",
+      description: "Window tabstrip and top header",
+      selectors: [
+        "#agy-tabstrip",
+        "header",
+        '[data-agy-role="topbar"]',
+      ],
+    },
+    {
+      id: "popovers",
+      label: "Dialogs & Panes",
+      description: "Modals, menus, dropdowns, and side panes",
+      selectors: [
+        '[role="dialog"]',
+        '[role="menu"]',
+        '[role="listbox"]',
+        "[data-agy-side-pane]",
+      ],
+    },
+  ];
+
+  const SURFACE_MODES = ["inherit", "color", "gradient", "wallpaper", "shader"];
+  const SURFACE_STYLE_ID = "agy-surface-styles";
+  const SURFACE_STORAGE_KEY = "agy_surface_backgrounds_v1";
+
+  const DEFAULT_SURFACE_ENTRY = {
+    mode: "inherit",
+    color: "#111118",
+    color2: "#2a1236",
+    gradientAngle: 135,
+    shaderId: "aurora",
+    mediaUrl: "",
+    mediaType: "image",
+    opacity: 0.88,
+    blur: 12,
+    borderColor: "",
+  };
+
+  function normSurfaceHex(val, fallback) {
+    const s = String(val || "").trim();
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+    return fallback;
+  }
+
+  function hexToRgbaStr(hex, alpha) {
+    const [r, g, b] = hexToRgb01(normSurfaceHex(hex, "#111118"));
+    const a = Math.max(0, Math.min(1, Number(alpha)));
+    return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${Number(a.toFixed(3))})`;
+  }
+
+  function normalizeSurfaceEntry(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const rawMode = String(src.mode || "inherit").trim().toLowerCase();
+    const mode = SURFACE_MODES.includes(rawMode) ? rawMode : "inherit";
+    const color = normSurfaceHex(src.color, DEFAULT_SURFACE_ENTRY.color);
+    const color2 = normSurfaceHex(src.color2, DEFAULT_SURFACE_ENTRY.color2);
+    const borderRaw = String(src.borderColor || "").trim();
+    const borderColor = /^#[0-9a-f]{6}$/i.test(borderRaw) ? borderRaw.toLowerCase() : "";
+    const angleNum = Number(src.gradientAngle);
+    const gradientAngle = Number.isFinite(angleNum)
+      ? Math.max(0, Math.min(360, Math.round(angleNum)))
+      : DEFAULT_SURFACE_ENTRY.gradientAngle;
+    const rawShader = String(src.shaderId || DEFAULT_SURFACE_ENTRY.shaderId).trim();
+    const validShader = OPTIONS.some((o) => o.id === rawShader && o.id !== "none" && o.id !== "custom-wallpaper");
+    const shaderId = validShader ? rawShader : DEFAULT_SURFACE_ENTRY.shaderId;
+    const mediaUrl = typeof src.mediaUrl === "string" ? src.mediaUrl.trim() : "";
+    const mediaType =
+      src.mediaType === "video" ||
+      /\.(mp4|webm|ogg)(\?|#|$)/i.test(mediaUrl) ||
+      mediaUrl.startsWith("data:video/")
+        ? "video"
+        : "image";
+    const opacityNum = Number(src.opacity);
+    const opacity = Number.isFinite(opacityNum)
+      ? Math.max(0, Math.min(1, Math.round(opacityNum * 100) / 100))
+      : DEFAULT_SURFACE_ENTRY.opacity;
+    const blurNum = Number(src.blur);
+    const blur = Number.isFinite(blurNum)
+      ? Math.max(0, Math.min(32, Math.round(blurNum)))
+      : DEFAULT_SURFACE_ENTRY.blur;
+    return {
+      mode,
+      color,
+      color2,
+      gradientAngle,
+      shaderId,
+      mediaUrl,
+      mediaType,
+      opacity,
+      blur,
+      borderColor,
+    };
+  }
+
+  function normalizeSurfaceConfigMap(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const out = {};
+    for (const def of SURFACE_DEFS) {
+      out[def.id] = normalizeSurfaceEntry(src[def.id]);
+    }
+    return out;
+  }
+
+  function buildSurfaceCss(surfacesMap) {
+    const map = normalizeSurfaceConfigMap(surfacesMap);
+    const blocks = [];
+    for (const def of SURFACE_DEFS) {
+      const entry = map[def.id];
+      if (!entry || entry.mode === "inherit") continue;
+      const scoped = def.selectors.map((sel) =>
+        def.id === "popovers"
+          ? `${sel}:not(#agy-appearance-panel)`
+          : `${sel}:not(#agy-appearance-panel):not(#agy-appearance-panel *)`
+      );
+      const selList = scoped.join(",\n");
+      const rules = [];
+      if (entry.mode === "color") {
+        rules.push(`background-color: ${hexToRgbaStr(entry.color, entry.opacity)} !important;`);
+        rules.push(`background-image: none !important;`);
+      } else if (entry.mode === "gradient") {
+        const c1 = hexToRgbaStr(entry.color, entry.opacity);
+        const c2 = hexToRgbaStr(entry.color2, entry.opacity);
+        rules.push(`background: linear-gradient(${entry.gradientAngle}deg, ${c1}, ${c2}) !important;`);
+      } else if (entry.mode === "wallpaper" && entry.mediaType !== "video" && entry.mediaUrl) {
+        const dim = Math.max(0, Math.min(0.95, 1 - entry.opacity));
+        const escUrl = entry.mediaUrl.replace(/["\\]/g, "\\$&");
+        const tint = hexToRgbaStr(entry.color, dim);
+        rules.push(`background-image: linear-gradient(${tint}, ${tint}), url("${escUrl}") !important;`);
+        rules.push(`background-size: cover !important;`);
+        rules.push(`background-position: center !important;`);
+        rules.push(`background-repeat: no-repeat !important;`);
+      } else if (entry.mode === "shader" || (entry.mode === "wallpaper" && entry.mediaType === "video")) {
+        const baseAlpha = Math.min(entry.opacity, 0.35);
+        rules.push(`position: relative !important;`);
+        rules.push(`isolation: isolate !important;`);
+        rules.push(`overflow: hidden !important;`);
+        rules.push(`background-color: ${hexToRgbaStr(entry.color, baseAlpha)} !important;`);
+      }
+      if (entry.blur > 0) {
+        rules.push(`backdrop-filter: blur(${entry.blur}px) !important;`);
+        rules.push(`-webkit-backdrop-filter: blur(${entry.blur}px) !important;`);
+      }
+      if (entry.borderColor) {
+        rules.push(`border-color: ${entry.borderColor} !important;`);
+      }
+      if (rules.length > 0) {
+        blocks.push(`/* surface:${def.id} (${entry.mode}) */\n${selList} {\n  ${rules.join("\n  ")}\n}`);
+      }
+      if (entry.mode === "shader" || (entry.mode === "wallpaper" && entry.mediaType === "video")) {
+        const childSel = scoped.map((s) => `${s} > :not(.agy-surf-fx-layer)`).join(",\n");
+        blocks.push(`${childSel} {\n  position: relative;\n  z-index: 1;\n}`);
+      }
+    }
+    return blocks.join("\n\n");
+  }
+
+  function createSurfaceEngine() {
+    let surfaceCfg = normalizeSurfaceConfigMap({});
+    const surfListeners = new Set();
+    let styleTag = null;
+    let mutObs = null;
+    let io = null;
+    let mutTimer = null;
+    let rafId = null;
+    let lastDrawMs = 0;
+    const mountedLayers = new Map(); // element -> { surfaceId, layerEl, canvasEl, videoEl, mode, key }
+    const visibleCanvases = new Set();
+
+    // Shared offscreen WebGL blitter (1 context for all surface shaders).
+    let offCanvas = null;
+    let offGl = null;
+    let offQuadBuf = null;
+    const glPrograms = new Map();
+    const OFF_W = 320;
+    const OFF_H = 200;
+
+    try {
+      const saved = window.localStorage?.getItem(SURFACE_STORAGE_KEY);
+      if (saved) surfaceCfg = normalizeSurfaceConfigMap(JSON.parse(saved));
+    } catch {}
+
+    function ensureStyleEl() {
+      if (styleTag && styleTag.isConnected) return styleTag;
+      if (typeof document === "undefined" || !document.head) return null;
+      const existing = document.getElementById(SURFACE_STYLE_ID);
+      if (existing) {
+        styleTag = existing;
+        return styleTag;
+      }
+      const el = document.createElement("style");
+      el.id = SURFACE_STYLE_ID;
+      document.head.appendChild(el);
+      styleTag = el;
+      return styleTag;
+    }
+
+    function applyStyleCss() {
+      const el = ensureStyleEl();
+      if (!el) return;
+      el.textContent = buildSurfaceCss(surfaceCfg);
+    }
+
+    function ensureOffscreenGl() {
+      if (offGl) return offGl;
+      if (typeof document === "undefined") return null;
+      try {
+        offCanvas = document.createElement("canvas");
+        offCanvas.width = OFF_W;
+        offCanvas.height = OFF_H;
+        const gl = offCanvas.getContext("webgl", {
+          alpha: false,
+          antialias: false,
+          preserveDrawingBuffer: true,
+        });
+        if (!gl) return null;
+        offQuadBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, offQuadBuf);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+          gl.STATIC_DRAW
+        );
+        offGl = gl;
+        return gl;
+      } catch {
+        return null;
+      }
+    }
+
+    function compileSurfaceProgram(gl, shaderKey) {
+      if (glPrograms.has(shaderKey)) return glPrograms.get(shaderKey);
+      const fragBody = SHADERS[shaderKey] || SHADERS.aurora;
+      if (!fragBody) return null;
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          gl.deleteShader(s);
+          return null;
+        }
+        return s;
+      };
+      const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
+      const fs = compile(gl.FRAGMENT_SHADER, fragBody);
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        glPrograms.set(shaderKey, null);
+        return null;
+      }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        glPrograms.set(shaderKey, null);
+        return null;
+      }
+      const entry = {
+        prog,
+        aPos: gl.getAttribLocation(prog, "a_pos"),
+        uRes: gl.getUniformLocation(prog, "u_res"),
+        uTime: gl.getUniformLocation(prog, "u_time"),
+        uMouse: gl.getUniformLocation(prog, "u_mouse"),
+        uPointer: gl.getUniformLocation(prog, "u_pointer_strength"),
+        uC1: gl.getUniformLocation(prog, "u_c1"),
+        uC2: gl.getUniformLocation(prog, "u_c2"),
+        uC3: gl.getUniformLocation(prog, "u_c3"),
+        uBg: gl.getUniformLocation(prog, "u_bg"),
+        uRibbon: gl.getUniformLocation(prog, "u_ribbon"),
+        uParam: gl.getUniformLocation(prog, "u_param"),
+      };
+      glPrograms.set(shaderKey, entry);
+      return entry;
+    }
+
+    function renderShaderFrame(nowMs) {
+      rafId = null;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (visibleCanvases.size === 0) return;
+      if (nowMs - lastDrawMs < 33) {
+        rafId = requestAnimationFrame(renderShaderFrame);
+        return;
+      }
+      lastDrawMs = nowMs;
+      const t = nowMs * 0.001;
+      const gl = ensureOffscreenGl();
+      const grouped = new Map();
+      for (const info of visibleCanvases) {
+        const entry = surfaceCfg[info.surfaceId];
+        if (!entry || entry.mode !== "shader") continue;
+        const opt = getOption(entry.shaderId);
+        const key = `${opt.shader}|${entry.color}|${entry.color2}`;
+        let list = grouped.get(key);
+        if (!list) {
+          list = { opt, entry, targets: [] };
+          grouped.set(key, list);
+        }
+        list.targets.push(info);
+      }
+
+      for (const group of grouped.values()) {
+        const { opt, entry, targets } = group;
+        const progInfo = gl && !opt.shader.startsWith("2d-") ? compileSurfaceProgram(gl, opt.shader) : null;
+        if (progInfo && gl) {
+          const c1 = hexToRgb01(entry.color2);
+          const c2 = hexToRgb01(entry.color2);
+          const bg = hexToRgb01(entry.color);
+          const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
+          gl.viewport(0, 0, OFF_W, OFF_H);
+          gl.useProgram(progInfo.prog);
+          gl.bindBuffer(gl.ARRAY_BUFFER, offQuadBuf);
+          if (progInfo.aPos >= 0) {
+            gl.enableVertexAttribArray(progInfo.aPos);
+            gl.vertexAttribPointer(progInfo.aPos, 2, gl.FLOAT, false, 0, 0);
+          }
+          if (progInfo.uRes) gl.uniform2f(progInfo.uRes, OFF_W, OFF_H);
+          if (progInfo.uTime) gl.uniform1f(progInfo.uTime, t);
+          if (progInfo.uMouse) gl.uniform2f(progInfo.uMouse, 0.5, 0.5);
+          if (progInfo.uPointer) gl.uniform1f(progInfo.uPointer, 0.0);
+          if (progInfo.uC1) gl.uniform3f(progInfo.uC1, c1[0], c1[1], c1[2]);
+          if (progInfo.uC2) gl.uniform3f(progInfo.uC2, c2[0], c2[1], c2[2]);
+          if (progInfo.uC3) gl.uniform3f(progInfo.uC3, c2[0], c2[1], c2[2]);
+          if (progInfo.uBg) gl.uniform3f(progInfo.uBg, bg[0], bg[1], bg[2]);
+          if (progInfo.uRibbon) gl.uniform3f(progInfo.uRibbon, c2[0], c2[1], c2[2]);
+          if (progInfo.uParam) gl.uniform3f(progInfo.uParam, param[0], param[1], param[2]);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
+        for (const info of targets) {
+          const cv = info.canvasEl;
+          if (!cv || !cv.isConnected) continue;
+          const ctx = cv.getContext("2d");
+          if (!ctx) continue;
+          ctx.clearRect(0, 0, cv.width, cv.height);
+          ctx.globalAlpha = Math.max(0, Math.min(1, entry.opacity));
+          if (progInfo && offCanvas) {
+            ctx.drawImage(offCanvas, 0, 0, cv.width, cv.height);
+          } else {
+            const ang = (t * 0.4) % (Math.PI * 2);
+            const x1 = cv.width * (0.5 + 0.45 * Math.cos(ang));
+            const y1 = cv.height * (0.5 + 0.45 * Math.sin(ang));
+            const g = ctx.createLinearGradient(0, 0, x1, y1);
+            g.addColorStop(0, entry.color);
+            g.addColorStop(1, entry.color2);
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, cv.width, cv.height);
+          }
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      if (visibleCanvases.size > 0 && !(typeof document !== "undefined" && document.hidden)) {
+        rafId = requestAnimationFrame(renderShaderFrame);
+      }
+    }
+
+    function ensureLoop() {
+      if (rafId != null) return;
+      if (visibleCanvases.size === 0) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof requestAnimationFrame !== "function") return;
+      rafId = requestAnimationFrame(renderShaderFrame);
+    }
+
+    function stopSurfaceLoop() {
+      if (rafId != null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+    }
+
+    function unmountLayer(el) {
+      const info = mountedLayers.get(el);
+      if (!info) return;
+      if (info.canvasEl) {
+        if (io) {
+          try { io.unobserve(info.canvasEl); } catch {}
+        }
+        visibleCanvases.delete(info);
+      }
+      if (info.layerEl && info.layerEl.parentElement) {
+        info.layerEl.remove();
+      }
+      mountedLayers.delete(el);
+    }
+
+    function syncLayers() {
+      if (typeof document === "undefined") return;
+      const wanted = new Map();
+      let needObserver = false;
+      for (const def of SURFACE_DEFS) {
+        const entry = surfaceCfg[def.id];
+        const needsLayer =
+          entry.mode === "shader" ||
+          (entry.mode === "wallpaper" && entry.mediaType === "video" && Boolean(entry.mediaUrl));
+        if (!needsLayer) continue;
+        needObserver = true;
+        const nodes = document.querySelectorAll(def.selectors.join(", "));
+        for (const el of nodes) {
+          if (!(el instanceof HTMLElement)) continue;
+          if (el.id === "agy-appearance-panel" || el.closest("#agy-appearance-panel")) continue;
+          if (el.classList.contains("agy-surf-fx-layer")) continue;
+          wanted.set(el, { def, entry });
+        }
+      }
+
+      for (const el of Array.from(mountedLayers.keys())) {
+        if (!wanted.has(el) || !el.isConnected) {
+          unmountLayer(el);
+        }
+      }
+
+      if (needObserver && !io && typeof IntersectionObserver === "function") {
+        io = new IntersectionObserver((entries) => {
+          for (const ev of entries) {
+            const canvas = ev.target;
+            const info = canvas.__agySurfInfo;
+            if (!info) continue;
+            if (ev.isIntersecting) visibleCanvases.add(info);
+            else visibleCanvases.delete(info);
+          }
+          ensureLoop();
+        });
+      }
+
+      for (const [el, { def, entry }] of wanted.entries()) {
+        const key = `${def.id}|${entry.mode}|${entry.shaderId}|${entry.mediaUrl}|${entry.color}|${entry.color2}`;
+        const existing = mountedLayers.get(el);
+        if (existing && existing.key === key && existing.layerEl.isConnected) {
+          if (existing.videoEl) existing.videoEl.style.opacity = String(entry.opacity);
+          continue;
+        }
+        if (existing) unmountLayer(el);
+
+        const layer = document.createElement("div");
+        layer.className = "agy-surf-fx-layer";
+        layer.setAttribute("aria-hidden", "true");
+        const info = { surfaceId: def.id, layerEl: layer, canvasEl: null, videoEl: null, mode: entry.mode, key };
+
+        if (entry.mode === "shader") {
+          const cv = document.createElement("canvas");
+          cv.className = "agy-surf-fx-canvas";
+          cv.width = OFF_W;
+          cv.height = OFF_H;
+          cv.__agySurfInfo = info;
+          layer.appendChild(cv);
+          info.canvasEl = cv;
+          el.prepend(layer);
+          mountedLayers.set(el, info);
+          if (io) {
+            try { io.observe(cv); } catch { visibleCanvases.add(info); }
+          } else {
+            visibleCanvases.add(info);
+          }
+        } else if (entry.mode === "wallpaper" && entry.mediaType === "video") {
+          const vid = document.createElement("video");
+          vid.className = "agy-surf-fx-video";
+          vid.src = entry.mediaUrl;
+          vid.autoplay = true;
+          vid.loop = true;
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.style.opacity = String(entry.opacity);
+          layer.appendChild(vid);
+          info.videoEl = vid;
+          el.prepend(layer);
+          mountedLayers.set(el, info);
+          vid.play?.().catch?.(() => {});
+        }
+      }
+
+      if (visibleCanvases.size > 0) ensureLoop();
+      else stopSurfaceLoop();
+
+      if (needObserver && !mutObs && typeof MutationObserver === "function" && document.body) {
+        mutObs = new MutationObserver(() => {
+          if (mutTimer) return;
+          mutTimer = setTimeout(() => {
+            mutTimer = null;
+            syncLayers();
+          }, 150);
+        });
+        mutObs.observe(document.body, { childList: true, subtree: true });
+      }
+    }
+
+    function persistCfg() {
+      try {
+        window.localStorage?.setItem(SURFACE_STORAGE_KEY, JSON.stringify(surfaceCfg));
+      } catch {}
+    }
+
+    function emitChange() {
+      const snap = normalizeSurfaceConfigMap(surfaceCfg);
+      for (const cb of surfListeners) {
+        try { cb(snap); } catch {}
+      }
+    }
+
+    function setAll(nextRaw, opts = {}) {
+      surfaceCfg = normalizeSurfaceConfigMap(nextRaw);
+      if (opts.persist !== false) persistCfg();
+      applyStyleCss();
+      syncLayers();
+      emitChange();
+      return normalizeSurfaceConfigMap(surfaceCfg);
+    }
+
+    function setSurface(surfaceId, partial, opts = {}) {
+      if (!SURFACE_DEFS.some((d) => d.id === surfaceId)) {
+        return normalizeSurfaceConfigMap(surfaceCfg);
+      }
+      const next = { ...surfaceCfg };
+      next[surfaceId] = normalizeSurfaceEntry({ ...surfaceCfg[surfaceId], ...(partial || {}) });
+      return setAll(next, opts);
+    }
+
+    function resetSurface(surfaceId, opts = {}) {
+      return setSurface(surfaceId, { ...DEFAULT_SURFACE_ENTRY }, opts);
+    }
+
+    function resetAll(opts = {}) {
+      return setAll({}, opts);
+    }
+
+    function destroy() {
+      stopSurfaceLoop();
+      if (mutTimer) {
+        clearTimeout(mutTimer);
+        mutTimer = null;
+      }
+      if (mutObs) {
+        try { mutObs.disconnect(); } catch {}
+        mutObs = null;
+      }
+      for (const el of Array.from(mountedLayers.keys())) {
+        unmountLayer(el);
+      }
+      if (io) {
+        try { io.disconnect(); } catch {}
+        io = null;
+      }
+      if (offGl) {
+        for (const p of glPrograms.values()) {
+          if (p && p.prog) {
+            try { offGl.deleteProgram(p.prog); } catch {}
+          }
+        }
+        glPrograms.clear();
+        if (offQuadBuf) {
+          try { offGl.deleteBuffer(offQuadBuf); } catch {}
+          offQuadBuf = null;
+        }
+        offGl = null;
+      }
+      offCanvas = null;
+      if (styleTag) {
+        styleTag.remove();
+        styleTag = null;
+      }
+    }
+
+    // Apply immediately on boot.
+    applyStyleCss();
+    if (typeof document !== "undefined") {
+      syncLayers();
+    }
+
+    return {
+      getConfig: () => normalizeSurfaceConfigMap(surfaceCfg),
+      setConfig: setAll,
+      setSurface,
+      resetSurface,
+      resetAll,
+      hydrateConfig: (raw, opts = {}) => setAll(raw, { ...opts, persist: false }),
+      refresh: () => {
+        applyStyleCss();
+        syncLayers();
+      },
+      destroy,
+      onChange: (cb) => {
+        if (typeof cb !== "function") return () => {};
+        surfListeners.add(cb);
+        return () => surfListeners.delete(cb);
+      },
+    };
+  }
+
+  const surfaceEngine = createSurfaceEngine();
+
   window.__agyBackgrounds = {
     OPTIONS,
     TIERS,
     POINTER_MODES,
+    SURFACE_DEFS,
+    normalizeSurfaceEntry,
+    normalizeSurfaceConfigMap,
+    buildSurfaceCss,
+    surfaceEngine,
     getConfig: () => ({ ...config }),
     isPaused,
     pauseFor,
@@ -3913,6 +4577,7 @@
       unsubWinVis = null;
     }
     destroyRenderers();
+    try { surfaceEngine.destroy(); } catch {}
     if (hostEl) {
       hostEl.remove();
       hostEl = null;

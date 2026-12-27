@@ -2607,10 +2607,67 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
       pendingNewThreadVariant = lPending || rPending || null;
     }
 
+    const mergedOrchThreads = {};
+    const applyOrchThreadMap = (src) => {
+      if (!src || typeof src !== "object" || Array.isArray(src)) return;
+      for (const [k, v] of Object.entries(src)) {
+        const key = String(k || "").trim().toLowerCase();
+        if (!key || !v || typeof v !== "object") continue;
+        const prev = mergedOrchThreads[key];
+        const prevTs = Number(prev?.updatedAtMs || 0);
+        const nextTs = Number(v.updatedAtMs || 0);
+        const av = typeof v.activeVariantId === "string" ? v.activeVariantId.trim() : "";
+        const shouldTake =
+          !prev ||
+          nextTs > prevTs ||
+          (nextTs === prevTs && (Boolean(av) || !prev.activeVariantId));
+        if (shouldTake) {
+          mergedOrchThreads[key] = {
+            activeVariantId: av,
+            thinkingLevel: av && typeof v.thinkingLevel === "string" ? v.thinkingLevel.trim() : "",
+            updatedAtMs: nextTs || prevTs || Date.now(),
+          };
+        }
+      }
+    };
+    applyOrchThreadMap(rPm?.orchestratorThreadVariants);
+    applyOrchThreadMap(lPm?.orchestratorThreadVariants);
+
+    const orchThreadEntries = Object.entries(mergedOrchThreads);
+    const prunedOrchThreads =
+      orchThreadEntries.length > 200
+        ? Object.fromEntries(
+            orchThreadEntries
+              .sort((a, b) => (Number(b[1]?.updatedAtMs) || 0) - (Number(a[1]?.updatedAtMs) || 0))
+              .slice(0, 200)
+          )
+        : mergedOrchThreads;
+
+    const rOrchPending =
+      rPm?.pendingNewThreadOrchestratorVariant && typeof rPm.pendingNewThreadOrchestratorVariant === "object"
+        ? rPm.pendingNewThreadOrchestratorVariant
+        : null;
+    const lOrchPending =
+      lPm?.pendingNewThreadOrchestratorVariant && typeof lPm.pendingNewThreadOrchestratorVariant === "object"
+        ? lPm.pendingNewThreadOrchestratorVariant
+        : null;
+    let pendingNewThreadOrchestratorVariant = null;
+    if (rOrchPending && lOrchPending) {
+      const lTs = Number(lOrchPending.updatedAtMs || 0);
+      const rTs = Number(rOrchPending.updatedAtMs || 0);
+      if (lTs > rTs) pendingNewThreadOrchestratorVariant = lOrchPending;
+      else if (rTs > lTs) pendingNewThreadOrchestratorVariant = rOrchPending;
+      else pendingNewThreadOrchestratorVariant = lOrchPending.activeVariantId ? lOrchPending : rOrchPending.activeVariantId ? rOrchPending : lOrchPending;
+    } else {
+      pendingNewThreadOrchestratorVariant = lOrchPending || rOrchPending || null;
+    }
+
     return {
       threadVariants: prunedThreads,
+      orchestratorThreadVariants: prunedOrchThreads,
       personaBaseModels,
       pendingNewThreadVariant,
+      pendingNewThreadOrchestratorVariant,
     };
   };
 

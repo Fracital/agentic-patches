@@ -18,6 +18,7 @@ const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
 const freebuffProvider = require("./freebuffProvider.js");
 const realBrowserAuth = require("./realBrowserAuth.js");
+const systemPromptPreamble = require("./systemPromptPreamble.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedCosBridge = null;
@@ -12201,6 +12202,17 @@ class AccountProxyManager {
           ? parseExplicitPersonaSpec(requestModelStr)
           : null;
       const isUtilityOrWorker = !explicitPersonaSpec && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
+      if (parsedReqObj && !isUtilityOrWorker) {
+        const preambleRes = systemPromptPreamble.injectAgenticSystemPromptPreambleToGeminiBody(reqBody, {
+          parsed: parsedReqObj,
+        });
+        if (preambleRes.changed) {
+          reqBody = preambleRes.body;
+          parsedReqObj = preambleRes.parsed;
+          parsedGenerateObj = parsedReqObj;
+          bodyWasRewritten = true;
+        }
+      }
       const requestRole = /orchestrator/i.test(cleanRequestModel) ||
         (!isUtilityOrWorker && cleanRequestModel !== "gemini-flash-worker-agy" && isNativeOrchestratorPlanTurn(parsedReqObj))
         ? "planner"
@@ -12309,11 +12321,18 @@ class AccountProxyManager {
         !resolvedActiveVariantId &&
         isPlannerTurn &&
         !Object.prototype.hasOwnProperty.call(pSettings.orchestratorThreadVariants || {}, conversationId) &&
-        pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
+        (pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId ||
+          this.getPinnedOrchestratorModel("")?.activeVariantId)
       ) {
-        const pendingOrch = pSettings.pendingNewThreadOrchestratorVariant;
+        const pendingOrch =
+          pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
+            ? pSettings.pendingNewThreadOrchestratorVariant
+            : this.getPinnedOrchestratorModel("");
         const pendingOrchAgeMs = Date.now() - Number(pendingOrch.updatedAtMs || 0);
-        if (!Number.isFinite(pendingOrchAgeMs) || pendingOrchAgeMs > 120_000 || pendingOrchAgeMs < 0) {
+        // Match the 10-minute pending TTL used by getPersonaSettings and live.js so a new
+        // orchestrator thread does not silently fall back to native Gemini after 2 minutes.
+        if (!Number.isFinite(pendingOrchAgeMs) || pendingOrchAgeMs > 10 * 60_000 || pendingOrchAgeMs < 0) {
+          this.clearPinnedOrchestratorModel("");
           this.saveAgenticConfig({ personaMod: { pendingNewThreadOrchestratorVariant: null } });
         } else {
           const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
@@ -12323,6 +12342,7 @@ class AccountProxyManager {
             resolvedActiveVariantId = pendingOrch.activeVariantId;
             resolvedThinkingLevel = pendingOrch.thinkingLevel || "";
             this.setPinnedOrchestratorModel(conversationId, resolvedActiveVariantId, resolvedThinkingLevel);
+            this.clearPinnedOrchestratorModel("");
             const nextOrchThreads = {
               ...(pSettings.orchestratorThreadVariants || {}),
               [conversationId]: {
@@ -12350,7 +12370,7 @@ class AccountProxyManager {
       ) {
         const pendingVar = pSettings.pendingNewThreadVariant;
         const pendingVarAgeMs = Date.now() - Number(pendingVar.updatedAtMs || 0);
-        if (!Number.isFinite(pendingVarAgeMs) || pendingVarAgeMs > 120_000 || pendingVarAgeMs < 0) {
+        if (!Number.isFinite(pendingVarAgeMs) || pendingVarAgeMs > 10 * 60_000 || pendingVarAgeMs < 0) {
           this.saveAgenticConfig({ personaMod: { pendingNewThreadVariant: null } });
         } else {
           const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
@@ -19737,6 +19757,13 @@ module.exports = {
   applySystemPromptOverrides,
   applySystemPromptOverridesToGeminiBody,
   mutateSystemPromptsStore,
+  AGENT_MISTAKES_LEDGER_FILENAME: systemPromptPreamble.AGENT_MISTAKES_LEDGER_FILENAME,
+  AGENTIC_PREAMBLE_MARKER: systemPromptPreamble.AGENTIC_PREAMBLE_MARKER,
+  AGENTIC_SYSTEM_PROMPT_PREAMBLE: systemPromptPreamble.AGENTIC_SYSTEM_PROMPT_PREAMBLE,
+  buildAgenticSystemPromptPreamble: systemPromptPreamble.buildAgenticSystemPromptPreamble,
+  injectAgenticSystemPromptPreamble: systemPromptPreamble.injectAgenticSystemPromptPreamble,
+  injectAgenticSystemPromptPreambleToGeminiBody:
+    systemPromptPreamble.injectAgenticSystemPromptPreambleToGeminiBody,
   formatAgyTimingHeader,
   hedgeFirstSuccess,
   AVAILABLE_MODELS_HEDGE_STAGGER_MS,
