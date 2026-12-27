@@ -98,6 +98,14 @@ test("injected system prompt contains mistakes ledger, operating persona, sticke
   assert.match(prompt, /Never build fake apps/i, "must include never-build-fake-apps rule");
   assert.match(prompt, /Never invoke npm/i, "must include never-invoke-npm rule");
   assert.match(prompt, /Swarm board discipline/i, "must include swarm board discipline");
+  assert.match(prompt, /### Worker policing \(always active\)/, "must include always-active worker policing section");
+  assert.match(prompt, /900000/, "must specify maxElapsedMs threshold");
+  assert.match(prompt, /180000/, "must specify maxSilentMs threshold");
+  assert.match(prompt, /90000/, "must specify maxNoToolCallsMs threshold");
+  assert.match(prompt, /60000/, "must specify maxIdleUnfinishedMs threshold");
+  assert.match(prompt, /Policer/, "must name Policer subagent");
+  assert.match(prompt, /manage_subagents/, "must include manage_subagents kill path");
+  assert.match(prompt, /swarm\{action: "kill"/, "must include swarm kill path");
   assert.match(prompt, /Authorization boundary/i, "must include authorization boundary");
   assert.match(prompt, /named approver/i, "must require named approver for third-party scope");
   assert.match(prompt, /rules of engagement/i, "must require rules of engagement for third-party scope");

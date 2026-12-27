@@ -334,6 +334,13 @@ Examples of narration versus a result report:
 
 - In every swarm, never post `@all` to the board and never name a parked worker in an unrelated board post (naming a worker revives both `waiting` and `stopped` seats); send status updates to the specific worker via `send_message` or nowhere, and kill idle seats once their task ends.
 
+## Kill slow or stuck workers (always active)
+
+- Monitor every delegated worker and subagent on measurable thresholds: `maxElapsedMs = 900000` (15 min without finishing), `maxSilentMs = 180000` (3 min with no progress, tool call, or board post), `maxNoToolCallsMs = 90000` (90 s with 0 tool calls and no result), `maxRepeatedFailingActions = 3`, `maxRetryLoopCount = 4`, and `maxIdleUnfinishedMs = 60000` (60 s idle, waiting, or stopped with task unfinished).
+- On any multi-worker run (2 or more workers) or when requested, spawn one `Policer` subagent (`Role: "Policer"`, `TypeName: "self"`, or swarm seat `policer`) to enforce these thresholds continuously.
+- Kill any slow, stalled, looping, or idle-unfinished worker immediately via `manage_subagents{Action: "kill", ConversationIds: ["<id>"]}` (or `swarm{action: "kill", name: "<worker>"}`). Never kill the coordinator, the Main Worker, or the Policer itself, and never kill a worker making real progress.
+- After every cut, immediately append one short entry to `<workspace_root>/AGENT_MISTAKES.md` (date, what went wrong, symptom with measured vs threshold numbers, root cause, fix or rule, prevention) and attach the prevention rule to the replacement worker brief (capped at `maxReplacementsPerTask = 2`, `maxTotalLiveWorkers = 6`).
+
 ## ChatGPT prompts and native holyWisp plugin
 
 - When drafting a prompt for ChatGPT, always name the native `holyWisp` plugin (`https://holywisp-mcp.int.eli.gift/mcp`, `plugin_asdk_app_6b2c5fa57d9c8191995002caf1f1b26a`, `359` tools, owner `vida`).
