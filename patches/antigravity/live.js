@@ -10901,9 +10901,19 @@
       const idx = candidates.indexOf(lastWorkingPersonaProxyBase);
       if (idx > 0) candidates.unshift(candidates.splice(idx, 1)[0]);
     }
+    const fetchHeaders = {};
+    if (opts.body) fetchHeaders["Content-Type"] = "application/json";
+    if (
+      (apiPath === "/_agy/ask-user" || apiPath.startsWith("/_agy/ask-user/")) &&
+      typeof window !== "undefined" &&
+      typeof window.__agyAskUserAuthToken === "string" &&
+      window.__agyAskUserAuthToken.trim()
+    ) {
+      fetchHeaders["x-agy-ask-user-token"] = window.__agyAskUserAuthToken.trim();
+    }
     const fetchInit = {
       method: opts.method || "GET",
-      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      headers: Object.keys(fetchHeaders).length > 0 ? fetchHeaders : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     };
     const baseTimeoutMs =

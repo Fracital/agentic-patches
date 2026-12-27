@@ -1457,6 +1457,11 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
         return { ok: true, clickedId };
       }
       if (provider === "__agy_proxy_api__") {
+        const reqApiPath = typeof opts?.apiPath === "string" ? opts.apiPath.trim() : "";
+        if (reqApiPath === "/_agy/ask-user" || reqApiPath.startsWith("/_agy/ask-user/")) {
+          const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
+          return forwardProxyApiHttp(port, opts || {});
+        }
         const orig = globalThis.__agyOrigListProviderModelsHandler;
         if (typeof orig === "function" && orig.__agySupportsProxyApi === true) {
           return orig(event, provider, opts);
@@ -2051,6 +2056,100 @@ if (typeof process !== "undefined" && process.versions?.electron) {
   try {
     installRemoteTransientReconnectGuard(findCachedModuleBySuffix("/remote/remoteManager.js"));
   } catch {}
+let swarmIframePatcherInstalled = false;
+
+function readSwarmIframeCss(cssPathOverride = "") {
+  const candidates = [
+    cssPathOverride,
+    path.join(__dirname, "swarm.css"),
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const css = fs.readFileSync(p, "utf8");
+        if (css && css.trim()) return css;
+      }
+    } catch {}
+  }
+  return "";
+}
+
+async function injectSwarmCssIntoPluginFrames(wc, cssPathOverride = "") {
+  if (!wc || wc.isDestroyed?.()) return 0;
+  const frames = wc.mainFrame?.framesInSubtree;
+  if (!Array.isArray(frames) || frames.length === 0) return 0;
+  const css = readSwarmIframeCss(cssPathOverride);
+  if (!css) return 0;
+  const injectScript = `(() => {
+    try {
+      if (!document.querySelector('#board[data-testid="swarm-board"]')) return false;
+      let st = document.getElementById('agy-swarm-fix');
+      if (!st) {
+        st = document.createElement('style');
+        st.id = 'agy-swarm-fix';
+        (document.head || document.documentElement).appendChild(st);
+      }
+      st.textContent = ${JSON.stringify(css)};
+      return true;
+    } catch { return false; }
+  })()`;
+  let injected = 0;
+  for (const frame of frames) {
+    if (!frame || typeof frame.executeJavaScript !== "function") continue;
+    const url = String(frame.url || "");
+    if (!url.startsWith("plugin://")) continue;
+    try {
+      const ok = await frame.executeJavaScript(injectScript, true);
+      if (ok) injected += 1;
+    } catch {}
+  }
+  return injected;
+}
+
+function attachSwarmIframeListener(wc, cssPathOverride = "") {
+  if (!wc || wc.isDestroyed?.() || typeof wc.on !== "function") return;
+  if (wc.__agySwarmIframeListenerBound) return;
+  wc.__agySwarmIframeListenerBound = true;
+  const onFrameLoad = () => {
+    void injectSwarmCssIntoPluginFrames(wc, cssPathOverride);
+  };
+  wc.on("did-frame-finish-load", onFrameLoad);
+  wc.on("dom-ready", onFrameLoad);
+  wc.once?.("destroyed", () => {
+    try {
+      wc.off?.("did-frame-finish-load", onFrameLoad);
+      wc.off?.("dom-ready", onFrameLoad);
+    } catch {}
+  });
+  onFrameLoad();
+}
+
+function installSwarmIframeCssPatcher(electronOverride = null, cssPathOverride = "") {
+  const electronMod = electronOverride || tryRequireElectron();
+  if (!electronMod) return false;
+  if (!electronOverride && swarmIframePatcherInstalled) return true;
+  if (!electronOverride) swarmIframePatcherInstalled = true;
+  try {
+    if (electronMod.app && typeof electronMod.app.on === "function") {
+      electronMod.app.on("web-contents-created", (_ev, wc) => {
+        attachSwarmIframeListener(wc, cssPathOverride);
+      });
+    }
+    if (electronMod.webContents && typeof electronMod.webContents.getAllWebContents === "function") {
+      for (const wc of electronMod.webContents.getAllWebContents()) {
+        attachSwarmIframeListener(wc, cssPathOverride);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+  try {
+    installSwarmIframeCssPatcher();
+  } catch {}
+
   try {
     const voiceAgentMod = require(path.join(__dirname, "voiceAgentMain.js"));
     if (typeof voiceAgentMod?.ensureVoiceAgentBridge === "function") {
@@ -2082,6 +2181,8 @@ module.exports = {
   extractSafeHubPath,
   forwardProxyApiHttp,
   installProxyApiIpcBridge,
+  injectSwarmCssIntoPluginFrames,
+  installSwarmIframeCssPatcher,
   discoverLiveSharedLanguageServer,
   installSharedLsStartupAttach,
   scheduleSharedLsReattach,
