@@ -571,6 +571,10 @@ export function getUnifiedSystemStatus(opts = {}) {
         installed: auditor.serviceInstalled,
         running: auditor.running,
         lastAuditAt: auditor.lastAuditAt,
+        lastFindingsCount: auditor.lastFindingsCount,
+        lastSuppressedCount: auditor.lastSuppressedCount,
+        trackedFingerprints: auditor.trackedFingerprints,
+        lastPromptWriteBackAt: auditor.lastPromptWriteBackAt,
       },
     },
     ledger: {

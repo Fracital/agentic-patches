@@ -357,9 +357,20 @@ export function evaluateQuotaSnapshot(quotaSnapshot, modelId = DEFAULT_PRIMARY_M
 export function getBudgetStatus(opts = {}) {
   const configDir = path.resolve(opts.configDir || getConfigDir());
   const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
-  const plan = detectPlan({ configDir, stateDir: opts.stateDir, availableModels: opts.availableModels });
+  const plan = detectPlan({
+    configDir,
+    stateDir: opts.stateDir,
+    email: opts.email || null,
+    appStoragePath: opts.appStoragePath || null,
+    availableModels: opts.availableModels,
+  });
   const state = readPlanBudgetState(configDir);
-  const effectivePlan = opts.plan ? normalizePlanName(opts.plan) || plan.plan : plan.plan;
+  const effectivePlan =
+    opts.plan === "undetected"
+      ? "undetected"
+      : opts.plan
+        ? normalizePlanName(opts.plan) || plan.plan
+        : plan.plan;
   const profile = getPlanBudgetProfile(effectivePlan, state.budgetOverrides);
   const summary = summarizeWindow(state.usageWindow, profile, nowMs);
   const quotaEval = evaluateQuotaSnapshot(

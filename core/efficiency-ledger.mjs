@@ -410,6 +410,16 @@ export function proposeRuleFromEntry(configDir, input, opts = {}) {
       : planScoped && planContext !== "any"
         ? [planContext]
         : [];
+    const coversCategories = Array.isArray(input?.coversCategories)
+      ? input.coversCategories.map((c) => cleanLine(c, 64)).filter(Boolean)
+      : [];
+    const coversPatterns = Array.isArray(input?.coversPatterns)
+      ? input.coversPatterns.map((p) => cleanLine(p, 200)).filter(Boolean)
+      : [];
+    const allowRereadPaths = Array.isArray(input?.allowRereadPaths)
+      ? input.allowRereadPaths.map((p) => cleanLine(p, 260)).filter(Boolean)
+      : [];
+    const coversFingerprint = cleanLine(input?.coversFingerprint || "", 64) || null;
     existing = {
       id,
       category,
@@ -417,6 +427,10 @@ export function proposeRuleFromEntry(configDir, input, opts = {}) {
       planContext,
       planScoped,
       applicablePlans,
+      ...(coversCategories.length > 0 ? { coversCategories } : {}),
+      ...(coversPatterns.length > 0 ? { coversPatterns } : {}),
+      ...(allowRereadPaths.length > 0 ? { allowRereadPaths } : {}),
+      ...(coversFingerprint ? { coversFingerprint } : {}),
       status: shouldAccept ? "accepted" : "proposed",
       occurrences: 1,
       confidence: input?.highConfidence || input?.pinned ? 0.95 : 0.65,
@@ -500,7 +514,7 @@ export function applyConfidenceDecay(configDir, opts = {}) {
   return { ok: true, dryRun: Boolean(opts.dryRun), retiredIds, updated };
 }
 
-function ruleAppliesToPlan(rule, currentPlan) {
+export function ruleAppliesToPlan(rule, currentPlan) {
   if (!rule) return false;
   if (rule.pinned) return true;
   if (!currentPlan || currentPlan === "any") return true;

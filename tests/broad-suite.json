@@ -18,5 +18,6 @@
   "tests/swarmEfficiencyIntegration.test.mjs",
   "tests/planBudgetSystem.test.mjs",
   "tests/unifiedApplySetup.test.mjs",
-  "tests/transcriptScope.test.mjs"
+  "tests/transcriptScope.test.mjs",
+  "tests/mistakeLearningLoop.test.mjs"
 ]

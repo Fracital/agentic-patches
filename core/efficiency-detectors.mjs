@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { ruleAppliesToPlan } from "./efficiency-ledger.mjs";
 
 /**
  * All 8 machine-checkable inefficiency detectors implemented over real
@@ -185,11 +186,13 @@ export function detectInefficienciesInTranscript(events, opts = {}) {
     : [];
 
   // Active learned rules can explicitly exempt specific file paths from redundant_file_reread
-  // (e.g. live state files that must be re-read to observe updates).
-  const activeRulesList = Array.isArray(opts.activeRules) ? opts.activeRules : [];
+  // or mark covered categories/patterns/fingerprints as handled under the current plan context.
+  const currentPlan = opts.planContext ? String(opts.planContext).trim() : "";
+  const activeRulesList = (Array.isArray(opts.activeRules) ? opts.activeRules : []).filter(
+    (r) => r && (!r.status || r.status === "accepted") && ruleAppliesToPlan(r, currentPlan)
+  );
   const exemptRereadPaths = new Set();
   for (const r of activeRulesList) {
-    if (!r || (r.status && r.status !== "accepted")) continue;
     if (Array.isArray(r.allowRereadPaths)) {
       for (const p of r.allowRereadPaths) {
         const norm = normalizePath(p);
@@ -467,7 +470,36 @@ export function detectInefficienciesInTranscript(events, opts = {}) {
     if (budgetFinding) findings.push(budgetFinding);
   }
 
-  return findings;
+  // Filter out findings explicitly covered by an active learned rule in effect for this plan context.
+  if (activeRulesList.length === 0 || opts.includeCoveredFindings === true) {
+    return findings;
+  }
+  return findings.filter((f) => !findMatchingActiveRule(f, activeRulesList));
+}
+
+/**
+ * Return the first active rule that explicitly covers a finding (by fingerprint,
+ * category, or substring pattern in evidence/symptom).
+ */
+export function findMatchingActiveRule(finding, activeRules = []) {
+  if (!finding || !Array.isArray(activeRules) || activeRules.length === 0) return null;
+  const hay = `${finding.symptom || ""} ${finding.evidence || ""}`.toLowerCase();
+  for (const r of activeRules) {
+    if (!r || (r.status && r.status !== "accepted")) continue;
+    if (r.coversFingerprint && finding.fingerprint && r.coversFingerprint === finding.fingerprint) {
+      return r;
+    }
+    if (Array.isArray(r.coversCategories) && r.coversCategories.includes(finding.category)) {
+      return r;
+    }
+    if (Array.isArray(r.coversPatterns)) {
+      for (const pat of r.coversPatterns) {
+        const needle = String(pat || "").trim().toLowerCase();
+        if (needle && hay.includes(needle)) return r;
+      }
+    }
+  }
+  return null;
 }
 
 /**

@@ -11,17 +11,20 @@ import { acquireGuardLock, isProcessAlive } from "./update-guard.mjs";
 import {
   appendEfficiencyEntry,
   appendEfficiencyLog,
+  applyAcceptedRulesToPrompt,
   buildManagedLearnedRulesBlock,
   getEfficiencyPaths,
   proposeRuleFromEntry,
   readEfficiencyLedger,
   readEfficiencyState,
+  ruleAppliesToPlan,
   writeEfficiencyState,
 } from "./efficiency-ledger.mjs";
 import {
   computeAgentScorecard,
   detectInefficienciesInTranscript,
   extractToolTimeline,
+  findMatchingActiveRule,
   parseTranscriptJsonl,
 } from "./efficiency-detectors.mjs";
 
@@ -781,6 +784,12 @@ export function runBugAuditor(opts = {}) {
     });
     const seen = { ...(audState.seenFingerprints || {}) };
     const findings = [];
+    const suppressedByRules = [];
+    const effState = readEfficiencyState(configDir);
+    const currentPlan = opts.planContext || opts.currentPlan || "";
+    const activeRules = (Array.isArray(effState.rules) ? effState.rules : []).filter(
+      (r) => r && r.status === "accepted" && ruleAppliesToPlan(r, currentPlan)
+    );
 
     // 1. Inspect recent transcripts for uncaught runtime errors / non-zero failures
     const scope = resolveTranscriptScope({ configDir, brainDir: opts.brainDir, scope: opts.scope });
@@ -815,15 +824,42 @@ export function runBugAuditor(opts = {}) {
           if (!isBug) continue;
           const snippet = content.replace(/\s+/g, " ").trim().slice(0, 180);
           const fp = crypto.createHash("sha256").update(`transcript:${dir.name}:${snippet}`).digest("hex").slice(0, 16);
-          findings.push({
+          const bugFinding = {
             fingerprint: fp,
             category: "bug",
+            planContext: currentPlan || "any",
             agentId: dir.name,
             agentName: `transcript:${dir.name.slice(0, 8)}`,
             symptom: `Runtime error observed in transcript step ${ev.step_index ?? "?"}`,
             evidence: snippet || `status=${ev.status} exit_code=${ev.exit_code}`,
             rootCause: "Uncaught runtime exception or failing test/command recorded in agent session.",
             rule: "Validate module imports, null guards, and schema contracts with unit tests before running live sessions.",
+          };
+          const matchedRule = findMatchingActiveRule(bugFinding, activeRules);
+          if (matchedRule) {
+            suppressedByRules.push({ category: "bug", fingerprint: fp, ruleId: matchedRule.id });
+            continue;
+          }
+          findings.push(bugFinding);
+        }
+
+        // Also run inefficiency detectors wired with the active learned rule set
+        const ineffFindings = detectInefficienciesInTranscript(events, {
+          agentId: dir.name,
+          agentName: `transcript:${dir.name.slice(0, 8)}`,
+          activeRules: effState.rules,
+          planContext: currentPlan,
+        });
+        for (const inf of ineffFindings) {
+          const fp = crypto
+            .createHash("sha256")
+            .update(`ineff:${dir.name}:${inf.category}:${inf.evidence}`)
+            .digest("hex")
+            .slice(0, 16);
+          findings.push({
+            fingerprint: fp,
+            planContext: currentPlan || inf.planContext || "any",
+            ...inf,
           });
         }
       }
@@ -898,41 +934,64 @@ export function runBugAuditor(opts = {}) {
     }
 
     let newLedgerEntries = 0;
+    let newlyAcceptedRules = 0;
+    const derivedRules = [];
     for (const f of findings) {
       if (seen[f.fingerprint]) continue;
       if (!dryRun) {
+        const entryCategory = f.category || "bug";
         appendEfficiencyEntry(configDir, {
           timestamp: nowIso,
           agentId: f.agentId,
           agentName: f.agentName,
-          category: "bug",
+          category: entryCategory,
+          planContext: f.planContext || currentPlan || "any",
           symptom: f.symptom,
           evidence: f.evidence,
           rootCause: f.rootCause,
           rule: f.rule,
           foldedIntoPrompt: false,
         });
-        proposeRuleFromEntry(configDir, {
-          category: "bug",
+        const propRes = proposeRuleFromEntry(configDir, {
+          category: entryCategory,
+          planContext: f.planContext || currentPlan || "any",
+          planScoped: Boolean(currentPlan && currentPlan !== "any" && opts.planScopedRules),
           rule: f.rule,
           evidence: f.evidence,
+          coversFingerprint: f.fingerprint,
+          ...(opts.autoAcceptMistakeRules ? { highConfidence: true, coversCategories: [entryCategory] } : {}),
         });
+        derivedRules.push(propRes.rule);
+        if (propRes.rule?.status === "accepted") newlyAcceptedRules += 1;
         seen[f.fingerprint] = nowIso;
         newLedgerEntries += 1;
       }
+    }
+
+    let promptWriteBack = null;
+    if (!dryRun && newlyAcceptedRules > 0 && opts.autoWriteBack !== false) {
+      promptWriteBack = applyAcceptedRulesToPrompt(configDir, {
+        currentPlan: currentPlan && currentPlan !== "any" ? currentPlan : undefined,
+      });
     }
 
     if (!dryRun && (scope.enabled || findings.length > 0)) {
       audState.seenFingerprints = seen;
       audState.lastAuditAt = nowIso;
       audState.lastFindingsCount = findings.length;
+      audState.lastSuppressedCount = suppressedByRules.length;
+      if (promptWriteBack?.promptPath) {
+        audState.lastPromptWriteBackAt = nowIso;
+      }
       writeJsonAtomic(paths.statePath, audState, 0o600);
-      const effState = readEfficiencyState(configDir);
-      effState.lastAuditAt = nowIso;
-      writeEfficiencyState(configDir, effState);
+      const nextEffState = readEfficiencyState(configDir);
+      nextEffState.lastAuditAt = nowIso;
+      writeEfficiencyState(configDir, nextEffState);
       appendEfficiencyLog(configDir, "INFO", "Bug auditor sweep completed", {
         findingsCount: findings.length,
         newLedgerEntries,
+        suppressedByRulesCount: suppressedByRules.length,
+        promptWriteBackApplied: Boolean(promptWriteBack?.ok),
       });
     }
 
@@ -944,6 +1003,10 @@ export function runBugAuditor(opts = {}) {
       message: scope.enabled ? null : scope.message,
       findingsCount: findings.length,
       newLedgerEntries,
+      suppressedByRulesCount: suppressedByRules.length,
+      suppressedByRules,
+      derivedRules,
+      promptWriteBack,
       findings,
       testProbe,
     };
@@ -1139,6 +1202,8 @@ export function getAuditorStatus(opts = {}) {
     running,
     lastAuditAt: state.lastAuditAt || null,
     lastFindingsCount: Number(state.lastFindingsCount) || 0,
+    lastSuppressedCount: Number(state.lastSuppressedCount) || 0,
+    lastPromptWriteBackAt: state.lastPromptWriteBackAt || null,
     trackedFingerprints: Object.keys(state.seenFingerprints || {}).length,
     paths,
   };

@@ -195,6 +195,9 @@ async function cmdStatus(argv) {
   console.log(
     `Tasks: ${system.tasks.overseer.name}=${system.tasks.overseer.installed ? "installed" : "missing"}, ${system.tasks.auditor.name}=${system.tasks.auditor.installed ? "installed" : "missing"}`
   );
+  console.log(
+    `Auditor: lastAudit=${system.tasks.auditor.lastAuditAt || "never"}, findings=${system.tasks.auditor.lastFindingsCount ?? 0}, suppressedByRules=${system.tasks.auditor.lastSuppressedCount ?? 0}, fingerprints=${system.tasks.auditor.trackedFingerprints ?? 0}`
+  );
   if (system.transcriptScope) {
     const ts = system.transcriptScope;
     console.log(
@@ -1018,7 +1021,7 @@ async function cmdPlan(argv) {
   }
   if (sub === "status") {
     const planStatus = getPlanStatus({ configDir, stateDir, email, appStoragePath });
-    const budgetStatus = getBudgetStatus({ configDir, stateDir, plan: planStatus.plan });
+    const budgetStatus = getBudgetStatus({ configDir, stateDir, email, appStoragePath, plan: planStatus.plan });
     console.log(
       JSON.stringify(
         {
