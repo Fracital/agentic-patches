@@ -1163,16 +1163,47 @@
       const port = Number(window.__agyDiscoveredProxyPort || 0);
       return port > 0 ? `http://127.0.0.1:${port}` : "";
     };
+    let authFailureWarned = false;
     const requestJson = async (apiPath, { method = "GET", body = null } = {}) => {
       if (useApiFetch) {
-        return useApiFetch(apiPath, body ? { method, body } : { method });
+        try {
+          const out = await useApiFetch(apiPath, body ? { method, body } : { method });
+          authFailureWarned = false;
+          return out;
+        } catch (err) {
+          const msg = String(err?.message || err || "");
+          if (/HTTP (401|403)\b/i.test(msg) && !authFailureWarned) {
+            authFailureWarned = true;
+            try { console.warn("[AskUserQuestion] Proxy request rejected:", msg); } catch {}
+          }
+          throw err;
+        }
+      }
+      const headers = {};
+      if (body) headers["Content-Type"] = "application/json";
+      const authToken =
+        typeof window !== "undefined" && typeof window.__agyAskUserAuthToken === "string"
+          ? window.__agyAskUserAuthToken.trim()
+          : "";
+      if (authToken) {
+        headers["x-agy-ask-user-token"] = authToken;
       }
       const resp = await doFetch(`${resolveBase()}${apiPath}`, {
         method,
-        headers: body ? { "Content-Type": "application/json" } : undefined,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
         body: body ? JSON.stringify(body) : undefined,
       });
+      if (resp && (resp.status === 401 || resp.status === 403)) {
+        if (!authFailureWarned) {
+          authFailureWarned = true;
+          try {
+            console.warn(`[AskUserQuestion] Fallback fetch rejected with HTTP ${resp.status} for ${apiPath} (missing or stale auth token)`);
+          } catch {}
+        }
+        return null;
+      }
       if (!resp?.ok) return null;
+      authFailureWarned = false;
       return resp.json().catch(() => null);
     };
     const getActiveCid = () =>

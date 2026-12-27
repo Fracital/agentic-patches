@@ -940,3 +940,47 @@ test("P0 regression: AccountProxyManager onResume invokes handleProxyRequest(ups
   assert.equal(endCalls, 1);
   assert.match(body, /Payload too large/i);
 });
+
+test("AskUserQuestion fallback fetch attaches window.__agyAskUserAuthToken and logs loudly on 401 without leaving streams wedged", async () => {
+  const auqSrc = fs.readFileSync(ASK_PATH, "utf8");
+  const seenHeaders = [];
+  const warnings = [];
+  const bodyChildren = [];
+  const fakeDoc = {
+    body: { children: bodyChildren, appendChild(c) { bodyChildren.push(c); return c; } },
+    createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, remove() {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeWin = {
+    __agyAskUserAuthToken: "tok_fallback_999",
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeConsole = { warn: (...args) => warnings.push(args.join(" ")), log() {}, error() {} };
+  vm.runInNewContext(auqSrc, { window: fakeWin, document: fakeDoc, setInterval, clearInterval, setTimeout, clearTimeout, console: fakeConsole });
+  const mod = fakeWin.__agyAskUserQuestion;
+
+  // 1. Verify fallback fetch sends x-agy-ask-user-token from window.__agyAskUserAuthToken
+  mod.startAskUserPolling({
+    fetchImpl: async (_url, init) => {
+      seenHeaders.push(init?.headers || {});
+      return { ok: true, status: 200, json: async () => ({ ok: true, pending: [] }) };
+    },
+    getConversationId: () => "conv-fb",
+    intervalMs: 5000,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  mod.stopAskUserPolling();
+  assert.equal(seenHeaders[0]?.["x-agy-ask-user-token"], "tok_fallback_999", "fallback fetch must send x-agy-ask-user-token");
+
+  // 2. Verify 401 logs loudly via console.warn and never throws unhandled rejection
+  mod.startAskUserPolling({
+    fetchImpl: async () => ({ ok: false, status: 401, json: async () => ({ ok: false, error: "Unauthorized" }) }),
+    getConversationId: () => "conv-fb",
+    intervalMs: 5000,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  mod.stopAskUserPolling();
+  assert.ok(warnings.some((w) => /401/.test(w)), "401 rejection on fallback poll must log loudly via console.warn");
+});
