@@ -1,5 +1,6 @@
 [
   "tests/clarifyingQuestions.test.mjs",
+  "tests/swarmUiOverlap.test.mjs",
   "tests/win32AuditorFixes.test.mjs",
   "tests/win32ModelAndTabsFixes.test.mjs",
   "tests/win32SweepFixes.test.mjs",

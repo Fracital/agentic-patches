@@ -3464,7 +3464,7 @@ const swarmCssKeyByContents = new WeakMap();
 
 function readSwarmSidecarCss() {
   const candidates = [
-    path.join(LIVE_PATCH_DIR, "swarm.css"),
+    path.join(PATCH_DIR, "swarm.css"),
     path.join(__dirname, "swarm.css"),
   ];
   for (const p of candidates) {

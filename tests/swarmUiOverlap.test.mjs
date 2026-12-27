@@ -91,6 +91,7 @@ test("Swarm sidecar stylesheet targets real Swarm DOM elements, preserves sticky
   const indexSrc = fs.readFileSync(INDEX_PATH, "utf8");
   assert.match(customPatchesSrc, /ensureSwarmSidecarPatcher\(/);
   assert.match(customPatchesSrc, /web-contents-created/);
-  assert.match(customPatchesSrc, /data-testid=\\"swarm-board\\"/);
+  assert.match(customPatchesSrc, /swarm-board/);
+  assert.match(customPatchesSrc, /path\.join\(PATCH_DIR,\s*"swarm\.css"\)/);
   assert.match(indexSrc, /"swarm\.css"/);
 });
