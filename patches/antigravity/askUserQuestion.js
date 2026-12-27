@@ -1008,11 +1008,14 @@
       return out;
     };
 
+    let resumeStarted = false;
+    let resumeEnded = false;
     const makeResumeResProxy = () =>
       new Proxy(realRes, {
         get(target, prop) {
           if (prop === "writeHead") {
             return (code, statusMessage, hdrsArg) => {
+              resumeStarted = true;
               if (headersSentToReal || target.headersSent) return target;
               headersSentToReal = true;
               if (hdrsArg !== undefined) return target.writeHead(code, statusMessage, hdrsArg);
@@ -1020,8 +1023,17 @@
               return target.writeHead(code);
             };
           }
+          if (prop === "write") {
+            return (...args) => {
+              resumeStarted = true;
+              return target.write(...args);
+            };
+          }
           if (prop === "end") {
-            return (chunk, enc, cb) => endRealOnce(chunk, enc, cb);
+            return (chunk, enc, cb) => {
+              resumeEnded = true;
+              return endRealOnce(chunk, enc, cb);
+            };
           }
           const val = target[prop];
           return typeof val === "function" ? val.bind(target) : val;
@@ -1076,7 +1088,9 @@
         resumeAbortController = typeof AbortController === "function" ? new AbortController() : null;
         if (aborted && resumeAbortController) resumeAbortController.abort();
         await onResume(resumedReqObj, resumeRes, { signal: resumeAbortController?.signal || null });
-        endRealOnce();
+        if (!resumeStarted && !resumeEnded) {
+          endRealOnce();
+        }
       } catch {
         endRealOnce();
       } finally {

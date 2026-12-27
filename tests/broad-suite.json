@@ -19,5 +19,6 @@
   "tests/planBudgetSystem.test.mjs",
   "tests/unifiedApplySetup.test.mjs",
   "tests/transcriptScope.test.mjs",
-  "tests/mistakeLearningLoop.test.mjs"
+  "tests/mistakeLearningLoop.test.mjs",
+  "tests/askUserSseResume.test.mjs"
 ]
