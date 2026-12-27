@@ -25479,6 +25479,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         iframe.addEventListener("load", () => {
           postOpaqueThemeToSidecarIframe(iframe);
           setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 120);
+          setTimeout(() => postOpaqueThemeToSidecarIframe(iframe), 450);
         });
       }
       if (postOpaqueThemeToSidecarIframe(iframe)) count += 1;
