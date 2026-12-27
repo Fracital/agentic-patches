@@ -34,8 +34,11 @@ test("mainLive.installSwarmIframeCssPatcher injects swarm.css ONLY into plugin:/
   assert.equal(typeof mainLive.installSwarmIframeCssPatcher, "function");
   assert.equal(typeof mainLive.injectSwarmCssIntoPluginFrames, "function");
 
-  // Build a real in-memory DOM stub representing the Swarm iframe document
+  // Build a real in-memory DOM stub representing the Swarm iframe document (including runtime hive.js .o2-card)
   const injectedStyles = [];
+  const o2CardEl = { tagName: "DIV", className: "o2-card" };
+  const hiveEl = { tagName: "DIV", id: "hive", children: [o2CardEl] };
+  const boardEl = { tagName: "DIV", id: "board", dataset: { testid: "swarm-board" }, children: [hiveEl] };
   const swarmDoc = {
     head: {
       appendChild(el) {
@@ -50,8 +53,9 @@ test("mainLive.installSwarmIframeCssPatcher injects swarm.css ONLY into plugin:/
       return { tagName: tag.toUpperCase(), id: "", textContent: "" };
     },
     querySelector(sel) {
-      if (sel === '#board[data-testid="swarm-board"]') {
-        return { id: "board", dataset: { testid: "swarm-board" } };
+      if (sel === '#board[data-testid="swarm-board"]') return boardEl;
+      if (sel === '#board[data-testid="swarm-board"] .o2-card') {
+        return boardEl.children.flatMap((c) => c.children || []).find((el) => el.className === "o2-card") || null;
       }
       return null;
     },
@@ -106,6 +110,7 @@ test("mainLive.installSwarmIframeCssPatcher injects swarm.css ONLY into plugin:/
   const o2CardRule = blocks.find((b) => b.selectors.includes('#board[data-testid="swarm-board"] .o2-card'));
   assert.ok(darkRoot && /^#141418\b/i.test(darkRoot.decls["--sw-bg"] || ""), "dark --sw-bg must be opaque #141418");
   assert.ok(darkRoot && /^#1b1c22\b/i.test(darkRoot.decls["--sw-card"] || ""), "dark --sw-card must be opaque #1b1c22");
+  assert.ok(swarmDoc.querySelector('#board[data-testid="swarm-board"] .o2-card') === o2CardEl, "runtime #board > #hive > .o2-card element must exist and match selector");
   assert.ok(o2CardRule && o2CardRule.decls.background?.includes("var(--sw-card)"), "#board[data-testid='swarm-board'] .o2-card must bind opaque --sw-card");
   assert.equal(headerRule?.decls?.position, "sticky");
   assert.equal(headerRule?.decls?.["z-index"], "10");

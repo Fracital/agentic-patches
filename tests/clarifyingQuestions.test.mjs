@@ -1207,4 +1207,21 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   assert.equal(ans.ok, true);
   const resolved2 = await p2.promise;
   assert.equal(resolved2.skipped, false, "user switching back past unackedTimeoutMs can still answer within the 5-minute window");
+
+  // Hard ceiling proof: even with continuous polling, an unacked entry cannot exceed maxUnackedLifetimeMs
+  const st3 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 50, maxUnackedLifetimeMs: 90 });
+  const p3 = st3.createPending({
+    conversationId: "conv-ceil",
+    questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
+  });
+  const keepAlive3 = setTimeout(() => {}, 500);
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((r) => setTimeout(r, 30));
+    st3.getPending({ conversationId: "conv-other", strict: true });
+  }
+  const resolved3 = await p3.promise;
+  clearTimeout(keepAlive3);
+  assert.equal(resolved3.timedOut, true, "hard maxUnackedLifetimeMs ceiling must release unacked entry despite continuous polling");
+  assert.equal(resolved3.unacked, true);
+  assert.equal(st3.getPending({ conversationId: "conv-ceil", strict: true }).length, 0);
 });

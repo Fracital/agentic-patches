@@ -17,6 +17,7 @@
   const MAX_OPTIONS_PER_QUESTION = 4;
   const DEFAULT_PENDING_TIMEOUT_MS = 5 * 60_000;
   const DEFAULT_UNACKED_TIMEOUT_MS = 20_000;
+  const DEFAULT_MAX_UNACKED_LIFETIME_MS = 10 * 60_000;
   const MAX_PENDING_QUESTIONS = 64;
   const MAX_TRACKED_CONVS = 1000;
   const MAX_ID_LEN = 64;
@@ -330,6 +331,9 @@
     const unackedTimeoutMs = Number.isFinite(Number(opts.unackedTimeoutMs))
       ? Math.max(20, Math.floor(Number(opts.unackedTimeoutMs)))
       : DEFAULT_UNACKED_TIMEOUT_MS;
+    const maxUnackedLifetimeMs = Number.isFinite(Number(opts.maxUnackedLifetimeMs))
+      ? Math.max(20, Math.floor(Number(opts.maxUnackedLifetimeMs)))
+      : DEFAULT_MAX_UNACKED_LIFETIME_MS;
     const pending = new Map();
     const roundsByConv = new Map();
     let seq = 0;
@@ -385,42 +389,52 @@
       }, timeoutMs);
       if (typeof timer.unref === "function") timer.unref();
 
-      const scheduleUnackedTimer = () => {
-        if (effectiveUnackedMs >= timeoutMs) return null;
-        const t = setTimeout(() => {
-          const entry = pending.get(id);
-          if (!entry || entry.acked) return;
-          pending.delete(id);
-          clearTimeout(entry.timer);
-          entry.resolve({
-            skipped: true,
-            timedOut: true,
-            unacked: true,
-            answers: [],
-            summary:
-              "No UI renderer acknowledged the clarifying question within timeout (possible auth or bridge error). Proceed immediately using your recommended defaults.",
-          });
-        }, effectiveUnackedMs);
+      const createdAt = Date.now();
+      const hardUnackedCeilingMs = Math.min(timeoutMs, maxUnackedLifetimeMs);
+      const effectiveUnackedMs = Math.min(hardUnackedCeilingMs, unackedTimeoutMs);
+      const releaseUnacked = () => {
+        const entry = pending.get(id);
+        if (!entry || entry.acked) return;
+        pending.delete(id);
+        clearTimeout(entry.timer);
+        if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
+        entry.unackedTimer = null;
+        entry.resolve({
+          skipped: true,
+          timedOut: true,
+          unacked: true,
+          answers: [],
+          summary:
+            "No UI renderer acknowledged the clarifying question within timeout (possible auth or bridge error). Proceed immediately using your recommended defaults.",
+        });
+      };
+      const scheduleUnackedTimer = (delayMs) => {
+        if (delayMs >= timeoutMs) return null;
+        const t = setTimeout(releaseUnacked, Math.max(1, delayMs));
         if (typeof t.unref === "function") t.unref();
         return t;
       };
-      const effectiveUnackedMs = Math.min(timeoutMs, unackedTimeoutMs);
-      const unackedTimer = scheduleUnackedTimer();
+      const unackedTimer = scheduleUnackedTimer(effectiveUnackedMs);
 
       pending.set(id, {
         id,
         conversationId: String(conversationId || "").trim().toLowerCase(),
         questions: valid,
         modelHint: String(modelHint || ""),
-        createdAt: Date.now(),
+        createdAt,
         acked: false,
         timer,
         unackedTimer,
         extendUnacked: () => {
           const entry = pending.get(id);
           if (!entry || entry.acked || effectiveUnackedMs >= timeoutMs) return;
+          const remaining = hardUnackedCeilingMs - (Date.now() - createdAt);
+          if (remaining <= 0) {
+            releaseUnacked();
+            return;
+          }
           if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
-          entry.unackedTimer = scheduleUnackedTimer();
+          entry.unackedTimer = scheduleUnackedTimer(Math.min(effectiveUnackedMs, remaining));
         },
         resolve: resolveFn,
       });
