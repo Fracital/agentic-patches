@@ -71,6 +71,7 @@ const KNOWN_MODS = [
   "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
+  "clarifyingQuestions",
 ];
 exports.__KNOWN_MODS = KNOWN_MODS;
 
@@ -3297,7 +3298,8 @@ function ensureWatcher() {
         filename !== "tabAutocomplete.js" &&
         filename !== "multiMonitorUi.js" &&
         filename !== "cosUi.js" &&
-        filename !== "voiceAgentUi.js"
+        filename !== "voiceAgentUi.js" &&
+        filename !== "askUserQuestion.js"
       ) {
         return;
       }

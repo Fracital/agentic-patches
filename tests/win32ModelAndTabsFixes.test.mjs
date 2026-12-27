@@ -151,6 +151,7 @@ test("live.js Kali persona row hover opens base-model flyout without effort mous
 });
 
 test("live.js clickOrchestratorSelectFallback skips clicking Gemini Neon default when Orchestrator is already active", () => {
+  const helperSrc = extractFunctionSource(LIVE_SRC, "isOrchestratorTriggerActive");
   const fnSrc = extractFunctionSource(LIVE_SRC, "clickOrchestratorSelectFallback");
   let clicked = 0;
   const fakeDefaultRow = { click() { clicked += 1; } };
@@ -173,6 +174,7 @@ test("live.js clickOrchestratorSelectFallback skips clicking Gemini Neon default
         return null;
       },
     };
+    ${helperSrc}
     ${fnSrc}
     return { clickOrchestratorSelectFallback };
   })()`, { triggerBtn });

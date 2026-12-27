@@ -252,6 +252,7 @@ const KNOWN_MOD_IDS = [
   "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
+  "clarifyingQuestions",
 ];
 
 /** Read and edit the mod switches. With every mod off, Antigravity starts as stock after a restart. */

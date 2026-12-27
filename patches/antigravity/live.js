@@ -325,6 +325,7 @@
     orchestratorQuotaFallback: true,
     tokenmaxxing: true,
     voiceAgent: true,
+    clarifyingQuestions: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -401,6 +402,11 @@
       id: "voiceAgent",
       title: "Hey Agent (Local Voice)",
       description: "Local wake-word ('Hey Agent') dictation, voice commands, and Kokoro TTS via companion.",
+    },
+    {
+      id: "clarifyingQuestions",
+      title: "Clarifying Questions (AskUserQuestion)",
+      description: "Let any model ask 1-4 concise clarifying questions with recommended presets + custom answer when intent is ambiguous.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -12235,19 +12241,22 @@ const OPENCODE_LOGO_SVG =
     flyEl.style.top = `${Math.round(top)}px`;
   }
 
-  function clickOrchestratorSelectFallback(popEl) {
-    const triggerBtn = document.querySelector?.('button[data-testid="model-selector-trigger"]');
-    const isAlreadyOrch = Boolean(
-      /^\s*orchestrator\b/i.test(String(triggerBtn?.getAttribute?.("data-model-label") || "")) ||
-        /^\s*orchestrator\b/i.test(String(triggerBtn?.textContent || "")) ||
-        /^\s*orchestrator\b/i.test(String(triggerBtn?.dataset?.agyOrigModelText || "")) ||
-        triggerBtn?.dataset?.agyOrchPinned === "1" ||
-        triggerBtn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
+  function isOrchestratorTriggerActive() {
+    const btn = document.querySelector?.('button[data-testid="model-selector-trigger"]');
+    return Boolean(
+      /^\s*orchestrator\b/i.test(String(btn?.getAttribute?.("data-model-label") || "")) ||
+        /^\s*orchestrator\b/i.test(String(btn?.textContent || "")) ||
+        /^\s*orchestrator\b/i.test(String(btn?.dataset?.agyOrigModelText || "")) ||
+        btn?.dataset?.agyOrchPinned === "1" ||
+        btn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
         document.querySelector?.('[data-testid="model-selector-orchestrator"] [data-testid="menu-item-check"]') ||
         document.querySelector?.('[data-testid="model-selector-orchestrator"][aria-selected="true"]') ||
         document.querySelector?.('[data-testid="model-selector-orchestrator"][data-selected="true"]')
     );
-    if (isAlreadyOrch) return false;
+  }
+
+  function clickOrchestratorSelectFallback(popEl) {
+    if (isOrchestratorTriggerActive()) return false;
     const candidates = [
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-default"]') : null,
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-row"]') : null,
@@ -25407,9 +25416,21 @@ html.agy-custom-theme-active .agy-btn-primary {
     return voiceAgentHandle;
   }
 
+  function ensureAskUserQuestionUi() {
+    const mod = window.__agyAskUserQuestion;
+    if (!mod) return null;
+    if (isModEnabled("clarifyingQuestions")) {
+      mod.startAskUserPolling?.({ getConversationId: () => getActiveConversationId() });
+    } else {
+      mod.stopAskUserPolling?.();
+    }
+    return mod;
+  }
+
   let tabStripAndMmBound = false;
   function initMultiMonitorAndTabStrip() {
     ensureVoiceAgentUi();
+    ensureAskUserQuestionUi();
     if (isModEnabled("multiMonitor") && window.__agyMultiMonitorUi?.init) {
       window.__agyMultiMonitorUi.setCallbacks?.({
         onStateChange: () => {

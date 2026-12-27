@@ -1,3 +1,36 @@
+/* Claude-style Clarifying Questions (AskUserQuestion) picker */
+.agy-ask-user-picker {
+  position: fixed;
+  left: 50%;
+  bottom: 92px;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 32px));
+  max-height: 60vh;
+  overflow-y: auto;
+  z-index: 6000;
+}
+
+.agy-clarify-option {
+  border: 1px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.agy-clarify-option[aria-selected="true"] {
+  border-color: var(--agy-m3-primary, #7c3aed);
+}
+
+.agy-clarify-rec-badge {
+  background: rgba(124, 58, 237, 0.18);
+  color: var(--agy-m3-primary, #a78bfa);
+  font-weight: 600;
+}
+
+.agy-clarify-custom-input {
+  background: var(--agy-m3-surface-subtle, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  outline: none;
+}
+
 /* agentic-patches Material 3 live stylesheet for Antigravity */
 
 /* Compact, non-interactive animated chat stickers (zero-delay pure CSS, zero border flash, zero flicker) */

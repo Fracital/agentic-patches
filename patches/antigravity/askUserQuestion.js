@@ -1,0 +1,1112 @@
+(function initAskUserQuestionModule(rootFactory) {
+  const api = rootFactory();
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+  if (typeof window !== "undefined") {
+    window.__agyAskUserQuestion = api;
+  }
+})(function createAskUserQuestionApi() {
+  "use strict";
+
+  const ASK_USER_QUESTION_TOOL_NAME = "ask_user_question";
+  const PROTOCOL_MARKER = "[ASK_USER_QUESTION_PROTOCOL]";
+  const DEFAULT_MAX_ROUNDS = 1;
+  const HARD_MAX_ROUNDS = 2;
+  const MAX_QUESTIONS_PER_CALL = 4;
+  const MAX_OPTIONS_PER_QUESTION = 4;
+  const DEFAULT_PENDING_TIMEOUT_MS = 5 * 60_000;
+
+  const ASK_USER_QUESTION_PROMPT_BLOCK = [
+    PROTOCOL_MARKER,
+    "## Clarifying Questions (ask_user_question / AskUserQuestion)",
+    "- You have access to the `ask_user_question` tool (Claude Code `AskUserQuestion` style) to ask the user concise clarifying questions BEFORE proceeding.",
+    "- Necessity gate: ONLY call `ask_user_question` when the user's request has genuine, material ambiguity that would cause you to build or change the wrong thing. Do NOT call it when the intent is already clear, concrete, or low-risk; prefer proceeding with a briefly stated assumption when the cost of being wrong is low.",
+    "- Round cap: ask at most 1 round (hard cap 2 rounds) per user prompt. Never loop on clarifying questions.",
+    "- Schema: call `ask_user_question` with `{ \"questions\": [{ \"id\": \"q1\", \"header\": \"Short topic\", \"question\": \"Clear question?\", \"multiSelect\": false, \"options\": [{ \"label\": \"Option A\", \"description\": \"Why choose A\", \"recommended\": true }, { \"label\": \"Option B\", \"description\": \"Why choose B\", \"recommended\": false }] }] }`.",
+    "- Provide 1 to 4 concise questions and 2 to 4 recommended preset options per question (mark the best option `recommended: true`). Do NOT include a generic \"Other\" or \"Custom\" option; the UI always provides a free-text custom answer input automatically.",
+    "- Fallback for providers without native tool calling: emit `<ask_user_question>{\"questions\":[...]}</ask_user_question>` as your entire response and stop so the patch layer can present the picker and resume with the user's answers.",
+  ].join("\n");
+
+  function buildToolDeclaration() {
+    return {
+      name: ASK_USER_QUESTION_TOOL_NAME,
+      description:
+        "Ask the user 1-4 concise clarifying questions with 2-4 recommended preset options (plus automatic custom free-text input) ONLY when genuine ambiguity would cause you to build the wrong thing.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          questions: {
+            type: "ARRAY",
+            description: "1 to 4 clarifying questions to present to the user.",
+            items: {
+              type: "OBJECT",
+              properties: {
+                id: { type: "STRING", description: "Short unique question id (e.g. q1)." },
+                header: { type: "STRING", description: "Short topic label (e.g. Framework, Auth)." },
+                question: { type: "STRING", description: "The clarifying question to ask." },
+                multiSelect: { type: "BOOLEAN", description: "Allow selecting multiple options." },
+                options: {
+                  type: "ARRAY",
+                  description: "2 to 4 preset options. Mark the best choice with recommended: true.",
+                  items: {
+                    type: "OBJECT",
+                    properties: {
+                      label: { type: "STRING", description: "Short option label." },
+                      description: { type: "STRING", description: "Brief rationale or tradeoff." },
+                      recommended: { type: "BOOLEAN", description: "True for the recommended default." },
+                    },
+                    required: ["label"],
+                  },
+                },
+              },
+              required: ["question", "options"],
+            },
+          },
+        },
+        required: ["questions"],
+      },
+    };
+  }
+
+  function isSyntheticCustomOption(label) {
+    const clean = String(label || "").trim().toLowerCase();
+    return /^(?:other|custom|custom answer|something else|none of the above|specify)$/i.test(clean);
+  }
+
+  function validateQuestions(rawArgs) {
+    const rawList = Array.isArray(rawArgs)
+      ? rawArgs
+      : Array.isArray(rawArgs?.questions)
+        ? rawArgs.questions
+        : [];
+    const out = [];
+    for (let i = 0; i < rawList.length && out.length < MAX_QUESTIONS_PER_CALL; i += 1) {
+      const q = rawList[i];
+      if (!q || typeof q !== "object") continue;
+      const question = String(q.question || q.prompt || q.text || "").trim();
+      if (!question) continue;
+      const rawOpts = Array.isArray(q.options) ? q.options : [];
+      const options = [];
+      const seenLabels = new Set();
+      for (const opt of rawOpts) {
+        if (options.length >= MAX_OPTIONS_PER_QUESTION) break;
+        const label = typeof opt === "string" ? opt.trim() : String(opt?.label || opt?.title || "").trim();
+        if (!label || isSyntheticCustomOption(label)) continue;
+        const key = label.toLowerCase();
+        if (seenLabels.has(key)) continue;
+        seenLabels.add(key);
+        options.push({
+          label,
+          description: typeof opt === "object" && opt?.description ? String(opt.description).trim() : "",
+          recommended: Boolean(typeof opt === "object" && opt?.recommended),
+        });
+      }
+      if (options.length < 2) continue;
+      if (!options.some((o) => o.recommended)) {
+        options[0].recommended = true;
+      }
+      out.push({
+        id: String(q.id || `q${out.length + 1}`).trim() || `q${out.length + 1}`,
+        header: String(q.header || q.topic || `Question ${out.length + 1}`).trim(),
+        question,
+        multiSelect: Boolean(q.multiSelect),
+        options,
+      });
+    }
+    return out;
+  }
+
+  function extractAskUserCalls(text) {
+    const raw = String(text || "");
+    if (!raw) return [];
+    const calls = [];
+    const tagRe = /<ask_user_question>\s*([\s\S]*?)\s*<\/ask_user_question>/gi;
+    let m;
+    while ((m = tagRe.exec(raw)) !== null) {
+      try {
+        const parsed = JSON.parse(m[1].trim());
+        const questions = validateQuestions(parsed);
+        if (questions.length > 0) {
+          calls.push({ name: ASK_USER_QUESTION_TOOL_NAME, args: { questions } });
+        }
+      } catch {}
+    }
+    if (calls.length > 0) return calls;
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+    while ((m = fenceRe.exec(raw)) !== null) {
+      const inner = m[1].trim();
+      if (!inner.includes("questions")) continue;
+      try {
+        const parsed = JSON.parse(inner);
+        if (parsed && (parsed.tool === ASK_USER_QUESTION_TOOL_NAME || parsed.name === ASK_USER_QUESTION_TOOL_NAME || Array.isArray(parsed.questions))) {
+          const questions = validateQuestions(parsed.args || parsed);
+          if (questions.length > 0) {
+            calls.push({ name: ASK_USER_QUESTION_TOOL_NAME, args: { questions } });
+          }
+        }
+      } catch {}
+    }
+    return calls;
+  }
+
+  function isAskUserToolName(name) {
+    const clean = String(name || "").replace(/^[^:]+:/, "").trim().toLowerCase();
+    return clean === ASK_USER_QUESTION_TOOL_NAME || clean === "askuserquestion";
+  }
+
+  function extractAskUserFunctionCallsFromGeminiPayload(payloadObj) {
+    if (!payloadObj || typeof payloadObj !== "object") return [];
+    const root = payloadObj.response && typeof payloadObj.response === "object" ? payloadObj.response : payloadObj;
+    const candidates = Array.isArray(root.candidates) ? root.candidates : [];
+    const found = [];
+    for (const cand of candidates) {
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      for (const part of parts) {
+        const fc = part?.functionCall || part?.function_call;
+        if (fc && isAskUserToolName(fc.name)) {
+          const questions = validateQuestions(fc.args || {});
+          if (questions.length > 0) {
+            found.push({
+              id: fc.id || undefined,
+              name: ASK_USER_QUESTION_TOOL_NAME,
+              args: { questions },
+            });
+          }
+        }
+      }
+    }
+    return found;
+  }
+
+  function formatAnswersForModel(questions, answersMap, opts = {}) {
+    const skipped = Boolean(opts.skipped);
+    const list = Array.isArray(questions) ? questions : [];
+    const map = answersMap && typeof answersMap === "object" ? answersMap : {};
+    const entries = [];
+    const summaryLines = [];
+    for (const q of list) {
+      const ans = map[q.id];
+      let val = "";
+      let kind = "preset";
+      if (typeof ans === "string") {
+        val = ans.trim();
+      } else if (Array.isArray(ans)) {
+        val = ans.map((x) => String(x || "").trim()).filter(Boolean).join(", ");
+      } else if (ans && typeof ans === "object") {
+        kind = ans.kind === "custom" ? "custom" : "preset";
+        val = Array.isArray(ans.value)
+          ? ans.value.map((x) => String(x || "").trim()).filter(Boolean).join(", ")
+          : String(ans.value || "").trim();
+      }
+      if (!val) continue;
+      entries.push({ id: q.id, header: q.header, question: q.question, kind, answer: val });
+      summaryLines.push(`- ${q.header || q.question}: ${val}`);
+    }
+    if (skipped || entries.length === 0) {
+      return {
+        skipped: true,
+        answers: [],
+        summary: "User skipped clarifying questions. Proceed immediately using your recommended defaults.",
+      };
+    }
+    return {
+      skipped: false,
+      answers: entries,
+      summary: `[Clarifications]\n${summaryLines.join("\n")}`,
+    };
+  }
+
+  function buildResumedGeminiRequest(origReqObj, functionCall, answersPayload) {
+    const cloned = JSON.parse(JSON.stringify(origReqObj || {}));
+    const target = cloned.request && typeof cloned.request === "object" ? cloned.request : cloned;
+    if (!Array.isArray(target.contents)) target.contents = [];
+    const fcPart = {
+      functionCall: {
+        ...(functionCall?.id ? { id: functionCall.id } : {}),
+        name: ASK_USER_QUESTION_TOOL_NAME,
+        args: functionCall?.args || { questions: [] },
+      },
+    };
+    const frPart = {
+      functionResponse: {
+        ...(functionCall?.id ? { id: functionCall.id } : {}),
+        name: ASK_USER_QUESTION_TOOL_NAME,
+        response: answersPayload || { skipped: true, answers: [] },
+      },
+    };
+    target.contents.push({ role: "model", parts: [fcPart] });
+    target.contents.push({ role: "user", parts: [frPart] });
+    return cloned;
+  }
+
+  function appendAskUserPromptText(existingText) {
+    const base = String(existingText || "");
+    if (base.includes(PROTOCOL_MARKER)) return base;
+    return base ? `${base}\n\n${ASK_USER_QUESTION_PROMPT_BLOCK}` : ASK_USER_QUESTION_PROMPT_BLOCK;
+  }
+
+  function injectAskUserQuestionIntoGeminiRequest(reqObj, opts = {}) {
+    if (!reqObj || typeof reqObj !== "object") return { changed: false, reqObj };
+    if (opts.enabled === false || opts.isUtility === true) return { changed: false, reqObj };
+    const maxRounds = Number.isFinite(Number(opts.maxRounds))
+      ? Math.max(0, Math.min(HARD_MAX_ROUNDS, Math.floor(Number(opts.maxRounds))))
+      : HARD_MAX_ROUNDS;
+    const currentRound = Number.isFinite(Number(opts.round)) ? Math.max(0, Math.floor(Number(opts.round))) : 0;
+    if (currentRound >= maxRounds) return { changed: false, reqObj };
+
+    const target = reqObj.request && typeof reqObj.request === "object" ? reqObj.request : reqObj;
+    let changed = false;
+
+    // 1. Inject system prompt awareness.
+    const si = target.systemInstruction || target.system_instruction;
+    if (si && typeof si === "object" && Array.isArray(si.parts)) {
+      const hasMarker = si.parts.some((p) => typeof p?.text === "string" && p.text.includes(PROTOCOL_MARKER));
+      if (!hasMarker) {
+        si.parts.push({ text: ASK_USER_QUESTION_PROMPT_BLOCK });
+        changed = true;
+      }
+    } else if (typeof si === "string") {
+      if (!si.includes(PROTOCOL_MARKER)) {
+        target.systemInstruction = { parts: [{ text: appendAskUserPromptText(si) }] };
+        if ("system_instruction" in target) delete target.system_instruction;
+        changed = true;
+      }
+    } else {
+      target.systemInstruction = { parts: [{ text: ASK_USER_QUESTION_PROMPT_BLOCK }] };
+      changed = true;
+    }
+
+    // 2. Register tool declaration unless explicitly disabled for toolless providers.
+    if (opts.injectTool !== false) {
+      if (!Array.isArray(target.tools)) target.tools = [];
+      let declGroup = target.tools.find(
+        (g) => g && (Array.isArray(g.functionDeclarations) || Array.isArray(g.function_declarations))
+      );
+      if (!declGroup) {
+        declGroup = { functionDeclarations: [] };
+        target.tools.push(declGroup);
+      }
+      const key = Array.isArray(declGroup.functionDeclarations) ? "functionDeclarations" : "function_declarations";
+      const alreadyDeclared = declGroup[key].some((d) => isAskUserToolName(d?.name));
+      if (!alreadyDeclared) {
+        declGroup[key].push(buildToolDeclaration());
+        changed = true;
+      }
+    }
+
+    return { changed, reqObj };
+  }
+
+  function createQuestionState(opts = {}) {
+    const maxRounds = Number.isFinite(Number(opts.maxRounds))
+      ? Math.max(1, Math.min(HARD_MAX_ROUNDS, Math.floor(Number(opts.maxRounds))))
+      : HARD_MAX_ROUNDS;
+    const timeoutMs = Number.isFinite(Number(opts.timeoutMs))
+      ? Math.max(20, Math.floor(Number(opts.timeoutMs)))
+      : DEFAULT_PENDING_TIMEOUT_MS;
+    const pending = new Map();
+    const roundsByConv = new Map();
+    let seq = 0;
+
+    function normConv(cid) {
+      return String(cid || "").trim().toLowerCase() || "__global__";
+    }
+
+    function getRounds(conversationId) {
+      return roundsByConv.get(normConv(conversationId)) || 0;
+    }
+
+    function canAsk(conversationId) {
+      return getRounds(conversationId) < maxRounds;
+    }
+
+    function resetRounds(conversationId) {
+      roundsByConv.delete(normConv(conversationId));
+    }
+
+    function createPending({ conversationId = "", questions = [], modelHint = "" } = {}) {
+      const valid = validateQuestions(questions);
+      if (valid.length === 0) return null;
+      const cid = normConv(conversationId);
+      const curRounds = roundsByConv.get(cid) || 0;
+      if (curRounds >= maxRounds) return null;
+      roundsByConv.set(cid, curRounds + 1);
+      seq += 1;
+      const id = `auq_${Date.now()}_${seq}`;
+      let resolveFn = null;
+      const promise = new Promise((resolve) => {
+        resolveFn = resolve;
+      });
+      const timer = setTimeout(() => {
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        entry.resolve({
+          skipped: true,
+          timedOut: true,
+          answers: [],
+          summary: "User did not answer within timeout. Proceed immediately using your recommended defaults.",
+        });
+      }, timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+
+      pending.set(id, {
+        id,
+        conversationId: String(conversationId || "").trim().toLowerCase(),
+        questions: valid,
+        modelHint: String(modelHint || ""),
+        createdAt: Date.now(),
+        acked: false,
+        timer,
+        resolve: resolveFn,
+      });
+      return { id, questions: valid, round: curRounds + 1, maxRounds, promise };
+    }
+
+    function getPending(filter = {}) {
+      const filterCid = String(filter?.conversationId || "").trim().toLowerCase();
+      const out = [];
+      for (const entry of pending.values()) {
+        if (filterCid && entry.conversationId && entry.conversationId !== filterCid) continue;
+        out.push({
+          id: entry.id,
+          conversationId: entry.conversationId,
+          questions: entry.questions,
+          modelHint: entry.modelHint,
+          createdAt: entry.createdAt,
+          acked: entry.acked,
+        });
+      }
+      return out;
+    }
+
+    function ack(id) {
+      const entry = pending.get(String(id || "").trim());
+      if (!entry) return false;
+      entry.acked = true;
+      return true;
+    }
+
+    function submitAnswer({ id, answers = {}, skipped = false } = {}) {
+      const key = String(id || "").trim();
+      const entry = pending.get(key);
+      if (!entry) return { ok: false, error: "Pending question not found or expired" };
+      clearTimeout(entry.timer);
+      pending.delete(key);
+      const formatted = formatAnswersForModel(entry.questions, answers, { skipped });
+      entry.resolve(formatted);
+      return { ok: true, id: key, result: formatted };
+    }
+
+    function cancelPending(id) {
+      const key = String(id || "").trim();
+      const entry = pending.get(key);
+      if (!entry) return false;
+      clearTimeout(entry.timer);
+      pending.delete(key);
+      entry.resolve({ aborted: true, skipped: true, answers: [], summary: "Client disconnected." });
+      return true;
+    }
+
+    return {
+      maxRounds,
+      getRounds,
+      canAsk,
+      resetRounds,
+      createPending,
+      getPending,
+      ack,
+      submitAnswer,
+      cancelPending,
+    };
+  }
+
+  function extractRawAskUserCallsFromGeminiPayload(payloadObj) {
+    if (!payloadObj || typeof payloadObj !== "object") return { calls: [], strippedPayload: payloadObj, changed: false, textParts: [] };
+    const root = payloadObj.response && typeof payloadObj.response === "object" ? payloadObj.response : payloadObj;
+    const candidates = Array.isArray(root.candidates) ? root.candidates : [];
+    const calls = [];
+    const textParts = [];
+    let changed = false;
+    let remainingPartCount = 0;
+
+    for (const cand of candidates) {
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      const kept = [];
+      for (const part of parts) {
+        const fc = part?.functionCall || part?.function_call;
+        if (fc && isAskUserToolName(fc.name)) {
+          calls.push({
+            id: fc.id || undefined,
+            name: ASK_USER_QUESTION_TOOL_NAME,
+            args: fc.args && typeof fc.args === "object" ? fc.args : {},
+          });
+          changed = true;
+          continue;
+        }
+        if (typeof part?.text === "string" && part.text) {
+          textParts.push(part.text);
+        }
+        kept.push(part);
+      }
+      if (changed && cand?.content) {
+        cand.content.parts = kept;
+      }
+      remainingPartCount += kept.length;
+    }
+    return {
+      calls,
+      strippedPayload: changed && remainingPartCount === 0 ? null : payloadObj,
+      changed,
+      textParts,
+    };
+  }
+
+  function wrapResWithAskUserQuestionPause(realRes, opts = {}) {
+    if (!realRes || typeof realRes !== "object" || typeof opts.onResume !== "function") return realRes;
+    const req = opts.req || null;
+    const state = opts.state || createQuestionState();
+    const conversationId = String(opts.conversationId || "").trim().toLowerCase();
+    const modelHint = String(opts.modelHint || "");
+    const origReqObj = opts.origReqObj || null;
+    const onResume = opts.onResume;
+
+    let statusCode = 200;
+    let headersSentToReal = false;
+    let isSse = false;
+    let isJson = false;
+    let sseBuffer = "";
+    const jsonChunks = [];
+    let accumulatedText = "";
+    let detectedCall = null;
+    let holdingAskTag = false;
+    let heldTagLines = [];
+    let pausingOrResuming = false;
+    let aborted = false;
+    let activePendingId = "";
+    let resumeAbortController = null;
+    let endedReal = false;
+
+    const endRealOnce = (chunk, enc, cb) => {
+      if (endedReal || realRes.writableEnded || realRes.destroyed) return;
+      endedReal = true;
+      if (chunk !== undefined) return realRes.end(chunk, enc, cb);
+      return realRes.end();
+    };
+
+    const onClientAbort = () => {
+      if (endedReal || realRes.writableEnded) return;
+      aborted = true;
+      if (activePendingId && typeof state.cancelPending === "function") {
+        state.cancelPending(activePendingId);
+        activePendingId = "";
+      }
+      if (resumeAbortController && !resumeAbortController.signal.aborted) {
+        try { resumeAbortController.abort(); } catch {}
+      }
+    };
+    const onReqClose = () => {
+      // On real Node http.IncomingMessage, 'close' fires after request body finishes reading
+      // (complete === true, aborted === false). Only treat as disconnect if incomplete or aborted.
+      if (req && req.complete === true && !req.aborted) return;
+      onClientAbort();
+    };
+    const cleanupAbortListeners = () => {
+      req?.off?.("close", onReqClose);
+      req?.off?.("aborted", onClientAbort);
+      realRes.off?.("close", onClientAbort);
+    };
+    req?.on?.("close", onReqClose);
+    req?.on?.("aborted", onClientAbort);
+    realRes.on?.("close", onClientAbort);
+
+    const hasPartialAskTagStart = (txt) => {
+      const lower = String(txt || "").toLowerCase();
+      if (lower.includes("<ask_user_question")) return true;
+      const openIdx = lower.lastIndexOf("<");
+      if (openIdx === -1) return false;
+      const tail = lower.slice(openIdx);
+      return tail.length < "<ask_user_question>".length && "<ask_user_question>".startsWith(tail);
+    };
+
+    const processSseLine = (line) => {
+      if (detectedCall) return "";
+      if (!line.startsWith("data:")) {
+        if (holdingAskTag) {
+          heldTagLines.push(`${line}\n`);
+          return "";
+        }
+        return `${line}\n`;
+      }
+      const rawData = line.slice(5).trim();
+      if (!rawData || rawData === "[DONE]") {
+        if (holdingAskTag) {
+          heldTagLines.push(`${line}\n`);
+          return "";
+        }
+        return `${line}\n`;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return `${line}\n`;
+      }
+      const { calls, strippedPayload, changed, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
+      if (textParts.length > 0) {
+        accumulatedText += textParts.join("");
+      }
+      if (calls.length > 0 && !detectedCall) {
+        detectedCall = calls[0];
+        holdingAskTag = false;
+        heldTagLines = [];
+      }
+      if (!changed) {
+        // Check structured text fallback for toolless providers (Gemini Web / ChatGPT),
+        // including multi-chunk streamed <ask_user_question>...</ask_user_question> tags.
+        if (!detectedCall && /<ask_user_question>/i.test(accumulatedText) && /<\/ask_user_question>/i.test(accumulatedText)) {
+          const textCalls = extractAskUserCalls(accumulatedText);
+          if (textCalls.length > 0) {
+            detectedCall = textCalls[0];
+            holdingAskTag = false;
+            heldTagLines = [];
+            return "";
+          }
+        }
+        if (!detectedCall && (holdingAskTag || hasPartialAskTagStart(accumulatedText))) {
+          holdingAskTag = true;
+          heldTagLines.push(`${line}\n`);
+          return "";
+        }
+        return `${line}\n`;
+      }
+      if (!strippedPayload) return "";
+      return `data: ${JSON.stringify(strippedPayload)}\n`;
+    };
+
+    const filterSseChunk = (text) => {
+      sseBuffer += text;
+      let out = "";
+      let nlIdx;
+      while ((nlIdx = sseBuffer.indexOf("\n")) !== -1) {
+        const line = sseBuffer.slice(0, nlIdx).replace(/\r$/, "");
+        sseBuffer = sseBuffer.slice(nlIdx + 1);
+        out += processSseLine(line);
+      }
+      return out;
+    };
+
+    const makeResumeResProxy = () =>
+      new Proxy(realRes, {
+        get(target, prop) {
+          if (prop === "writeHead") {
+            return (code, statusMessage, hdrsArg) => {
+              if (headersSentToReal || target.headersSent) return target;
+              headersSentToReal = true;
+              if (hdrsArg !== undefined) return target.writeHead(code, statusMessage, hdrsArg);
+              if (statusMessage !== undefined) return target.writeHead(code, statusMessage);
+              return target.writeHead(code);
+            };
+          }
+          if (prop === "end") {
+            return (chunk, enc, cb) => endRealOnce(chunk, enc, cb);
+          }
+          const val = target[prop];
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+
+    const triggerPauseAndResume = async (fc) => {
+      if (pausingOrResuming || aborted) return;
+      pausingOrResuming = true;
+      try {
+        const validQuestions = validateQuestions(fc?.args || {});
+        let answersPayload;
+        if (validQuestions.length === 0) {
+          answersPayload = {
+            error: "Invalid ask_user_question arguments: provide 1-4 questions with 2-4 options each.",
+            answers: [],
+          };
+        } else if (!state.canAsk(conversationId)) {
+          answersPayload = {
+            error: `Clarification round cap (${state.maxRounds}) reached. Proceed using your best assumptions.`,
+            answers: [],
+          };
+        } else {
+          const pending = state.createPending({
+            conversationId,
+            questions: validQuestions,
+            modelHint,
+          });
+          if (!pending) {
+            answersPayload = {
+              error: `Clarification round cap (${state.maxRounds}) reached. Proceed using your best assumptions.`,
+              answers: [],
+            };
+          } else {
+            activePendingId = pending.id;
+            answersPayload = await pending.promise;
+            activePendingId = "";
+            if (aborted || answersPayload?.aborted || realRes.destroyed || realRes.writableEnded) {
+              return;
+            }
+          }
+        }
+        const normalizedFc = {
+          ...(fc?.id ? { id: fc.id } : {}),
+          name: ASK_USER_QUESTION_TOOL_NAME,
+          args: { questions: validQuestions.length > 0 ? validQuestions : fc?.args?.questions || [] },
+        };
+        const resumedReqObj = buildResumedGeminiRequest(origReqObj, normalizedFc, answersPayload);
+        const resumeRes = makeResumeResProxy();
+        resumeAbortController = typeof AbortController === "function" ? new AbortController() : null;
+        if (aborted && resumeAbortController) resumeAbortController.abort();
+        await onResume(resumedReqObj, resumeRes, { signal: resumeAbortController?.signal || null });
+        endRealOnce();
+      } catch {
+        endRealOnce();
+      } finally {
+        resumeAbortController = null;
+        cleanupAbortListeners();
+      }
+    };
+
+    return new Proxy(realRes, {
+      get(target, prop) {
+        if (prop === "writeHead") {
+          return (code, statusMessage, hdrsArg) => {
+            statusCode = Number(code) || 200;
+            const hdrs =
+              hdrsArg && typeof hdrsArg === "object"
+                ? hdrsArg
+                : statusMessage && typeof statusMessage === "object"
+                  ? statusMessage
+                  : {};
+            for (const [k, v] of Object.entries(hdrs)) {
+              if (String(k).toLowerCase() === "content-type") {
+                const ct = String(v || "").toLowerCase();
+                if (ct.includes("text/event-stream")) isSse = true;
+                else if (ct.includes("application/json")) isJson = true;
+              }
+            }
+            if (isJson && statusCode === 200) {
+              // Defer JSON headers until end() in case we pause and resume.
+              return target;
+            }
+            headersSentToReal = true;
+            if (hdrsArg !== undefined) return target.writeHead(code, statusMessage, hdrsArg);
+            if (statusMessage !== undefined) return target.writeHead(code, statusMessage);
+            return target.writeHead(code);
+          };
+        }
+        if (prop === "write") {
+          return (chunk, enc, cb) => {
+            if (statusCode !== 200 || chunk == null) {
+              return target.write(chunk, enc, cb);
+            }
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
+            if (isSse) {
+              const filtered = filterSseChunk(buf.toString("utf8"));
+              if (!filtered) return true;
+              return target.write(filtered, "utf8", cb);
+            }
+            if (isJson) {
+              jsonChunks.push(buf);
+              return true;
+            }
+            return target.write(chunk, enc, cb);
+          };
+        }
+        if (prop === "end") {
+          return (chunk, enc, cb) => {
+            if (statusCode !== 200) {
+              cleanupAbortListeners();
+              return endRealOnce(chunk, enc, cb);
+            }
+            if (chunk != null && typeof chunk !== "function") {
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
+              if (isSse) {
+                const filtered = filterSseChunk(buf.toString("utf8"));
+                if (filtered) target.write(filtered, "utf8");
+              } else if (isJson) {
+                jsonChunks.push(buf);
+              } else {
+                return endRealOnce(chunk, enc, cb);
+              }
+            }
+            if (statusCode === 200 && isSse && sseBuffer.trim()) {
+              const tail = processSseLine(sseBuffer.replace(/\r$/, ""));
+              sseBuffer = "";
+              if (tail) target.write(tail, "utf8");
+            }
+            if (statusCode === 200 && !isSse && isJson && jsonChunks.length > 0) {
+              const rawBuf = jsonChunks.length === 1 ? jsonChunks[0] : Buffer.concat(jsonChunks);
+              try {
+                const parsed = JSON.parse(rawBuf.toString("utf8"));
+                const { calls, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
+                if (calls.length > 0) {
+                  detectedCall = calls[0];
+                } else if (textParts.length > 0) {
+                  const textCalls = extractAskUserCalls(textParts.join(""));
+                  if (textCalls.length > 0) detectedCall = textCalls[0];
+                }
+              } catch {}
+              if (!detectedCall) {
+                if (!headersSentToReal && !target.headersSent) {
+                  headersSentToReal = true;
+                  target.writeHead(200, { "Content-Type": "application/json" });
+                }
+                return endRealOnce(rawBuf);
+              }
+            }
+            if (detectedCall) {
+              void triggerPauseAndResume(detectedCall);
+              return target;
+            }
+            if (heldTagLines.length > 0) {
+              const flushed = heldTagLines.join("");
+              heldTagLines = [];
+              holdingAskTag = false;
+              if (flushed) target.write(flushed, "utf8");
+            }
+            cleanupAbortListeners();
+            return endRealOnce();
+          };
+        }
+        const val = target[prop];
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+  }
+
+  // ---- Renderer UI half (flyout picker using live.js/live.css conventions) ----
+  let activePickerEl = null;
+  let activePickerCleanup = null;
+  let pollTimer = null;
+  let shownQuestionIds = new Set();
+
+  function closeAskUserQuestionPicker() {
+    if (typeof activePickerCleanup === "function") {
+      try { activePickerCleanup(); } catch {}
+      activePickerCleanup = null;
+    }
+    if (activePickerEl) {
+      try { activePickerEl.remove(); } catch {}
+      activePickerEl = null;
+    }
+  }
+
+  function openAskUserQuestionPicker({ id = "", questions = [], onSubmit, onSkip, anchorEl = null } = {}) {
+    if (typeof document === "undefined") return null;
+    const valid = validateQuestions(questions);
+    if (valid.length === 0) return null;
+    closeAskUserQuestionPicker();
+
+    const answers = {};
+    for (const q of valid) {
+      const rec = q.options.find((o) => o.recommended) || q.options[0];
+      if (rec) {
+        answers[q.id] = q.multiSelect
+          ? { kind: "preset", value: [rec.label] }
+          : { kind: "preset", value: rec.label };
+      }
+    }
+
+    let currentIdx = 0;
+    const pop = document.createElement("div");
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "Clarifying questions");
+    pop.setAttribute("data-agy-own", "1");
+    pop.setAttribute("data-agy-ask-user-picker", "1");
+    pop.setAttribute("data-question-request-id", String(id || ""));
+    pop.className =
+      "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none flex flex-col p-3 gap-2 agy-effort-flyout agy-ask-user-picker";
+    pop.style.zIndex = "6000";
+
+    const optionButtons = [];
+
+    const finishSubmit = () => {
+      closeAskUserQuestionPicker();
+      if (typeof onSubmit === "function") {
+        onSubmit({ id, answers, skipped: false, formatted: formatAnswersForModel(valid, answers, { skipped: false }) });
+      }
+    };
+
+    const finishSkip = () => {
+      closeAskUserQuestionPicker();
+      if (typeof onSkip === "function") {
+        onSkip({ id, answers: {}, skipped: true, formatted: formatAnswersForModel(valid, {}, { skipped: true }) });
+      }
+    };
+
+    const renderBody = () => {
+      optionButtons.length = 0;
+      if (Array.isArray(pop.children)) {
+        while (pop.children.length > 0) {
+          pop.children[0].remove?.();
+        }
+      } else {
+        pop.textContent = "";
+      }
+
+      const q = valid[currentIdx];
+      const headerRow = document.createElement("div");
+      headerRow.className = "flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground";
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = valid.length > 1 ? `${q.header} (${currentIdx + 1}/${valid.length})` : q.header;
+      headerRow.appendChild(titleSpan);
+      pop.appendChild(headerRow);
+
+      const qText = document.createElement("div");
+      qText.className = "text-sm font-medium text-foreground";
+      qText.textContent = q.question;
+      pop.appendChild(qText);
+
+      const curAns = answers[q.id] || { kind: "preset", value: q.multiSelect ? [] : "" };
+      const listEl = document.createElement("div");
+      listEl.className = "flex flex-col gap-1";
+
+      for (let i = 0; i < q.options.length; i += 1) {
+        const opt = q.options[i];
+        const isSelected =
+          curAns.kind === "preset" &&
+          (q.multiSelect
+            ? Array.isArray(curAns.value) && curAns.value.includes(opt.label)
+            : curAns.value === opt.label);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute("role", "menuitem");
+        btn.setAttribute("data-agy-clarify-option", "1");
+        btn.setAttribute("data-option-index", String(i));
+        btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+        btn.className =
+          "agy-overlay-item agy-clarify-option w-full text-left rounded-md px-2 py-1.5 flex items-center justify-between gap-2 cursor-pointer" +
+          (isSelected ? " bg-secondary text-foreground" : " text-secondary-foreground");
+
+        const leftWrap = document.createElement("div");
+        leftWrap.className = "flex flex-col min-w-0";
+        const lbl = document.createElement("span");
+        lbl.className = "text-sm font-medium truncate";
+        lbl.textContent = `${i + 1}. ${opt.label}`;
+        leftWrap.appendChild(lbl);
+        if (opt.description) {
+          const desc = document.createElement("span");
+          desc.className = "text-xs opacity-70 truncate";
+          desc.textContent = opt.description;
+          leftWrap.appendChild(desc);
+        }
+        btn.appendChild(leftWrap);
+
+        if (opt.recommended) {
+          const badge = document.createElement("span");
+          badge.setAttribute("data-agy-clarify-rec-badge", "1");
+          badge.className = "agy-clarify-rec-badge shrink-0 text-xs px-1.5 py-0.5 rounded-full";
+          badge.textContent = "Recommended";
+          btn.appendChild(badge);
+        }
+
+        btn.addEventListener("click", (ev) => {
+          ev?.preventDefault?.();
+          ev?.stopPropagation?.();
+          if (q.multiSelect) {
+            const prev = curAns.kind === "preset" && Array.isArray(curAns.value) ? [...curAns.value] : [];
+            const idx = prev.indexOf(opt.label);
+            if (idx >= 0) prev.splice(idx, 1);
+            else prev.push(opt.label);
+            answers[q.id] = { kind: "preset", value: prev };
+          } else {
+            answers[q.id] = { kind: "preset", value: opt.label };
+          }
+          renderBody();
+        });
+
+        optionButtons.push(btn);
+        listEl.appendChild(btn);
+      }
+      pop.appendChild(listEl);
+
+      // Custom free-text answer input (always available).
+      const customInput = document.createElement("input");
+      customInput.type = "text";
+      customInput.setAttribute("data-agy-clarify-custom-input", "1");
+      customInput.placeholder = "Or type a custom answer...";
+      customInput.className = "agy-clarify-custom-input w-full rounded-md border border-border px-2 py-1 text-sm";
+      customInput.value = curAns.kind === "custom" ? String(curAns.value || "") : "";
+      customInput.addEventListener("input", () => {
+        const val = String(customInput.value || "").trim();
+        if (val) {
+          answers[q.id] = { kind: "custom", value: val };
+        }
+      });
+      customInput.addEventListener("keydown", (ev) => {
+        if (ev?.key === "Enter") {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          const val = String(customInput.value || "").trim();
+          if (val) answers[q.id] = { kind: "custom", value: val };
+          if (currentIdx + 1 < valid.length) {
+            currentIdx += 1;
+            renderBody();
+          } else {
+            finishSubmit();
+          }
+        } else if (ev?.key === "Escape") {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          finishSkip();
+        }
+      });
+      pop.appendChild(customInput);
+
+      // Footer actions.
+      const footer = document.createElement("div");
+      footer.className = "flex items-center justify-between gap-2 pt-1";
+      const skipBtn = document.createElement("button");
+      skipBtn.type = "button";
+      skipBtn.setAttribute("data-agy-clarify-skip", "1");
+      skipBtn.className = "agy-overlay-item text-xs px-2 py-1 rounded-md cursor-pointer opacity-80";
+      skipBtn.textContent = "Skip (Esc)";
+      skipBtn.addEventListener("click", (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        finishSkip();
+      });
+      footer.appendChild(skipBtn);
+
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.setAttribute("data-agy-clarify-submit", "1");
+      submitBtn.className = "agy-btn-primary text-xs px-3 py-1 rounded-md cursor-pointer font-medium";
+      submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : "Continue";
+      submitBtn.addEventListener("click", (ev) => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        const val = String(customInput.value || "").trim();
+        if (val) answers[q.id] = { kind: "custom", value: val };
+        if (currentIdx + 1 < valid.length) {
+          currentIdx += 1;
+          renderBody();
+        } else {
+          finishSubmit();
+        }
+      });
+      footer.appendChild(submitBtn);
+      pop.appendChild(footer);
+    };
+
+    const onKeyDown = (ev) => {
+      if (!ev) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        finishSkip();
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        if (optionButtons.length === 0) return;
+        const activeIdx = optionButtons.indexOf(document.activeElement);
+        const delta = ev.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = activeIdx < 0 ? 0 : (activeIdx + delta + optionButtons.length) % optionButtons.length;
+        ev.preventDefault?.();
+        optionButtons[nextIdx]?.focus?.();
+      }
+    };
+
+    renderBody();
+    const mountParent = anchorEl?.parentNode || document.body;
+    mountParent?.appendChild?.(pop);
+    document.addEventListener?.("keydown", onKeyDown, true);
+    activePickerEl = pop;
+    activePickerCleanup = () => {
+      document.removeEventListener?.("keydown", onKeyDown, true);
+    };
+    return pop;
+  }
+
+  function startAskUserPolling({ fetchImpl, getConversationId } = {}) {
+    if (pollTimer || typeof window === "undefined") return;
+    const doFetch = fetchImpl || (typeof window.fetch === "function" ? window.fetch.bind(window) : null);
+    if (!doFetch) return;
+    const resolveBase = () => {
+      const port = Number(window.__agyDiscoveredProxyPort || 0);
+      return port > 0 ? `http://127.0.0.1:${port}` : "";
+    };
+    pollTimer = setInterval(async () => {
+      if (activePickerEl) return;
+      try {
+        const cid = typeof getConversationId === "function" ? String(getConversationId() || "").trim() : "";
+        const qs = cid ? `?conversationId=${encodeURIComponent(cid)}` : "";
+        const resp = await doFetch(`${resolveBase()}/_agy/ask-user/pending${qs}`);
+        if (!resp?.ok) return;
+        const data = await resp.json().catch(() => null);
+        const list = Array.isArray(data?.pending) ? data.pending : [];
+        const next = list.find((item) => item && item.id && !shownQuestionIds.has(item.id));
+        if (!next) return;
+        shownQuestionIds.add(next.id);
+        void doFetch(`${resolveBase()}/_agy/ask-user/ack`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: next.id }),
+        }).catch(() => {});
+        const anchor = document.querySelector?.(".surface-composer-card, [data-agy-role='composer']") || null;
+        openAskUserQuestionPicker({
+          id: next.id,
+          questions: next.questions,
+          anchorEl: anchor,
+          onSubmit: async ({ id, answers }) => {
+            try {
+              await doFetch(`${resolveBase()}/_agy/ask-user/answer`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id, answers, skipped: false }),
+              });
+            } catch {}
+          },
+          onSkip: async ({ id }) => {
+            try {
+              await doFetch(`${resolveBase()}/_agy/ask-user/answer`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id, answers: {}, skipped: true }),
+              });
+            } catch {}
+          },
+        });
+      } catch {}
+    }, 650);
+    if (typeof pollTimer.unref === "function") pollTimer.unref();
+  }
+
+  function stopAskUserPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    closeAskUserQuestionPicker();
+  }
+
+  return {
+    ASK_USER_QUESTION_TOOL_NAME,
+    PROTOCOL_MARKER,
+    DEFAULT_MAX_ROUNDS,
+    HARD_MAX_ROUNDS,
+    ASK_USER_QUESTION_PROMPT_BLOCK,
+    buildToolDeclaration,
+    validateQuestions,
+    extractAskUserCalls,
+    isAskUserToolName,
+    extractAskUserFunctionCallsFromGeminiPayload,
+    formatAnswersForModel,
+    buildResumedGeminiRequest,
+    appendAskUserPromptText,
+    injectAskUserQuestionIntoGeminiRequest,
+    createQuestionState,
+    extractRawAskUserCallsFromGeminiPayload,
+    wrapResWithAskUserQuestionPause,
+    openAskUserQuestionPicker,
+    closeAskUserQuestionPicker,
+    startAskUserPolling,
+    stopAskUserPolling,
+  };
+});

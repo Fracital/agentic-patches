@@ -16,6 +16,7 @@ const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 const cosBridgePath = path.join(path.dirname(personaModPath), "cosBridge.js");
 const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
+const askUserQuestion = require("./askUserQuestion.js");
 const freebuffProvider = require("./freebuffProvider.js");
 const realBrowserAuth = require("./realBrowserAuth.js");
 let loadedPersonaMod = null;
@@ -3568,6 +3569,7 @@ class AccountProxyManager {
     this.debugErrorSeq = 0;
     this.syncHub = null;
     this.pinnedOrchestratorModels = new Map();
+    this.askUserQuestionState = askUserQuestion.createQuestionState();
     this._agenticConfigCache = null;
     this._agenticConfigRev = 0;
     this._lastRouteRev = 0;
@@ -11533,6 +11535,72 @@ class AccountProxyManager {
     sendJson(404, { ok: false, error: "Unknown voice endpoint" });
   }
 
+  async handleAskUserApiRequest(earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+    const state = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+    if (earlyPath === "/_agy/ask-user/pending" && req.method === "GET") {
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || "/_agy/ask-user/pending", "http://127.0.0.1");
+      } catch {
+        urlObj = new URL("http://127.0.0.1/_agy/ask-user/pending");
+      }
+      const conversationId = urlObj.searchParams.get("conversationId") || "";
+      sendJson(200, { ok: true, pending: state.getPending({ conversationId }) });
+      return;
+    }
+    if (earlyPath === "/_agy/ask-user/ack" && req.method === "POST") {
+      let body = {};
+      try { body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {}; } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      sendJson(200, { ok: true, acked: state.ack(body.id) });
+      return;
+    }
+    if (earlyPath === "/_agy/ask-user/answer" && req.method === "POST") {
+      let body = {};
+      try { body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {}; } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const result = state.submitAnswer({ id: body.id, answers: body.answers, skipped: Boolean(body.skipped) });
+      sendJson(result.ok ? 200 : 404, result);
+      return;
+    }
+    sendJson(404, { ok: false, error: "Unknown ask-user endpoint" });
+  }
+
+  async handleAskUserQuestionPause(origReqObj, functionCall, opts = {}) {
+    const state = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+    const pending = state.createPending({
+      conversationId: opts.conversationId || "",
+      questions: functionCall?.args?.questions || [],
+      modelHint: opts.modelHint || "",
+    });
+    if (!pending) return null;
+    const answersPayload = await pending.promise;
+    return {
+      id: pending.id,
+      round: pending.round,
+      answersPayload,
+      resumedReqObj: askUserQuestion.buildResumedGeminiRequest(origReqObj, functionCall, answersPayload),
+    };
+  }
+
   async handleFallbackApiRequest(_earlyPath, req, res, reqBody) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -12043,6 +12111,11 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/ask-user" || earlyPath.startsWith("/_agy/ask-user/")) {
+      await this.handleAskUserApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
     if (earlyPath === "/_agy/voice" || earlyPath.startsWith("/_agy/voice/")) {
       await this.handleVoiceAgentApiRequest(earlyPath, req, res, reqBody);
       return;
@@ -12215,6 +12288,59 @@ class AccountProxyManager {
         : cleanRequestModel === "gemini-flash-worker-agy"
           ? "executor"
           : "direct";
+
+      if (parsedReqObj && !isUtilityOrWorker) {
+        const cfgForAskUser = this.getAgenticConfig();
+        const askEnabled = cfgForAskUser?.mods?.clarifyingQuestions !== false;
+        const askState = this.askUserQuestionState || (this.askUserQuestionState = askUserQuestion.createQuestionState());
+        const inj = askUserQuestion.injectAskUserQuestionIntoGeminiRequest(parsedReqObj, {
+          enabled: askEnabled,
+          isUtility: isUtilityOrWorker,
+          round: askState.getRounds(conversationId),
+        });
+        if (inj.changed) {
+          reqBody = Buffer.from(JSON.stringify(parsedReqObj), "utf8");
+          parsedGenerateObj = parsedReqObj;
+          bodyWasRewritten = true;
+        }
+        if (askEnabled) {
+          const origReqSnapshot = JSON.parse(JSON.stringify(parsedReqObj));
+          res = askUserQuestion.wrapResWithAskUserQuestionPause(res, {
+            req,
+            origReqObj: origReqSnapshot,
+            conversationId,
+            modelHint: cleanRequestModel,
+            state: askState,
+            onResume: async (resumedReqObj, resumeRes, resumeOpts = {}) => {
+              const resumedBuf = Buffer.from(JSON.stringify(resumedReqObj), "utf8");
+              const resumeReq = require("stream").Readable.from([resumedBuf]);
+              resumeReq.method = req.method;
+              resumeReq.url = req.url;
+              resumeReq.headers = {
+                ...(req.headers || {}),
+                "content-length": String(resumedBuf.length),
+                "x-agy-ask-user-resume": "1",
+              };
+              resumeReq.socket = req.socket;
+              const sig = resumeOpts?.signal;
+              const onAbortResume = () => {
+                resumeReq.aborted = true;
+                try { resumeReq.emit("aborted"); } catch {}
+                try { resumeReq.destroy(); } catch {}
+              };
+              if (sig) {
+                if (sig.aborted) onAbortResume();
+                else sig.addEventListener("abort", onAbortResume, { once: true });
+              }
+              try {
+                await this.handleProxyRequest(resumeReq, resumeRes, upstreamBase);
+              } finally {
+                if (sig) sig.removeEventListener("abort", onAbortResume);
+              }
+            },
+          });
+        }
+      }
 
       if (
         parsedReqObj &&
@@ -12520,7 +12646,7 @@ class AccountProxyManager {
                 thinkingLevel: pSettings.thinkingLevel,
                 conversationId,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 skipWriteOnStatus: [401, 402, 403, 409, 410, 429, 500, 502, 503, 504],
                 attempt: 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -13593,7 +13719,7 @@ class AccountProxyManager {
               thinkingLevel: pSettings.thinkingLevel,
               conversationId,
               req,
-              res,
+              res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
               skipWriteOnStatus: [],
               attempt: 1,
               onDebugError: this.makeDebugErrorEmitter({
