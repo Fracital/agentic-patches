@@ -550,8 +550,8 @@ export function applyAntigravityPatches(opts = {}) {
   const runtime = syncedRuntimes[0];
   const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(runtime.patchDir);
   const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
-  const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
-  const kaliMcp = opts.skipPrefs ? null : registerKaliMcp(opts);
+  const mcpBridge = opts.skipPrefs || opts.skipMcp ? null : registerMcpBridge();
+  const kaliMcp = opts.skipPrefs || opts.skipMcp ? null : registerKaliMcp(opts);
 
   for (const ex of excludedInstalls) {
     console.warn(`[antigravity] INFO: skipping ${ex.dirName} (${ex.inst.asarPath}) — ${ex.reason}.`);

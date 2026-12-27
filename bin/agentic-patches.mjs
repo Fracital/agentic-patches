@@ -178,6 +178,7 @@ async function cmdApply(argv) {
     results.antigravity = applyAntigravityPatches({
       liveOnly,
       skipLs,
+      skipMcp,
       includeInstalls,
       excludeInstalls,
       forceIncludeExcluded,

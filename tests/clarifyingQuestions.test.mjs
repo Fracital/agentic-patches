@@ -1986,6 +1986,25 @@ test("CLI apply: isolated patch dir keeps stickers.json out of shared dir and --
     assert.equal(out.hostDiagMcp, undefined, "--skip-mcp must suppress hostDiagMcp registration");
     assert.equal(out.electronChatMcp, undefined, "--skip-mcp must suppress electronChatMcp registration");
     assert.equal(out.vibeosMcp, undefined, "--skip-mcp must suppress vibeosMcp registration");
+    assert.equal(out.antigravity?.mcpBridge, null, "--skip-mcp must suppress registerMcpBridge inside applyAntigravityPatches");
+    assert.equal(out.antigravity?.kaliMcp, null, "--skip-mcp must suppress registerKaliMcp inside applyAntigravityPatches");
+    const sandboxMcpConfig = path.join(fakeHome, ".gemini", "config", "mcp_config.json");
+    assert.equal(
+      fs.existsSync(sandboxMcpConfig),
+      false,
+      "--skip-mcp must not create or touch ~/.gemini/config/mcp_config.json"
+    );
+
+    // Without --skip-mcp, kali-mcp IS written into the sandbox mcp_config.json
+    const runWithMcp = spawnSync(
+      process.execPath,
+      [cliPath, "apply", "--antigravity-only", "--live-only", "--patch-dir", isoDir],
+      { cwd: REPO_ROOT, env, encoding: "utf8" }
+    );
+    assert.equal(runWithMcp.status, 0, `CLI apply without --skip-mcp failed: ${runWithMcp.stderr || runWithMcp.stdout}`);
+    assert.equal(fs.existsSync(sandboxMcpConfig), true, "without --skip-mcp, mcp_config.json must be written");
+    const parsedMcp = JSON.parse(fs.readFileSync(sandboxMcpConfig, "utf8"));
+    assert.ok(parsedMcp?.mcpServers?.["kali-mcp"], "without --skip-mcp, kali-mcp entry must be written to sandbox mcp_config.json");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
