@@ -5309,7 +5309,7 @@ class AccountProxyManager {
           const curPendingTs = Number(curPm.pendingNewThreadVariant?.updatedAtMs || 0);
           const nextPendingTs = Number(bundle.personaMod.pendingNewThreadVariant.updatedAtMs || 0);
           const ageMs = Date.now() - nextPendingTs;
-          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 120_000 && nextPendingTs >= curPendingTs) {
+          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 10 * 60_000 && nextPendingTs >= curPendingTs) {
             pmPatch.pendingNewThreadVariant = bundle.personaMod.pendingNewThreadVariant;
           }
         }
@@ -5317,7 +5317,7 @@ class AccountProxyManager {
           const curPendingTs = Number(curPm.pendingNewThreadOrchestratorVariant?.updatedAtMs || 0);
           const nextPendingTs = Number(bundle.personaMod.pendingNewThreadOrchestratorVariant.updatedAtMs || 0);
           const ageMs = Date.now() - nextPendingTs;
-          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 120_000 && nextPendingTs >= curPendingTs) {
+          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 10 * 60_000 && nextPendingTs >= curPendingTs) {
             pmPatch.pendingNewThreadOrchestratorVariant = bundle.personaMod.pendingNewThreadOrchestratorVariant;
           }
         }
@@ -16846,21 +16846,23 @@ function readClaudeDesktopCookies(configDir = getClaudeDesktopConfigDir()) {
   if (dbEntries.length === 0) return null;
 
   const pyScript = [
-    "import json, sqlite3, sys",
+    "import json, pathlib, sqlite3, sys",
     "p = sys.argv[1]",
+    "u = pathlib.Path(p).as_uri()",
     "try:",
-    "  con = sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
+    "  con = sqlite3.connect(f'{u}?mode=ro', uri=True)",
     "  rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%'\").fetchall()",
     "  con.close()",
     "except sqlite3.OperationalError:",
-    "  con = sqlite3.connect(f'file:{p}?mode=ro&immutable=1', uri=True)",
+    "  con = sqlite3.connect(f'{u}?mode=ro&immutable=1', uri=True)",
     "  rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%'\").fetchall()",
     "  con.close()",
     "print(json.dumps(rows))",
   ].join("\n");
 
+  const pyBin = process.platform === "win32" ? "python" : "python3";
   for (const { dbPath, mtimeMs } of dbEntries) {
-    const res = spawnSync("python3", ["-c", pyScript, dbPath], {
+    const res = spawnSync(pyBin, ["-c", pyScript, dbPath], {
       encoding: "utf8",
       timeout: 5000,
       maxBuffer: 4 * 1024 * 1024,

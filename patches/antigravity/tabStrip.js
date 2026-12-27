@@ -1147,6 +1147,13 @@
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      const store = getConversationStore();
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, deleted: true }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
       render();
       void callConversationRpc("UpdateConversation", {
@@ -1167,6 +1174,13 @@
           ...dataOverride,
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
+      }
+      const store = getConversationStore();
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, deleted: true }, nextRev);
+        } catch {}
       }
       lastRenderSignature = "";
       render();
@@ -2681,7 +2695,10 @@
         if (seen.has(pid)) continue;
         if (getPendingRemoval(pid)) continue;
         const lsConv = lsById.get(pid);
-        if (lsConv && !lsConv.pinned) continue;
+        if (lsConv && !lsConv.pinned) {
+          knownPinnedTabs.delete(pid);
+          continue;
+        }
         seen.add(pid);
         const updatedAt = Number(lsConv?.updatedAt || known.updatedAt || 0);
         tabs.push({

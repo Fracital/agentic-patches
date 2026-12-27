@@ -85,7 +85,15 @@ function extractWorkspacePath(projectData) {
       const folderUri = res?.[key]?.folderUri;
       if (folderUri) {
         const uri = String(folderUri);
-        return uri.startsWith("file://") ? decodeURIComponent(uri.slice(7)) : uri;
+        if (!/^file:\/\//i.test(uri)) return uri;
+        if (process.platform === "win32") {
+          const winDriveMatch = uri.match(/^file:\/\/\/?([a-zA-Z]:[\\/].*)$/i);
+          if (winDriveMatch) return decodeURIComponent(winDriveMatch[1]);
+          try {
+            return fileURLToPath(uri);
+          } catch {}
+        }
+        return decodeURIComponent(uri.slice(7));
       }
     }
   }

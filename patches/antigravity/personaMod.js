@@ -8742,7 +8742,8 @@ function readChromiumGoogleCookies(cookieDbPath) {
     "        os.remove(tmp)",
   ].join("\n");
   try {
-    const raw = execFileSync("python3", ["-c", py, cookieDbPath, AISTUDIO_GOOGLE_COOKIE_NAMES.join(",")], {
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const raw = execFileSync(pyBin, ["-c", py, cookieDbPath, AISTUDIO_GOOGLE_COOKIE_NAMES.join(",")], {
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],

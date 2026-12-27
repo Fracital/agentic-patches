@@ -12660,7 +12660,7 @@ const OPENCODE_LOGO_SVG =
               typeof rawPending.activeVariantId === "string" &&
               rawPending.activeVariantId.trim() &&
               age >= 0 &&
-              age < 120_000;
+              age < 10 * 60_000;
             const promotedVariant = freshPending ? rawPending.activeVariantId.trim() : "";
             const promotedThinking =
               freshPending && typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "";
