@@ -1084,3 +1084,47 @@ test("E2E IPC auth & capability handshake: first request succeeds (no lazy-init 
     else delete globalThis.__agyAskUserAuthToken;
   }
 });
+
+test("Self-healing unacked deadline: if renderer poll fails with 401 and never acks, held SSE stream auto-releases cleanly instead of hanging", async () => {
+  const auq = require(ASK_PATH);
+  const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 30000, unackedTimeoutMs: 60 });
+  let resumedPayload = null;
+  let endCalls = 0;
+  let done;
+  const finished = new Promise((r) => { done = r; });
+
+  const fakeRes = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead() { this.headersSent = true; },
+    write() { return true; },
+    end() { endCalls += 1; this.writableEnded = true; done(); },
+    on() {},
+    off() {},
+  };
+
+  const w = auq.wrapResWithAskUserQuestionPause(fakeRes, {
+    origReqObj: { request: { contents: [{ role: "user", parts: [{ text: "build dashboard" }] }] } },
+    conversationId: "conv-unacked",
+    state,
+    onResume: async (resumedReqObj, resumeRes) => {
+      resumedPayload = resumedReqObj.request.contents[2].parts[0].functionResponse.response;
+      resumeRes.writeHead(200, { "Content-Type": "text/event-stream" });
+      resumeRes.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "Recovered after unacked timeout." }] } }] })}\n\n`);
+      resumeRes.write("data: [DONE]\n\n");
+      resumeRes.end();
+    },
+  });
+
+  w.writeHead(200, { "Content-Type": "text/event-stream" });
+  w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ functionCall: { id: "fc-ua", name: "ask_user_question", args: { questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }] } } }] } }] })}\n\n`);
+  w.write("data: [DONE]\n\n");
+  w.end();
+
+  await finished;
+  assert.equal(resumedPayload?.timedOut, true, "unacked question must auto-release as timedOut");
+  assert.equal(resumedPayload?.unacked, true, "unacked question must flag unacked:true");
+  assert.equal(endCalls, 1, "held SSE stream must terminate cleanly once");
+  assert.equal(state.getPending({ conversationId: "conv-unacked" }).length, 0);
+});

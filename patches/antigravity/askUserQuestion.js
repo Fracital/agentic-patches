@@ -16,6 +16,7 @@
   const MAX_QUESTIONS_PER_CALL = 4;
   const MAX_OPTIONS_PER_QUESTION = 4;
   const DEFAULT_PENDING_TIMEOUT_MS = 5 * 60_000;
+  const DEFAULT_UNACKED_TIMEOUT_MS = 20_000;
   const MAX_PENDING_QUESTIONS = 64;
   const MAX_TRACKED_CONVS = 1000;
   const MAX_ID_LEN = 64;
@@ -326,6 +327,9 @@
     const timeoutMs = Number.isFinite(Number(opts.timeoutMs))
       ? Math.max(20, Math.floor(Number(opts.timeoutMs)))
       : DEFAULT_PENDING_TIMEOUT_MS;
+    const unackedTimeoutMs = Number.isFinite(Number(opts.unackedTimeoutMs))
+      ? Math.max(20, Math.floor(Number(opts.unackedTimeoutMs)))
+      : DEFAULT_UNACKED_TIMEOUT_MS;
     const pending = new Map();
     const roundsByConv = new Map();
     let seq = 0;
@@ -371,6 +375,7 @@
         const entry = pending.get(id);
         if (!entry) return;
         pending.delete(id);
+        if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
         entry.resolve({
           skipped: true,
           timedOut: true,
@@ -380,6 +385,26 @@
       }, timeoutMs);
       if (typeof timer.unref === "function") timer.unref();
 
+      const effectiveUnackedMs = Math.min(timeoutMs, unackedTimeoutMs);
+      const unackedTimer =
+        effectiveUnackedMs < timeoutMs
+          ? setTimeout(() => {
+              const entry = pending.get(id);
+              if (!entry || entry.acked) return;
+              pending.delete(id);
+              clearTimeout(entry.timer);
+              entry.resolve({
+                skipped: true,
+                timedOut: true,
+                unacked: true,
+                answers: [],
+                summary:
+                  "No UI renderer acknowledged the clarifying question within timeout (possible auth or bridge error). Proceed immediately using your recommended defaults.",
+              });
+            }, effectiveUnackedMs)
+          : null;
+      if (unackedTimer && typeof unackedTimer.unref === "function") unackedTimer.unref();
+
       pending.set(id, {
         id,
         conversationId: String(conversationId || "").trim().toLowerCase(),
@@ -388,6 +413,7 @@
         createdAt: Date.now(),
         acked: false,
         timer,
+        unackedTimer,
         resolve: resolveFn,
       });
       return { id, questions: valid, round: curRounds + 1, maxRounds, promise };
@@ -419,6 +445,10 @@
       const entry = pending.get(String(id || "").trim());
       if (!entry) return false;
       entry.acked = true;
+      if (entry.unackedTimer) {
+        clearTimeout(entry.unackedTimer);
+        entry.unackedTimer = null;
+      }
       return true;
     }
 
@@ -427,6 +457,7 @@
       const entry = pending.get(key);
       if (!entry) return { ok: false, error: "Pending question not found or expired" };
       clearTimeout(entry.timer);
+      if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
       pending.delete(key);
       const formatted = formatAnswersForModel(entry.questions, answers, { skipped });
       entry.resolve(formatted);
@@ -438,6 +469,7 @@
       const entry = pending.get(key);
       if (!entry) return false;
       clearTimeout(entry.timer);
+      if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
       pending.delete(key);
       entry.resolve({ aborted: true, skipped: true, answers: [], summary: "Client disconnected." });
       return true;

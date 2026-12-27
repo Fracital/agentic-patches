@@ -411,6 +411,10 @@ export function applyAntigravityPatches(opts = {}) {
         asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
       } catch (err) {
         if (opts.asarPath) throw err;
+        console.warn(
+          `[antigravity] WARNING: app.asar (${inst.asarPath}) could not be rebuilt (${err.message}). ` +
+            `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' so app.asar/dist/customPatches.js stays in sync.`
+        );
         asarResults.push({
           status: "error",
           asarPath: inst.asarPath,
