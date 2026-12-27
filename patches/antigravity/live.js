@@ -2595,21 +2595,32 @@
     if (!sub || !wrap) return;
     const hostMenu = document.getElementById(MENU_ID);
     if (!hostMenu) return;
-    const menuRect = hostMenu.getBoundingClientRect();
-    const wrapRect = wrap.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const placement = computeSubmenuPlacement({
-      menuRect,
-      wrapRect,
-      subWidth: sub.offsetWidth || 236,
-      subHeight: sub.offsetHeight || 200,
-      viewportWidth: vw,
-      viewportHeight: vh,
-    });
-    sub.dataset.side = placement.side;
-    sub.style.top = `${Math.round(placement.top)}px`;
-    sub.style.maxHeight = `${Math.round(placement.maxHeight)}px`;
+    const isUsageSub = Boolean(sub.classList?.contains?.("agy-menu-usage-submenu"));
+    const apply = () => {
+      if (!sub.isConnected || !wrap.isConnected || !hostMenu.isConnected) return;
+      const menuRect = hostMenu.getBoundingClientRect();
+      const wrapRect = wrap.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const measuredW = sub.offsetWidth || 0;
+      const measuredH = sub.offsetHeight || 0;
+      const placement = computeSubmenuPlacement({
+        menuRect,
+        wrapRect,
+        subWidth: measuredW || (isUsageSub ? 380 : 236),
+        subHeight: measuredH || (isUsageSub ? 420 : 200),
+        viewportWidth: vw,
+        viewportHeight: vh,
+      });
+      sub.dataset.side = placement.side;
+      sub.style.top = `${Math.round(placement.top)}px`;
+      sub.style.maxHeight = `${Math.round(placement.maxHeight)}px`;
+    };
+    apply();
+    // Re-measure after display flips from none to flex so wide usage submenus flip cleanly.
+    if (!sub.offsetWidth && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(apply);
+    }
   }
 
   const EMAIL_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
@@ -12080,6 +12091,7 @@ const OPENCODE_LOGO_SVG =
 
   let activeEffortFlyout = null;
   let activeKaliFlyout = null;
+  let suppressFlyoutHoverUntil = 0;
 
   const MODEL_FLYOUT_SELECTOR =
     '[data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout]';
@@ -12185,7 +12197,42 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
-  function scheduleCloseKaliFlyout(delayMs = 360) {
+  function dismissModelSelectorPopover(rootPop) {
+    suppressFlyoutHoverUntil = Date.now() + 260;
+    if (typeof clearModelPickerTimers === "function") {
+      clearModelPickerTimers();
+    }
+    closeAllModelFlyouts();
+    // Dispatch Escape synchronously on the popover and document so native Radix/BaseUI
+    // popovers close on the same tick instead of waiting on savePersonaConfigPatch.
+    const makeEsc = () =>
+      typeof KeyboardEvent === "function"
+        ? new KeyboardEvent("keydown", {
+            key: "Escape",
+            code: "Escape",
+            keyCode: 27,
+            which: 27,
+            bubbles: true,
+            cancelable: true,
+          })
+        : null;
+    try {
+      const escEv = makeEsc();
+      if (escEv && rootPop && rootPop.isConnected && typeof rootPop.dispatchEvent === "function") {
+        rootPop.dispatchEvent(escEv);
+      }
+      if (
+        typeof document !== "undefined" &&
+        typeof document.dispatchEvent === "function" &&
+        (!rootPop || rootPop.isConnected)
+      ) {
+        const docEsc = makeEsc();
+        if (docEsc) document.dispatchEvent(docEsc);
+      }
+    } catch {}
+  }
+
+  function scheduleCloseKaliFlyout(delayMs = 140) {
     if (!activeKaliFlyout) return;
     clearKaliFlyoutCloseTimer();
     activeKaliFlyout.timer = setTimeout(() => {
@@ -12198,7 +12245,11 @@ const OPENCODE_LOGO_SVG =
         closeAllModelFlyouts();
         return;
       }
-      if (activeEffortFlyout && activeEffortFlyout.popEl === activeKaliFlyout.el) {
+      if (
+        activeEffortFlyout &&
+        activeEffortFlyout.popEl === activeKaliFlyout.el &&
+        isElHovered(activeEffortFlyout.el)
+      ) {
         return;
       }
       if (
@@ -12238,7 +12289,7 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
-  function scheduleCloseEffortFlyout(delayMs = 300) {
+  function scheduleCloseEffortFlyout(delayMs = 120) {
     if (!activeEffortFlyout) return;
     clearEffortFlyoutCloseTimer();
     activeEffortFlyout.timer = setTimeout(() => {
@@ -12275,26 +12326,80 @@ const OPENCODE_LOGO_SVG =
     // Prefer offsetWidth/offsetHeight so data-starting-style scaleX(0.95) never underestimates flyout width.
     const measuredW = Math.max(Number(flyEl?.offsetWidth) || 0, Number(flyRect.width) || 0);
     const measuredH = Math.max(Number(flyEl?.offsetHeight) || 0, Number(flyRect.height) || 0);
+    const maxH = Math.max(160, vh - 24);
     const flyW = Math.min(vw - 24, measuredW || (isSubmodelFlyout ? 260 : 172));
-    const flyH = Math.min(vh - 24, measuredH || 180);
+    const flyH = Math.min(maxH, measuredH || 180);
 
-    let left = popRect.right - 2;
-    let side = "right";
-    if (left + flyW > vw - 12) {
-      // Keep 4px left-side flip offset expected by tests/swarmCatalog.test.mjs:397;
-      // .agy-effort-flyout[data-side="left"]::before (width:16px, right:-12px) bridges it.
-      const leftCandidate = popRect.left - flyW - 4;
-      if (leftCandidate >= 12) {
+    // Continue in the same direction as the parent submenu when popEl already opened left,
+    // or when popEl is a native submenu sitting to the left of the main model selector popover.
+    let preferLeft = popEl?.dataset?.side === "left";
+    if (!preferLeft && typeof document !== "undefined" && typeof document.querySelector === "function") {
+      const mainScroll = document.querySelector('[data-testid="model-selector-scroll-container"]');
+      const mainPop = mainScroll?.closest?.('[role="listbox"], [role="menu"]') || mainScroll;
+      if (mainPop && mainPop !== popEl && typeof mainPop.contains === "function" && !mainPop.contains(popEl)) {
+        const mainRect = mainPop.getBoundingClientRect?.();
+        if (mainRect && Number.isFinite(mainRect.left) && mainRect.left >= popRect.right - 20) {
+          preferLeft = true;
+        }
+      }
+    }
+
+    const rightCandidate = popRect.right - 2;
+    // Keep 4px left-side flip offset expected by tests/swarmCatalog.test.mjs:397;
+    // .agy-effort-flyout[data-side="left"]::before (width:16px, right:-12px) bridges it.
+    const leftCandidate = popRect.left - flyW - 4;
+    const fitsRight = rightCandidate + flyW <= vw - 12;
+    const fitsLeft = leftCandidate >= 12;
+    const spaceRight = vw - 12 - popRect.right;
+    const spaceLeft = popRect.left - 12;
+
+    let left;
+    let side;
+    if (preferLeft) {
+      if (fitsLeft) {
         left = leftCandidate;
+        side = "left";
+      } else if (fitsRight) {
+        left = rightCandidate;
+        side = "right";
+      } else if (spaceLeft >= spaceRight) {
+        left = 12;
         side = "left";
       } else {
         left = Math.max(12, vw - flyW - 12);
+        side = "right";
       }
+    } else if (fitsRight) {
+      left = rightCandidate;
+      side = "right";
+    } else if (fitsLeft) {
+      left = leftCandidate;
+      side = "left";
+    } else if (spaceLeft > spaceRight) {
+      left = 12;
+      side = "left";
+    } else {
+      left = Math.max(12, vw - flyW - 12);
+      side = "right";
     }
-    const top = Math.max(12, Math.min(rowRect.top - 5, vh - flyH - 12));
+
+    let top = rowRect.top - 5;
+    let valign = "down";
+    if (top + flyH > vh - 12) {
+      const upwardTop = (rowRect.bottom || rowRect.top + 32) + 5 - flyH;
+      top = Math.max(12, Math.min(upwardTop, vh - flyH - 12));
+      valign = "up";
+    } else {
+      top = Math.max(12, top);
+    }
+
     flyEl.dataset.side = side;
+    flyEl.dataset.valign = valign;
     flyEl.style.left = `${Math.round(left)}px`;
     flyEl.style.top = `${Math.round(top)}px`;
+    if (measuredH > maxH) {
+      flyEl.style.maxHeight = `${Math.round(maxH)}px`;
+    }
   }
 
   function isOrchestratorTriggerActive() {
@@ -12721,6 +12826,8 @@ const OPENCODE_LOGO_SVG =
           let nextDirectTl = nextDirectAv && typeof tv?.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "";
           let nextTvMap = tvMap;
           let nextPendingDirect = cachedPersonaState.pendingNewThreadVariant;
+          let promotedDirect = false;
+          let promotedOrch = false;
 
           if (prevConvId === "" && !tv) {
             const rawPending =
@@ -12765,27 +12872,30 @@ const OPENCODE_LOGO_SVG =
               : null;
           let promotedOrchVariant = "";
           let promotedOrchThinking = "";
+          // Promote pending orchestrator selection (e.g. Kali Neon) onto the new conversation ID
+          // so the first send does not lose its orchestrator persona and fall back to Gemini Neon.
           if (prevConvId === "" && !otv) {
             const rawOrchPending =
               cachedPersonaState.pendingNewThreadOrchestratorVariant ||
               latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant ||
               null;
-            const orchAge = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
+            const pinForNew =
+              typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
+            const orchSource =
+              rawOrchPending && typeof rawOrchPending.activeVariantId === "string" && rawOrchPending.activeVariantId.trim()
+                ? rawOrchPending
+                : pinForNew;
+            const orchAge = orchSource ? Date.now() - Number(orchSource.updatedAtMs || 0) : Infinity;
             const freshOrchPending =
-              rawOrchPending &&
-              typeof rawOrchPending.activeVariantId === "string" &&
-              rawOrchPending.activeVariantId.trim() &&
+              orchSource &&
+              typeof orchSource.activeVariantId === "string" &&
+              orchSource.activeVariantId.trim() &&
               orchAge >= 0 &&
               orchAge < 10 * 60_000;
-            const pendingOrchPin =
-              typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
             if (freshOrchPending) {
-              promotedOrchVariant = rawOrchPending.activeVariantId.trim();
+              promotedOrchVariant = orchSource.activeVariantId.trim();
               promotedOrchThinking =
-                typeof rawOrchPending.thinkingLevel === "string" ? rawOrchPending.thinkingLevel.trim() : "";
-            } else if (pendingOrchPin?.activeVariantId) {
-              promotedOrchVariant = pendingOrchPin.activeVariantId;
-              promotedOrchThinking = pendingOrchPin.thinkingLevel || "";
+                typeof orchSource.thinkingLevel === "string" ? orchSource.thinkingLevel.trim() : "";
             }
           }
 
@@ -13535,7 +13645,7 @@ const OPENCODE_LOGO_SVG =
       return;
     }
     if (!hasOpenModelSelector()) {
-      if (activeKaliFlyout || activeEffortFlyout) closeAllModelFlyouts();
+      closeAllModelFlyouts();
       return;
     }
     const popoverSet = new Set();
@@ -13586,6 +13696,7 @@ const OPENCODE_LOGO_SVG =
         closeAllModelFlyouts();
         return;
       }
+      if (!focusFirst && Date.now() < suppressFlyoutHoverUntil) return;
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       if (levels.length === 0) return;
       if (activeEffortFlyout?.row === rowEl && activeEffortFlyout.el?.isConnected) {
@@ -13680,7 +13791,11 @@ const OPENCODE_LOGO_SVG =
           if (isOrchestratorSubmenu) delete patch.thinkingLevel;
           try {
             const { cid, bm } = applyOptimisticEffort(patch, scopedFields);
-            cachedPersonaState = { ...(cachedPersonaState || {}), conversationId: cid, ...(bm ? { personaBaseModels: bm } : {}), ...scopedFields };
+            const pendingNewOrch =
+              isOrchestratorSubmenu && !cid
+                ? { pendingNewThreadOrchestratorVariant: { activeVariantId: targetId, thinkingLevel: lvl, updatedAtMs: Date.now() } }
+                : {};
+            cachedPersonaState = { ...(cachedPersonaState || {}), conversationId: cid, ...(bm ? { personaBaseModels: bm } : {}), ...scopedFields, ...pendingNewOrch };
             lastActiveConversationId = cid;
             setCachedPersonaStateForConv(cid, cachedPersonaState);
           } catch {}
@@ -13694,6 +13809,7 @@ const OPENCODE_LOGO_SVG =
             clickNonOrchestratorSelectFallback(rootPop);
           }
           closeAllModelFlyouts();
+          dismissModelSelectorPopover(rootPop);
           await savePersonaConfigPatch(patch).catch(() => {});
           syncComposerModelTriggerLabel({ generation: ++composerTriggerWriteGen });
           enhanceOpenModelDropdown(true);
@@ -13938,6 +14054,15 @@ const OPENCODE_LOGO_SVG =
               ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
               orchestratorVariantId: targetId,
               orchestratorThinkingLevel: optOrchThinking,
+              ...(!optConvId
+                ? {
+                    pendingNewThreadOrchestratorVariant: {
+                      activeVariantId: targetId,
+                      thinkingLevel: optOrchThinking,
+                      updatedAtMs: Date.now(),
+                    },
+                  }
+                : {}),
             };
           } else {
             const optThinking = patch.thinkingLevel || cachedPersonaState?.thinkingLevel || "";
@@ -13956,6 +14081,7 @@ const OPENCODE_LOGO_SVG =
           enhanceOpenModelDropdown(true);
         }
         suppressNativePersonaClearUntil = Date.now() + 1200;
+        dismissModelSelectorPopover(rootPop);
         await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
         if (typeof requestAnimationFrame === "function") {
@@ -14158,6 +14284,22 @@ const OPENCODE_LOGO_SVG =
         if (!forceRefresh || existingList.getAttribute("data-agy-persona-list-sig") === listSig) continue;
       }
 
+      // Close injected flyouts immediately when the pointer moves onto a native model row.
+      if (pop.dataset && pop.dataset.agyFlyoutHoverBound !== "1" && typeof pop.addEventListener === "function") {
+        pop.dataset.agyFlyoutHoverBound = "1";
+        pop.addEventListener("pointerover", (ev) => {
+          if (!activeKaliFlyout && !activeEffortFlyout) return;
+          const row = ev.target?.closest?.(
+            '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="model-selector-view-usage"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [role="option"], [role="menuitem"]'
+          );
+          if (!row) return;
+          if (row.getAttribute?.("data-agy-persona-option") === "1" || row.hasAttribute?.("data-agy-provider-family")) {
+            return;
+          }
+          closeAllModelFlyouts();
+        });
+      }
+
       // Bind native option click handler only on real native model rows (not View usage or Orchestrator submenu trigger).
       const nativeSelector =
         '[data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
@@ -14210,6 +14352,7 @@ const OPENCODE_LOGO_SVG =
           closeAllModelFlyouts();
           return;
         }
+        if (Date.now() < suppressFlyoutHoverUntil) return;
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
@@ -14456,16 +14599,12 @@ const OPENCODE_LOGO_SVG =
           }
           closeAllModelFlyouts();
           await savePersonaConfigPatch(
+            (dismissModelSelectorPopover(pop),
             isOrchestratorSubmenu
               ? { scope, orchestratorVariantId: clickTargetId, orchestratorThinkingLevel: lvl }
-              : { scope, activeVariantId: clickTargetId, thinkingLevel: lvl }
+              : { scope, activeVariantId: clickTargetId, thinkingLevel: lvl })
           ).catch(() => {});
           syncComposerModelTriggerLabel();
-          if (pop && pop.isConnected) {
-            try {
-              pop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-            } catch {}
-          }
         });
         return row;
       };
@@ -14484,6 +14623,7 @@ const OPENCODE_LOGO_SVG =
           closeAllModelFlyouts();
           return;
         }
+        if (Date.now() < suppressFlyoutHoverUntil) return;
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
@@ -18589,6 +18729,7 @@ const OPENCODE_LOGO_SVG =
 
   const AGY_THEME_PRESETS = [
     { name: "abstract", label: "Abstract", background: "#08080a", accent: "#f4f5f6", fg: "#f4f5f6", light: false },
+    { name: "oled", label: "OLED Black", background: "#000000", accent: "#ffffff", fg: "#f5f5f5", light: false },
     { name: "default", label: "Default", background: "#141418", accent: "#f4f5f6", fg: "#f3f3f7", light: false, native: true },
     { name: "tmobile-card", label: "T-Mobile Card", background: "#05000a", accent: "#d6006c", ribbon: "#7a003f", fg: "#ececef", light: false },
     { name: "pink", label: "Hot Pink", background: "#d9468f", accent: "#ff2e93", ribbon: "#ffffff", fg: "#ffffff", light: false },
@@ -19223,9 +19364,56 @@ html.agy-custom-theme-active .agy-btn-primary {
           syncCustomThemeModState({ syncNative: false, persistBg: false });
         }
       }
+      if (ap.surfaces && typeof ap.surfaces === "object") {
+        try {
+          window.localStorage?.setItem(SURFACE_STORAGE_KEY, JSON.stringify(ap.surfaces));
+        } catch {}
+        if (typeof window.__agyBackgrounds?.surfaceEngine?.hydrateConfig === "function") {
+          window.__agyBackgrounds.surfaceEngine.hydrateConfig(ap.surfaces);
+        }
+      }
     } finally {
       applyingLocalAppearance = false;
     }
+  }
+
+  const SURFACE_STORAGE_KEY = "agy_surface_backgrounds_v1";
+  let activeSurfaceTabId = "codeBlock";
+
+  function loadSurfaceBackgrounds() {
+    const se = window.__agyBackgrounds?.surfaceEngine;
+    if (se && typeof se.getConfig === "function") {
+      return se.getConfig();
+    }
+    try {
+      const raw = window.localStorage?.getItem(SURFACE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {}
+    return {};
+  }
+
+  function saveSurfaceBackgrounds(nextCfg, opts = {}) {
+    try {
+      window.localStorage?.setItem(SURFACE_STORAGE_KEY, JSON.stringify(nextCfg || {}));
+    } catch {}
+    if (opts.broadcast !== false) {
+      publishLocalAppearance({ surfaces: nextCfg || {} });
+    }
+  }
+
+  function applySurfaceBackgrounds(nextCfg, opts = {}) {
+    const se = window.__agyBackgrounds?.surfaceEngine;
+    let applied = nextCfg || {};
+    if (se && typeof se.setConfig === "function") {
+      applied = se.setConfig(nextCfg || {}, { persist: opts.persist !== false });
+    }
+    if (opts.persist !== false) {
+      saveSurfaceBackgrounds(applied, opts);
+    }
+    return applied;
   }
 
   function bindLocalAppearanceSync() {
@@ -20638,6 +20826,361 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     more.appendChild(moreBody);
     panel.appendChild(more);
+
+    // 4. Per-surface customizable backgrounds (code blocks, markdown, composer, sidebar, cards, etc.)
+    const surfaceEngine = engine?.surfaceEngine;
+    const surfaceDefs = Array.isArray(engine?.SURFACE_DEFS) ? engine.SURFACE_DEFS : [];
+    if (surfaceEngine && surfaceDefs.length > 0) {
+      const surfSection = document.createElement("div");
+      surfSection.className = "agy-ap-surfaces-section";
+      surfSection.setAttribute("data-agy-appearance-surfaces", "1");
+
+      const surfHeader = document.createElement("div");
+      surfHeader.className = "agy-surf-header";
+      const surfTitle = document.createElement("div");
+      surfTitle.className = "agy-bg-title";
+      surfTitle.textContent = "Surface Backgrounds";
+      const resetAllBtn = document.createElement("button");
+      resetAllBtn.type = "button";
+      resetAllBtn.className = "agy-bg-seg-btn agy-surf-reset-btn";
+      resetAllBtn.textContent = "Reset All";
+      resetAllBtn.addEventListener("click", () => {
+        const next = surfaceEngine.resetAll();
+        saveSurfaceBackgrounds(next);
+        renderAppearancePanel(panel);
+      });
+      surfHeader.appendChild(surfTitle);
+      surfHeader.appendChild(resetAllBtn);
+      surfSection.appendChild(surfHeader);
+
+      const surfHint = document.createElement("div");
+      surfHint.className = "agy-surf-hint";
+      surfHint.textContent =
+        "Give code blocks, markdown, bubbles, composer, sidebar, cards, top bar, or dialogs their own color, gradient, wallpaper, or shader.";
+      surfSection.appendChild(surfHint);
+
+      const allSurfaces = loadSurfaceBackgrounds();
+      if (!surfaceDefs.some((d) => d.id === activeSurfaceTabId)) {
+        activeSurfaceTabId = surfaceDefs[0].id;
+      }
+
+      const tabsRow = document.createElement("div");
+      tabsRow.className = "agy-surf-tabs";
+      for (const def of surfaceDefs) {
+        const sEntry = allSurfaces[def.id];
+        const isActive = def.id === activeSurfaceTabId;
+        const isCustomized = sEntry && sEntry.mode && sEntry.mode !== "inherit";
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = `agy-surf-tab${isActive ? " is-active" : ""}${isCustomized ? " is-custom" : ""}`;
+        tab.dataset.surfaceId = def.id;
+        const dot = document.createElement("span");
+        dot.className = "agy-surf-dot";
+        const label = document.createElement("span");
+        label.textContent = def.label;
+        tab.appendChild(dot);
+        tab.appendChild(label);
+        tab.addEventListener("click", () => {
+          activeSurfaceTabId = def.id;
+          renderAppearancePanel(panel);
+        });
+        tabsRow.appendChild(tab);
+      }
+      surfSection.appendChild(tabsRow);
+
+      const activeDef = surfaceDefs.find((d) => d.id === activeSurfaceTabId) || surfaceDefs[0];
+      const curSurf = allSurfaces[activeDef.id] || {
+        mode: "inherit",
+        color: "#111118",
+        color2: "#2a1236",
+        gradientAngle: 135,
+        shaderId: "aurora",
+        mediaUrl: "",
+        mediaType: "image",
+        opacity: 0.88,
+        blur: 12,
+        borderColor: "",
+      };
+
+      const updateCurSurface = (partial, rerender = false) => {
+        const nextAll = surfaceEngine.setSurface(activeDef.id, partial);
+        saveSurfaceBackgrounds(nextAll);
+        if (rerender) renderAppearancePanel(panel);
+      };
+
+      const controls = document.createElement("div");
+      controls.className = "agy-surf-controls";
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "agy-surf-row";
+      const descSpan = document.createElement("span");
+      descSpan.className = "agy-surf-desc";
+      descSpan.textContent = activeDef.description || activeDef.label;
+      const resetOneBtn = document.createElement("button");
+      resetOneBtn.type = "button";
+      resetOneBtn.className = "agy-bg-seg-btn agy-surf-reset-btn";
+      resetOneBtn.textContent = "Reset";
+      resetOneBtn.addEventListener("click", () => {
+        const next = surfaceEngine.resetSurface(activeDef.id);
+        saveSurfaceBackgrounds(next);
+        renderAppearancePanel(panel);
+      });
+      metaRow.appendChild(descSpan);
+      metaRow.appendChild(resetOneBtn);
+      controls.appendChild(metaRow);
+
+      // Mode selector
+      const modeRow = document.createElement("div");
+      modeRow.className = "agy-surf-row";
+      const modeLbl = document.createElement("span");
+      modeLbl.textContent = "Background";
+      const modeSeg = document.createElement("div");
+      modeSeg.className = "agy-bg-seg";
+      for (const [mKey, mLabel] of [
+        ["inherit", "Inherit"],
+        ["color", "Color"],
+        ["gradient", "Gradient"],
+        ["wallpaper", "Wallpaper"],
+        ["shader", "Shader"],
+      ]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `agy-bg-seg-btn${curSurf.mode === mKey ? " is-active" : ""}`;
+        btn.dataset.surfaceMode = mKey;
+        btn.textContent = mLabel;
+        btn.addEventListener("click", () => {
+          updateCurSurface({ mode: mKey }, true);
+        });
+        modeSeg.appendChild(btn);
+      }
+      modeRow.appendChild(modeLbl);
+      modeRow.appendChild(modeSeg);
+      controls.appendChild(modeRow);
+
+      if (curSurf.mode !== "inherit") {
+        // Primary color picker (used for color, gradient start, wallpaper tint, shader base)
+        if (curSurf.mode === "color" || curSurf.mode === "gradient" || curSurf.mode === "shader" || curSurf.mode === "wallpaper") {
+          const c1Row = document.createElement("div");
+          c1Row.className = "agy-surf-row";
+          const c1Lbl = document.createElement("span");
+          c1Lbl.textContent =
+            curSurf.mode === "gradient"
+              ? "Start color"
+              : curSurf.mode === "wallpaper"
+                ? "Tint color"
+                : curSurf.mode === "shader"
+                  ? "Base color"
+                  : "Color";
+          const c1Wrap = document.createElement("div");
+          c1Wrap.className = "agy-surf-color-wrap";
+          const c1Input = document.createElement("input");
+          c1Input.type = "color";
+          c1Input.value = curSurf.color || "#111118";
+          c1Input.className = "agy-bg-color";
+          const c1Hex = document.createElement("span");
+          c1Hex.className = "agy-surf-hex";
+          c1Hex.textContent = c1Input.value;
+          c1Input.addEventListener("input", () => {
+            c1Hex.textContent = c1Input.value;
+            updateCurSurface({ color: c1Input.value }, false);
+          });
+          c1Wrap.appendChild(c1Input);
+          c1Wrap.appendChild(c1Hex);
+          c1Row.appendChild(c1Lbl);
+          c1Row.appendChild(c1Wrap);
+          controls.appendChild(c1Row);
+        }
+
+        // Secondary color picker (gradient end / shader accent)
+        if (curSurf.mode === "gradient" || curSurf.mode === "shader") {
+          const c2Row = document.createElement("div");
+          c2Row.className = "agy-surf-row";
+          const c2Lbl = document.createElement("span");
+          c2Lbl.textContent = curSurf.mode === "shader" ? "Accent color" : "End color";
+          const c2Wrap = document.createElement("div");
+          c2Wrap.className = "agy-surf-color-wrap";
+          const c2Input = document.createElement("input");
+          c2Input.type = "color";
+          c2Input.value = curSurf.color2 || "#2a1236";
+          c2Input.className = "agy-bg-color";
+          const c2Hex = document.createElement("span");
+          c2Hex.className = "agy-surf-hex";
+          c2Hex.textContent = c2Input.value;
+          c2Input.addEventListener("input", () => {
+            c2Hex.textContent = c2Input.value;
+            updateCurSurface({ color2: c2Input.value }, false);
+          });
+          c2Wrap.appendChild(c2Input);
+          c2Wrap.appendChild(c2Hex);
+          c2Row.appendChild(c2Lbl);
+          c2Row.appendChild(c2Wrap);
+          controls.appendChild(c2Row);
+        }
+
+        // Gradient angle
+        if (curSurf.mode === "gradient") {
+          const angRow = document.createElement("div");
+          angRow.className = "agy-surf-row";
+          const angLbl = document.createElement("span");
+          angLbl.textContent = `Angle (${Math.round(curSurf.gradientAngle || 135)} deg)`;
+          const angRange = document.createElement("input");
+          angRange.type = "range";
+          angRange.min = "0";
+          angRange.max = "360";
+          angRange.value = String(Math.round(curSurf.gradientAngle || 135));
+          angRange.className = "agy-bg-range";
+          angRange.addEventListener("input", () => {
+            const val = Number(angRange.value);
+            angLbl.textContent = `Angle (${val} deg)`;
+            updateCurSurface({ gradientAngle: val }, false);
+          });
+          angRow.appendChild(angLbl);
+          angRow.appendChild(angRange);
+          controls.appendChild(angRow);
+        }
+
+        // Wallpaper URL + file upload
+        if (curSurf.mode === "wallpaper") {
+          const wpRow = document.createElement("div");
+          wpRow.className = "agy-surf-row agy-surf-wp-row";
+          const wpInput = document.createElement("input");
+          wpInput.type = "text";
+          wpInput.className = "agy-bg-input";
+          wpInput.placeholder = "Image, GIF, or video URL...";
+          wpInput.value =
+            curSurf.mediaUrl && !curSurf.mediaUrl.startsWith("data:") ? curSurf.mediaUrl : "";
+          wpInput.addEventListener("change", () => {
+            const val = wpInput.value.trim();
+            const isVid = /\.(mp4|webm|ogg|mov)(\?|#|$)/i.test(val);
+            updateCurSurface({ mediaUrl: val, mediaType: isVid ? "video" : "image" }, false);
+          });
+          const fileBtn = document.createElement("label");
+          fileBtn.className = "agy-bg-seg-btn agy-surf-upload-btn";
+          fileBtn.textContent = "Upload";
+          const fileInput = document.createElement("input");
+          fileInput.type = "file";
+          fileInput.accept = "image/*,video/*";
+          fileInput.style.display = "none";
+          fileInput.addEventListener("change", () => {
+            const file = fileInput.files?.[0];
+            if (!file) return;
+            const isVid = String(file.type || "").startsWith("video/");
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === "string") {
+                updateCurSurface({ mediaUrl: reader.result, mediaType: isVid ? "video" : "image" }, true);
+              }
+            };
+            reader.readAsDataURL(file);
+          });
+          fileBtn.appendChild(fileInput);
+          wpRow.appendChild(wpInput);
+          wpRow.appendChild(fileBtn);
+          controls.appendChild(wpRow);
+        }
+
+        // Shader picker grid
+        if (curSurf.mode === "shader") {
+          const sGrid = document.createElement("div");
+          sGrid.className = "agy-surf-shader-grid";
+          for (const opt of engine.OPTIONS) {
+            if (opt.id === "none" || opt.id === "custom-wallpaper") continue;
+            const sCard = document.createElement("button");
+            sCard.type = "button";
+            sCard.className = `agy-surf-shader-card${curSurf.shaderId === opt.id ? " is-active" : ""}`;
+            sCard.dataset.surfaceShaderId = opt.id;
+            const sw = document.createElement("span");
+            sw.className = "agy-surf-shader-swatch";
+            sw.style.background = getBgPreviewStyle(opt, cfg);
+            const nm = document.createElement("span");
+            nm.className = "agy-surf-shader-name";
+            nm.textContent = opt.title;
+            sCard.appendChild(sw);
+            sCard.appendChild(nm);
+            sCard.addEventListener("click", () => {
+              updateCurSurface({ shaderId: opt.id }, false);
+              for (const el of sGrid.querySelectorAll(".agy-surf-shader-card")) {
+                el.classList.toggle("is-active", el.dataset.surfaceShaderId === opt.id);
+              }
+            });
+            sGrid.appendChild(sCard);
+          }
+          controls.appendChild(sGrid);
+        }
+
+        // Opacity slider
+        const opRow = document.createElement("div");
+        opRow.className = "agy-surf-row";
+        const opLbl = document.createElement("span");
+        opLbl.textContent = `Opacity (${Math.round((curSurf.opacity ?? 0.88) * 100)}%)`;
+        const opRange = document.createElement("input");
+        opRange.type = "range";
+        opRange.min = "0";
+        opRange.max = "100";
+        opRange.value = String(Math.round((curSurf.opacity ?? 0.88) * 100));
+        opRange.className = "agy-bg-range";
+        opRange.addEventListener("input", () => {
+          const val = Number(opRange.value) / 100;
+          opLbl.textContent = `Opacity (${Math.round(val * 100)}%)`;
+          updateCurSurface({ opacity: val }, false);
+        });
+        opRow.appendChild(opLbl);
+        opRow.appendChild(opRange);
+        controls.appendChild(opRow);
+
+        // Backdrop blur slider
+        const sBlurRow = document.createElement("div");
+        sBlurRow.className = "agy-surf-row";
+        const sBlurLbl = document.createElement("span");
+        sBlurLbl.textContent = `Blur (${Math.round(curSurf.blur ?? 12)}px)`;
+        const sBlurRange = document.createElement("input");
+        sBlurRange.type = "range";
+        sBlurRange.min = "0";
+        sBlurRange.max = "28";
+        sBlurRange.value = String(Math.round(curSurf.blur ?? 12));
+        sBlurRange.className = "agy-bg-range";
+        sBlurRange.addEventListener("input", () => {
+          const val = Number(sBlurRange.value);
+          sBlurLbl.textContent = `Blur (${val}px)`;
+          updateCurSurface({ blur: val }, false);
+        });
+        sBlurRow.appendChild(sBlurLbl);
+        sBlurRow.appendChild(sBlurRange);
+        controls.appendChild(sBlurRow);
+
+        // Border color picker
+        const bdRow = document.createElement("div");
+        bdRow.className = "agy-surf-row";
+        const bdLbl = document.createElement("span");
+        bdLbl.textContent = "Border color";
+        const bdWrap = document.createElement("div");
+        bdWrap.className = "agy-surf-color-wrap";
+        const bdInput = document.createElement("input");
+        bdInput.type = "color";
+        bdInput.value = curSurf.borderColor || "#3f3f46";
+        bdInput.className = "agy-bg-color";
+        const bdClear = document.createElement("button");
+        bdClear.type = "button";
+        bdClear.className = "agy-bg-seg-btn agy-surf-reset-btn";
+        bdClear.textContent = curSurf.borderColor ? "Clear" : "None";
+        bdInput.addEventListener("input", () => {
+          bdClear.textContent = "Clear";
+          updateCurSurface({ borderColor: bdInput.value }, false);
+        });
+        bdClear.addEventListener("click", () => {
+          bdClear.textContent = "None";
+          updateCurSurface({ borderColor: "" }, false);
+        });
+        bdWrap.appendChild(bdInput);
+        bdWrap.appendChild(bdClear);
+        bdRow.appendChild(bdLbl);
+        bdRow.appendChild(bdWrap);
+        controls.appendChild(bdRow);
+      }
+
+      surfSection.appendChild(controls);
+      panel.appendChild(surfSection);
+    }
   }
 
   const APPEARANCE_MODAL_BACKDROP_ID = "agy-appearance-modal-backdrop";
@@ -24705,11 +25248,14 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
     if (hasFlyout) {
       const insideFlyout = Boolean(target?.closest?.(MODEL_FLYOUT_SELECTOR));
+      const insideInjectedRow = Boolean(
+        target?.closest?.('[data-agy-persona-option="1"], [data-agy-provider-family]')
+      );
       const insidePicker = Boolean(
         target?.closest?.(MODEL_PICKER_ANCHOR_SELECTOR) ||
           target?.closest?.('[role="listbox"], [role="menu"]')
       );
-      if (!insideFlyout && !insidePicker) {
+      if (!insideFlyout && (!insidePicker || !insideInjectedRow)) {
         if (typeof clearModelPickerTimers === "function") clearModelPickerTimers();
         closeAllModelFlyouts();
       }

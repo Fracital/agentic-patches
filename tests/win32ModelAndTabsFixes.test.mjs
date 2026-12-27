@@ -205,7 +205,7 @@ test("live.js syncComposerModelTriggerLabel promotes pendingNewThreadOrchestrato
 test("accountProxy.js uses 10-minute TTL and pinned fallback for pendingNewThreadOrchestratorVariant", () => {
   assert.match(
     PROXY_SRC,
-    /pendingNewThreadOrchestratorVariant\?\.activeVariantId \|\| this\.getPinnedOrchestratorModel\(""\)\?\.activeVariantId/,
+    /pendingNewThreadOrchestratorVariant\?\.activeVariantId \|\|\s+this\.getPinnedOrchestratorModel\(""\)\?\.activeVariantId/,
     "handleProxyRequest must fall back to pinned new-thread orchestrator model"
   );
   assert.match(
