@@ -1046,7 +1046,7 @@ test("E2E IPC auth & capability handshake: first request succeeds (no lazy-init 
       },
     };
     try {
-      mainLive.installProxyApiIpcBridge({ electronMod: mockElectron, portOverride: port });
+      mainLive.installProxyApiIpcBridge(mockElectron, port);
       assert.equal(typeof registeredHandler, "function");
       assert.equal(registeredHandler.__agySupportsAskUserAuth, true);
       const ipcOut = await registeredHandler({}, "__agy_proxy_api__", {
