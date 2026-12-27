@@ -17,7 +17,7 @@
   const MAX_OPTIONS_PER_QUESTION = 4;
   const DEFAULT_PENDING_TIMEOUT_MS = 5 * 60_000;
   const DEFAULT_UNACKED_TIMEOUT_MS = 20_000;
-  const DEFAULT_MAX_UNACKED_LIFETIME_MS = 2 * 60_000;
+  const DEFAULT_MAX_UNACKED_LIFETIME_MS = 10 * 60_000;
   const MAX_PENDING_QUESTIONS = 64;
   const MAX_TRACKED_CONVS = 1000;
   const MAX_ID_LEN = 64;
@@ -328,9 +328,10 @@
     const timeoutMs = Number.isFinite(Number(opts.timeoutMs))
       ? Math.max(20, Math.floor(Number(opts.timeoutMs)))
       : DEFAULT_PENDING_TIMEOUT_MS;
-    const unackedTimeoutMs = Number.isFinite(Number(opts.unackedTimeoutMs))
+    const explicitUnacked = Number.isFinite(Number(opts.unackedTimeoutMs));
+    const unackedTimeoutMs = explicitUnacked
       ? Math.max(20, Math.floor(Number(opts.unackedTimeoutMs)))
-      : DEFAULT_UNACKED_TIMEOUT_MS;
+      : Math.min(timeoutMs, DEFAULT_UNACKED_TIMEOUT_MS);
     const maxUnackedLifetimeMs = Number.isFinite(Number(opts.maxUnackedLifetimeMs))
       ? Math.max(20, Math.floor(Number(opts.maxUnackedLifetimeMs)))
       : DEFAULT_MAX_UNACKED_LIFETIME_MS;
@@ -375,29 +376,16 @@
       const promise = new Promise((resolve) => {
         resolveFn = resolve;
       });
-      const timer = setTimeout(() => {
-        const entry = pending.get(id);
-        if (!entry) return;
-        pending.delete(id);
-        if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
-        entry.resolve({
-          skipped: true,
-          timedOut: true,
-          answers: [],
-          summary: "User did not answer within timeout. Proceed immediately using your recommended defaults.",
-        });
-      }, timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
-
       const createdAt = Date.now();
-      const hardUnackedCeilingMs = Math.min(timeoutMs, maxUnackedLifetimeMs);
+      const hardUnackedCeilingMs = maxUnackedLifetimeMs;
       const effectiveUnackedMs = Math.min(hardUnackedCeilingMs, unackedTimeoutMs);
       const releaseUnacked = () => {
         const entry = pending.get(id);
         if (!entry || entry.acked) return;
         pending.delete(id);
-        clearTimeout(entry.timer);
+        if (entry.timer) clearTimeout(entry.timer);
         if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
+        entry.timer = null;
         entry.unackedTimer = null;
         entry.resolve({
           skipped: true,
@@ -409,7 +397,6 @@
         });
       };
       const scheduleUnackedTimer = (delayMs) => {
-        if (delayMs >= timeoutMs) return null;
         const t = setTimeout(releaseUnacked, Math.max(1, delayMs));
         if (typeof t.unref === "function") t.unref();
         return t;
@@ -423,11 +410,11 @@
         modelHint: String(modelHint || ""),
         createdAt,
         acked: false,
-        timer,
+        timer: null,
         unackedTimer,
         extendUnacked: () => {
           const entry = pending.get(id);
-          if (!entry || entry.acked || effectiveUnackedMs >= timeoutMs) return;
+          if (!entry || entry.acked) return;
           const remaining = hardUnackedCeilingMs - (Date.now() - createdAt);
           if (remaining <= 0) {
             releaseUnacked();
@@ -469,12 +456,32 @@
     }
 
     function ack(id) {
-      const entry = pending.get(String(id || "").trim());
+      const key = String(id || "").trim();
+      const entry = pending.get(key);
       if (!entry) return false;
-      entry.acked = true;
-      if (entry.unackedTimer) {
-        clearTimeout(entry.unackedTimer);
-        entry.unackedTimer = null;
+      if (!entry.acked) {
+        entry.acked = true;
+        if (entry.unackedTimer) {
+          clearTimeout(entry.unackedTimer);
+          entry.unackedTimer = null;
+        }
+        // Start the fresh interactive answer window ONLY once the picker has mounted and acked.
+        const answerTimer = setTimeout(() => {
+          const cur = pending.get(key);
+          if (!cur) return;
+          pending.delete(key);
+          if (cur.unackedTimer) clearTimeout(cur.unackedTimer);
+          cur.timer = null;
+          cur.unackedTimer = null;
+          cur.resolve({
+            skipped: true,
+            timedOut: true,
+            answers: [],
+            summary: "User did not answer within timeout. Proceed immediately using your recommended defaults.",
+          });
+        }, timeoutMs);
+        if (typeof answerTimer.unref === "function") answerTimer.unref();
+        entry.timer = answerTimer;
       }
       return true;
     }
@@ -483,8 +490,10 @@
       const key = String(id || "").trim();
       const entry = pending.get(key);
       if (!entry) return { ok: false, error: "Pending question not found or expired" };
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
+      entry.timer = null;
+      entry.unackedTimer = null;
       pending.delete(key);
       const formatted = formatAnswersForModel(entry.questions, answers, { skipped });
       entry.resolve(formatted);
@@ -495,8 +504,10 @@
       const key = String(id || "").trim();
       const entry = pending.get(key);
       if (!entry) return false;
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       if (entry.unackedTimer) clearTimeout(entry.unackedTimer);
+      entry.timer = null;
+      entry.unackedTimer = null;
       pending.delete(key);
       entry.resolve({ aborted: true, skipped: true, answers: [], summary: "Client disconnected." });
       return true;
