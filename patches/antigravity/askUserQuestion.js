@@ -1076,6 +1076,7 @@
       const curAns = answers[q.id] || { kind: "preset", value: q.multiSelect ? [] : "" };
       const listEl = document.createElement("div");
       listEl.className = "flex flex-col gap-1";
+      let customInput = null;
 
       for (let i = 0; i < q.options.length; i += 1) {
         const opt = q.options[i];
@@ -1125,11 +1126,23 @@
             if (idx >= 0) prev.splice(idx, 1);
             else prev.push(opt.label);
             answers[q.id] = { kind: "preset", value: prev };
-          } else {
-            answers[q.id] = { kind: "preset", value: opt.label };
+            renderBody();
+            optionButtons[i]?.focus?.();
+            return;
           }
-          renderBody();
-          optionButtons[i]?.focus?.();
+          // Defense-in-depth: never auto-submit a synthetic "Other"/"Custom" label; focus the free-text input instead.
+          if (isSyntheticCustomOption(opt.label)) {
+            customInput?.focus?.();
+            return;
+          }
+          answers[q.id] = { kind: "preset", value: opt.label };
+          if (currentIdx + 1 < valid.length) {
+            currentIdx += 1;
+            renderBody();
+            optionButtons[0]?.focus?.();
+          } else {
+            finishSubmit();
+          }
         });
 
         optionButtons.push(btn);
@@ -1138,7 +1151,7 @@
       pop.appendChild(listEl);
 
       // Custom free-text answer input (always available).
-      const customInput = document.createElement("input");
+      customInput = document.createElement("input");
       customInput.type = "text";
       customInput.setAttribute("data-agy-clarify-custom-input", "1");
       customInput.placeholder = "Or type a custom answer...";

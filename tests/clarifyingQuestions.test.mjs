@@ -1645,26 +1645,24 @@ test("Regression Bug 2: multi-question Next advances to Q2 without wrapping to Q
   assert.equal(bodyChildren.length, 1, "picker must open on Q1");
   const picker = bodyChildren[0];
 
-  // Focus & click option 2 ("HTML") on Q1, then click Next
+  // Click option 2 ("HTML") on Q1 -> single-select auto-advances directly to Q2 (2/2), NOT wrapped back to Q1
   const q1Opts = findAll(picker, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
   assert.equal(q1Opts.length, 2);
+  const nextBtnBeforeClick = findAll(picker, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+  assert.equal(nextBtnBeforeClick.textContent, "Next");
   q1Opts[1].focus();
   q1Opts[1].click();
-  const nextBtn = findAll(picker, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
-  assert.equal(nextBtn.textContent, "Next");
-  nextBtn.click();
 
   // Must now be on Q2 (2/2), NOT wrapped back to Q1
   const q2Texts = findAll(picker, (n) => typeof n.textContent === "string" && n.textContent.includes("Which data?"));
-  assert.equal(q2Texts.length, 1, "clicking Next must advance to Q2");
+  assert.equal(q2Texts.length, 1, "clicking single-select option on Q1 must auto-advance to Q2");
 
-  // Select option 2 ("Live") on Q2 and click Continue
+  // On Q2, footer shows Continue and clicking option 2 ("Live") auto-submits and closes
+  const continueBtnBeforeClick = findAll(picker, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+  assert.equal(continueBtnBeforeClick.textContent, "Continue");
   const q2Opts = findAll(picker, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
   q2Opts[1].focus();
   q2Opts[1].click();
-  const continueBtn = findAll(picker, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
-  assert.equal(continueBtn.textContent, "Continue");
-  continueBtn.click();
 
   // Picker must close immediately and MUST NOT re-open at Q1 on subsequent poll ticks even after 404!
   assert.equal(bodyChildren.length, 0, "picker must close after answering final question");
@@ -1741,8 +1739,8 @@ test("Regression Bug 2: multi-question Next advances to Q2 without wrapping to Q
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(bodyChildren.length, 1, "normal chat-A entry must render in chat A");
   const enterOpts = findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-option"] === "1");
-  enterOpts[1].click();
-  assert.equal(fakeDoc.activeElement, findAll(bodyChildren[0], (n) => n.attrs?.["data-agy-clarify-option"] === "1")[1], "option click must preserve focus");
+  enterOpts[1].focus();
+  assert.equal(fakeDoc.activeElement, enterOpts[1], "option focus must target option 2");
   // Press Enter while option is focused -> must advance to Q2!
   for (const fn of [...keydownListeners]) fn({ key: "Enter", preventDefault() {}, stopPropagation() {} });
   assert.equal(
@@ -2072,4 +2070,377 @@ test("Per-install isolation leak guard: customPatches RemoteSyncHubServer, accou
     path.join(path.resolve(sharedDir), "stickers", "stickers.json"),
     "NO-OP invariant: personaMod getWin32StickerManifestPath() must resolve identically to shared dir in default install"
   );
+});
+
+test("AskUserQuestion auto-continue: regular single-select option auto-advances/auto-resumes, while Other/custom and multiSelect wait for explicit submit", async () => {
+  const mod = require(ASK_PATH);
+  const src = fs.readFileSync(ASK_PATH, "utf8");
+  const { EventEmitter } = await import("node:events");
+
+  const makeDomEnv = () => {
+    const bodyChildren = [];
+    const keydownListeners = [];
+    const fakeDoc = {
+      activeElement: null,
+      body: {
+        appendChild(el) {
+          el.isConnected = true;
+          bodyChildren.push(el);
+          return el;
+        },
+      },
+      createElement(tag) {
+        const el = {
+          tagName: String(tag).toUpperCase(),
+          attrs: Object.create(null),
+          style: {},
+          children: [],
+          listeners: Object.create(null),
+          textContent: "",
+          value: "",
+          className: "",
+          isConnected: false,
+          setAttribute(k, v) { this.attrs[k] = String(v); },
+          getAttribute(k) { return this.attrs[k] ?? null; },
+          appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+          addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+          dispatch(ev, payload = {}) {
+            for (const fn of [...(this.listeners[ev] || [])]) fn({ preventDefault() {}, stopPropagation() {}, ...payload });
+          },
+          click() { this.dispatch("click"); },
+          focus() { fakeDoc.activeElement = this; },
+          remove() {
+            this.isConnected = false;
+            if (this.parentNode && Array.isArray(this.parentNode.children)) {
+              const pIdx = this.parentNode.children.indexOf(this);
+              if (pIdx >= 0) this.parentNode.children.splice(pIdx, 1);
+            }
+            const idx = bodyChildren.indexOf(this);
+            if (idx >= 0) bodyChildren.splice(idx, 1);
+          },
+        };
+        return el;
+      },
+      querySelector() { return null; },
+      querySelectorAll(sel) {
+        if (sel === '[data-agy-ask-user-picker="1"]') return [...bodyChildren];
+        return [];
+      },
+      addEventListener(ev, fn) { if (ev === "keydown") keydownListeners.push(fn); },
+      removeEventListener(ev, fn) {
+        const idx = keydownListeners.indexOf(fn);
+        if (idx >= 0) keydownListeners.splice(idx, 1);
+      },
+    };
+    const fakeWin = {
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const ctx = { window: fakeWin, document: fakeDoc, console, setTimeout, clearTimeout, setInterval, clearInterval };
+    vm.runInNewContext(src, ctx);
+    return { ui: fakeWin.__agyAskUserQuestion, fakeDoc, bodyChildren, keydownListeners };
+  };
+
+  const findAll = (root, pred, out = []) => {
+    if (!root) return out;
+    if (pred(root)) out.push(root);
+    for (const ch of root.children || []) findAll(ch, pred, out);
+    return out;
+  };
+
+  // (i) Single-question regular preset click -> auto-submits AND auto-resumes paused SSE turn with selected option as tool result
+  {
+    const { ui, bodyChildren } = makeDomEnv();
+    const state = mod.createQuestionState({ timeoutMs: 10_000, unackedTimeoutMs: 10_000 });
+    const req = new EventEmitter();
+    req.complete = true;
+    req.aborted = false;
+    const realRes = new EventEmitter();
+    realRes.headersSent = false;
+    realRes.writableEnded = false;
+    realRes.destroyed = false;
+    realRes.writeHead = () => { realRes.headersSent = true; return realRes; };
+    realRes.write = () => true;
+    realRes.end = () => { realRes.writableEnded = true; return realRes; };
+
+    let resumedReq = null;
+    const wrapped = mod.wrapResWithAskUserQuestionPause(realRes, {
+      req,
+      state,
+      conversationId: "conv-autocont",
+      origReqObj: { request: { contents: [{ role: "user", parts: [{ text: "Build an API" }] }] } },
+      onResume: async (resumedObj, resumeRes) => {
+        resumedReq = resumedObj;
+        resumeRes.write('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Using Fastify."}]}}]}\n\n');
+        resumeRes.end();
+      },
+    });
+    wrapped.writeHead(200, { "Content-Type": "text/event-stream" });
+    wrapped.write(
+      `data: ${JSON.stringify({
+        candidates: [{
+          content: {
+            role: "model",
+            parts: [{
+              functionCall: {
+                id: "call_ac_1",
+                name: "ask_user_question",
+                args: {
+                  questions: [{
+                    id: "q1",
+                    header: "Framework",
+                    question: "Which framework?",
+                    multiSelect: false,
+                    options: [
+                      { label: "Express", recommended: true },
+                      { label: "Fastify" },
+                    ],
+                  }],
+                },
+              },
+            }],
+          },
+        }],
+      })}\n\n`
+    );
+    wrapped.end();
+    await new Promise((r) => setTimeout(r, 20));
+    const pendingList = state.getPending({ conversationId: "conv-autocont", strict: true });
+    assert.equal(pendingList.length, 1);
+
+    try {
+      let submittedPayload = null;
+      const pop = ui.openAskUserQuestionPicker({
+        id: pendingList[0].id,
+        conversationId: "conv-autocont",
+        questions: pendingList[0].questions,
+        onSubmit: ({ id, answers, skipped }) => {
+          submittedPayload = { id, answers, skipped };
+          state.submitAnswer({ id, answers, skipped });
+        },
+      });
+      const opts = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+      assert.equal(opts.length, 2);
+      // Click regular preset option "Fastify" WITHOUT clicking Continue -> must auto-submit & auto-resume!
+      opts[1].click();
+      assert.ok(submittedPayload, "clicking a regular single-select option must auto-submit without clicking Continue");
+      assert.equal(bodyChildren.length, 0, "picker must close immediately on regular single-select option click");
+      assert.equal(submittedPayload.answers.q1.value, "Fastify");
+      await new Promise((r) => setTimeout(r, 30));
+      assert.ok(resumedReq, "paused turn must automatically resume after regular option click");
+      const frPart = resumedReq.request.contents
+        .flatMap((c) => c.parts || [])
+        .find((p) => p.functionResponse?.name === "ask_user_question");
+      assert.ok(frPart, "resumed request must carry ask_user_question functionResponse");
+      assert.equal(frPart.functionResponse.response.answers[0].answer, "Fastify");
+    } finally {
+      state.cancelPending(pendingList[0].id);
+    }
+  }
+
+  // (i-b) Multi-question regular preset click -> Q1 click auto-advances to Q2, Q2 click auto-submits both
+  {
+    const { ui, bodyChildren } = makeDomEnv();
+    let submitted = null;
+    const pop = ui.openAskUserQuestionPicker({
+      id: "auq_2q_auto",
+      conversationId: "conv-2q-auto",
+      questions: [
+        { id: "q1", header: "Stack", question: "Pick stack?", multiSelect: false, options: [{ label: "React", recommended: true }, { label: "HTML" }] },
+        { id: "q2", header: "Data", question: "Pick data?", multiSelect: false, options: [{ label: "Mock", recommended: true }, { label: "Live" }] },
+      ],
+      onSubmit: (p) => { submitted = p; },
+    });
+    const q1Opts = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    q1Opts[1].click(); // Pick "HTML" -> must auto-advance to Q2, NOT submit yet
+    assert.equal(submitted, null, "Q1 option click must advance to Q2, not submit early");
+    assert.equal(bodyChildren.length, 1, "picker must remain open on Q2");
+    assert.equal(findAll(pop, (n) => typeof n.textContent === "string" && n.textContent.includes("Pick data?")).length, 1, "must be on Q2 after Q1 click");
+
+    const q2Opts = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    q2Opts[1].click(); // Pick "Live" on final question -> must auto-submit!
+    assert.ok(submitted, "final question option click must auto-submit");
+    assert.equal(bodyChildren.length, 0, "picker must close after final question option click");
+    assert.equal(submitted.answers.q1.value, "HTML");
+    assert.equal(submitted.answers.q2.value, "Live");
+  }
+
+  // (i-c) Hotkey "2" on single-select question auto-continues with option 2
+  {
+    const { ui, keydownListeners, bodyChildren } = makeDomEnv();
+    let submitted = null;
+    ui.openAskUserQuestionPicker({
+      id: "auq_hotkey_auto",
+      conversationId: "conv-hk",
+      questions: [
+        { id: "q1", header: "Theme", question: "Pick theme?", multiSelect: false, options: [{ label: "Dark", recommended: true }, { label: "OLED" }] },
+      ],
+      onSubmit: (p) => { submitted = p; },
+    });
+    for (const fn of [...keydownListeners]) fn({ key: "2", preventDefault() {}, stopPropagation() {} });
+    assert.ok(submitted, "pressing hotkey 2 on single-select must auto-submit");
+    assert.equal(bodyChildren.length, 0);
+    assert.equal(submitted.answers.q1.value, "OLED");
+  }
+
+  // (ii) "Other" / custom free-text: typing does NOT auto-submit; explicit Enter/Continue submits custom text (not preset label)
+  {
+    const { ui, bodyChildren } = makeDomEnv();
+    let submitted = null;
+    const pop = ui.openAskUserQuestionPicker({
+      id: "auq_other_custom",
+      conversationId: "conv-other",
+      questions: [
+        { id: "q1", header: "Auth", question: "Which auth?", multiSelect: false, options: [{ label: "OAuth", recommended: true }, { label: "API Key" }] },
+      ],
+      onSubmit: (p) => { submitted = p; },
+    });
+    const customInput = findAll(pop, (n) => n.attrs?.["data-agy-clarify-custom-input"] === "1")[0];
+    assert.ok(customInput);
+    customInput.value = "mTLS client certs";
+    customInput.dispatch("input");
+    assert.equal(submitted, null, "typing in Other/custom input must NOT auto-submit");
+    assert.equal(bodyChildren.length, 1, "picker must remain open while user types custom answer");
+    // Explicit Enter submits the custom text
+    customInput.dispatch("keydown", { key: "Enter" });
+    assert.ok(submitted, "Enter in Other/custom input must submit");
+    assert.equal(bodyChildren.length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.answers.q1)), { kind: "custom", value: "mTLS client certs" });
+    assert.equal(submitted.formatted.answers[0].kind, "custom");
+    assert.equal(submitted.formatted.answers[0].answer, "mTLS client certs");
+  }
+
+  // (iii) multiSelect: clicking options toggles selection + preserves focus without auto-submitting; Continue submits all picked
+  {
+    const { ui, fakeDoc, bodyChildren } = makeDomEnv();
+    let submitted = null;
+    const pop = ui.openAskUserQuestionPicker({
+      id: "auq_multi_noauto",
+      conversationId: "conv-multi",
+      questions: [
+        { id: "q1", header: "Features", question: "Pick features?", multiSelect: true, options: [{ label: "Auth", recommended: true }, { label: "Billing" }, { label: "Webhooks" }] },
+      ],
+      onSubmit: (p) => { submitted = p; },
+    });
+    const opts1 = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    opts1[1].click(); // toggle "Billing" ON
+    assert.equal(submitted, null, "multiSelect option click must NOT auto-submit");
+    assert.equal(bodyChildren.length, 1, "multiSelect picker must remain open after option click");
+    const opts2 = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    assert.equal(fakeDoc.activeElement, opts2[1], "multiSelect option click must preserve focus");
+    const submitBtn = findAll(pop, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+    submitBtn.click();
+    assert.ok(submitted, "multiSelect Continue button must submit");
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.answers.q1)), { kind: "preset", value: ["Auth", "Billing"] });
+  }
+
+  // (iv) Q1 single-select -> auto-advances to Q2 (multiSelect: true), stays open on Q2, toggles + Continue submits both
+  {
+    const { ui, bodyChildren } = makeDomEnv();
+    let submitted = null;
+    const pop = ui.openAskUserQuestionPicker({
+      id: "auq_single_then_multi",
+      conversationId: "conv-s2m",
+      questions: [
+        { id: "q1", header: "Runtime", question: "Pick runtime?", multiSelect: false, options: [{ label: "Node", recommended: true }, { label: "Bun" }] },
+        { id: "q2", header: "Extras", question: "Pick extras?", multiSelect: true, options: [{ label: "Tests", recommended: true }, { label: "Docker" }] },
+      ],
+      onSubmit: (p) => { submitted = p; },
+    });
+    const q1Opts = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    q1Opts[1].click(); // Pick "Bun" -> auto-advances to Q2 (multiSelect)
+    assert.equal(submitted, null, "single-select Q1 must advance to multiSelect Q2, not submit");
+    assert.equal(bodyChildren.length, 1);
+    assert.equal(findAll(pop, (n) => typeof n.textContent === "string" && n.textContent.includes("Pick extras?")).length, 1);
+    const q2Opts = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    q2Opts[1].click(); // Toggle "Docker" ON -> must NOT auto-submit
+    assert.equal(submitted, null, "multiSelect Q2 option click must NOT auto-submit");
+    assert.equal(bodyChildren.length, 1);
+    const submitBtn = findAll(pop, (n) => n.attrs?.["data-agy-clarify-submit"] === "1")[0];
+    assert.equal(submitBtn.textContent, "Continue");
+    submitBtn.click();
+    assert.ok(submitted);
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.answers.q1)), { kind: "preset", value: "Bun" });
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.answers.q2)), { kind: "preset", value: ["Tests", "Docker"] });
+  }
+
+  // (v) Defense-in-depth: if a synthetic "Other" option ever reaches the click handler, it must focus customInput and NOT auto-submit "Other"
+  {
+    assert.match(
+      src,
+      /isSyntheticCustomOption\(opt\.label\)/,
+      "option click handler must guard against synthetic Other/Custom option labels"
+    );
+    // Simulate a bypassed synthetic "Other" option reaching openAskUserQuestionPicker by temporarily
+    // allowing it through a patched copy of the module source in VM.
+    const bypassedSrc = src.replace(
+      "if (!label || isSyntheticCustomOption(label)) continue;",
+      "if (!label) continue;"
+    );
+    assert.notEqual(bypassedSrc, src, "must locate validateQuestions filter line");
+    const bodyChildren = [];
+    const fakeDoc = {
+      activeElement: null,
+      body: { appendChild(el) { el.isConnected = true; bodyChildren.push(el); return el; } },
+      createElement(tag) {
+        return {
+          tagName: String(tag).toUpperCase(),
+          attrs: Object.create(null),
+          style: {},
+          children: [],
+          listeners: Object.create(null),
+          textContent: "",
+          value: "",
+          className: "",
+          isConnected: false,
+          setAttribute(k, v) { this.attrs[k] = String(v); },
+          getAttribute(k) { return this.attrs[k] ?? null; },
+          appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+          addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+          dispatch(ev, payload = {}) {
+            for (const fn of [...(this.listeners[ev] || [])]) fn({ preventDefault() {}, stopPropagation() {}, ...payload });
+          },
+          click() { this.dispatch("click"); },
+          focus() { fakeDoc.activeElement = this; },
+          remove() {
+            this.isConnected = false;
+            if (this.parentNode && Array.isArray(this.parentNode.children)) {
+              const pIdx = this.parentNode.children.indexOf(this);
+              if (pIdx >= 0) this.parentNode.children.splice(pIdx, 1);
+            }
+            const idx = bodyChildren.indexOf(this);
+            if (idx >= 0) bodyChildren.splice(idx, 1);
+          },
+        };
+      },
+      querySelector() { return null; },
+      querySelectorAll(sel) { return sel === '[data-agy-ask-user-picker="1"]' ? [...bodyChildren] : []; },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const fakeWin = { addEventListener() {}, removeEventListener() {} };
+    vm.runInNewContext(bypassedSrc, { window: fakeWin, document: fakeDoc, console, setTimeout, clearTimeout, setInterval, clearInterval });
+    let submitted = null;
+    const pop = fakeWin.__agyAskUserQuestion.openAskUserQuestionPicker({
+      id: "auq_synthetic_other",
+      conversationId: "conv-other-guard",
+      questions: [
+        { id: "q1", header: "DB", question: "Which DB?", multiSelect: false, options: [{ label: "Postgres", recommended: true }, { label: "Other" }] },
+      ],
+      onSubmit: (p) => { submitted = p; },
+    });
+    const opts = findAll(pop, (n) => n.attrs?.["data-agy-clarify-option"] === "1");
+    assert.equal(opts.length, 2);
+    opts[1].click(); // Click synthetic "Other" -> must NOT auto-submit "Other"; must focus customInput!
+    assert.equal(submitted, null, "clicking synthetic Other option must NOT auto-submit");
+    assert.equal(bodyChildren.length, 1, "picker must stay open when Other is clicked");
+    const customInput = findAll(pop, (n) => n.attrs?.["data-agy-clarify-custom-input"] === "1")[0];
+    assert.equal(fakeDoc.activeElement, customInput, "clicking synthetic Other option must focus customInput");
+    customInput.value = "DuckDB embedded";
+    customInput.dispatch("input");
+    customInput.dispatch("keydown", { key: "Enter" });
+    assert.ok(submitted);
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.answers.q1)), { kind: "custom", value: "DuckDB embedded" });
+    assert.notEqual(submitted.formatted.answers[0].answer, "Other");
+  }
 });
