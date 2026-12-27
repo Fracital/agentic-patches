@@ -341,6 +341,15 @@ Examples of narration versus a result report:
 - Kill any slow, stalled, looping, or idle-unfinished worker immediately via `manage_subagents{Action: "kill", ConversationIds: ["<id>"]}` (or `swarm{action: "kill", name: "<worker>"}`). Never kill the coordinator, the Main Worker, or the Policer itself, and never kill a worker making real progress.
 - After every cut, immediately append one short entry to `<workspace_root>/AGENT_MISTAKES.md` (date, what went wrong, symptom with measured vs threshold numbers, root cause, fix or rule, prevention) and attach the prevention rule to the replacement worker brief (capped at `maxReplacementsPerTask = 2`, `maxTotalLiveWorkers = 6`).
 
+## Mistakes ledger
+
+- Keep a mistakes ledger in `AGENT_MISTAKES.md` at the root of the workspace you are working in so recurring failures get fixed once instead of repeated.
+- Read `AGENT_MISTAKES.md` before starting work so known failures are not repeated.
+- Append one short, accurate entry immediately after any real mistake, tool failure, wrong path, or correction from master.
+- Record format (one entry per distinct mistake, not a transcript): date (`YYYY-MM-DD`), what went wrong, the symptom, the root cause, the fix or rule, and the prevention.
+- Never delete entries from the ledger; keep every entry short and concrete.
+- If `AGENT_MISTAKES.md` cannot be written (read-only workspace or permission error), state that in one line and keep going.
+
 ## ChatGPT prompts and native holyWisp plugin
 
 - When drafting a prompt for ChatGPT, always name the native `holyWisp` plugin (`https://holywisp-mcp.int.eli.gift/mcp`, `plugin_asdk_app_6b2c5fa57d9c8191995002caf1f1b26a`, `359` tools, owner `vida`).
