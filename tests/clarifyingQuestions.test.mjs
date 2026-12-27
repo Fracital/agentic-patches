@@ -1245,6 +1245,54 @@ test("Self-healing unacked deadline: if renderer poll fails with 401 and never a
   assert.equal(ans4.ok, true);
   const resolved4 = await p4.promise;
   assert.equal(resolved4.skipped, false, "acked entry must still be answerable within its fresh post-ack window");
+
+  // Default constant invariants (read from real module exports, never source regex)
+  assert.equal(auq.DEFAULT_MAX_UNACKED_LIFETIME_MS, 600_000, "DEFAULT_MAX_UNACKED_LIFETIME_MS must be 10 minutes (600_000 ms)");
+  assert.equal(auq.DEFAULT_UNACKED_TIMEOUT_MS, 20_000, "DEFAULT_UNACKED_TIMEOUT_MS must be 20 seconds (20_000 ms)");
+  assert.equal(auq.DEFAULT_PENDING_TIMEOUT_MS, 300_000, "DEFAULT_PENDING_TIMEOUT_MS must be 5 minutes (300_000 ms)");
+  assert.ok(
+    auq.DEFAULT_MAX_UNACKED_LIFETIME_MS > auq.DEFAULT_PENDING_TIMEOUT_MS,
+    "DEFAULT_MAX_UNACKED_LIFETIME_MS must strictly exceed DEFAULT_PENDING_TIMEOUT_MS so the unacked ceiling cannot collapse"
+  );
+
+  // Runtime belt-and-braces proof: createPending() must NOT schedule the answer timer (timeoutMs),
+  // and ack(id) MUST schedule the fresh answer timer (timeoutMs).
+  const scheduledDelaysCreate = [];
+  const scheduledDelaysAck = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const st5 = auq.createQuestionState({ maxRounds: 2, timeoutMs: 312_345, unackedTimeoutMs: 21_111, maxUnackedLifetimeMs: 600_000 });
+  let p5 = null;
+  try {
+    globalThis.setTimeout = (fn, delay, ...rest) => {
+      scheduledDelaysCreate.push(delay);
+      return origSetTimeout(fn, delay, ...rest);
+    };
+    p5 = st5.createPending({
+      conversationId: "conv-timer-phase",
+      questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }],
+    });
+    assert.ok(
+      !scheduledDelaysCreate.includes(312_345),
+      "createPending() must NOT schedule the interactive answer timer (timeoutMs)"
+    );
+    assert.ok(
+      scheduledDelaysCreate.includes(21_111),
+      "createPending() must schedule only the unackedTimeoutMs timer"
+    );
+
+    globalThis.setTimeout = (fn, delay, ...rest) => {
+      scheduledDelaysAck.push(delay);
+      return origSetTimeout(fn, delay, ...rest);
+    };
+    assert.equal(st5.ack(p5.id), true);
+    assert.ok(
+      scheduledDelaysAck.includes(312_345),
+      "ack(id) must schedule a fresh interactive answer timer (timeoutMs)"
+    );
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    if (p5?.id) st5.cancelPending(p5.id);
+  }
 });
 
 test("Per-install proxy port resolution & anchored ASAR capability skew detection", async () => {
