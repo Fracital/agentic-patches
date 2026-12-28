@@ -1612,12 +1612,12 @@ class RemoteSyncHubServer {
         }
         if (method === "POST" && pathname === "/account/disable") {
           const body = await readJsonBody(req);
-          sendJson(res, 200, await this.accountManager.disableProfile(body?.name));
+          sendJson(res, 200, await this.accountManager.disableProfile(body?.name, { email: body?.email }));
           return;
         }
         if (method === "POST" && pathname === "/account/enable") {
           const body = await readJsonBody(req);
-          sendJson(res, 200, await this.accountManager.enableProfile(body?.name));
+          sendJson(res, 200, await this.accountManager.enableProfile(body?.name, { email: body?.email }));
           return;
         }
         if (method === "POST" && pathname === "/account/nickname") {

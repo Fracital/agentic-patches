@@ -4038,6 +4038,9 @@ class AccountProxyManager {
   }
 
   saveProxyState() {
+    if (!this.isDaemon && this.hasLiveDaemonDiscovery()) {
+      return;
+    }
     const now = Date.now();
     const cooldownObj = {};
     for (const [k, v] of this.cooldowns.entries()) {
@@ -4802,8 +4805,8 @@ class AccountProxyManager {
   }
 
   // Non-destructive pool toggle: same bookkeeping as removeProfile, but the saved login stays on disk.
-  disableProfile(targetRaw) {
-    return this.removeProfile(targetRaw, { keepSnapshots: true });
+  disableProfile(targetRaw, opts = {}) {
+    return this.removeProfile(targetRaw, { ...opts, keepSnapshots: true });
   }
 
   removeProfile(targetRaw, opts = {}) {
@@ -4812,6 +4815,10 @@ class AccountProxyManager {
     const rawLower = rawStr.toLowerCase();
     const looksLikeEmail = rawLower.includes("@");
     const target = looksLikeEmail ? null : normalizeProfileName(rawStr);
+    const emailOptLower =
+      typeof opts?.email === "string" && opts.email.includes("@")
+        ? opts.email.trim().toLowerCase()
+        : "";
 
     const discBefore = discoverProfiles({
       deduplicate: false,
@@ -4825,6 +4832,7 @@ class AccountProxyManager {
       if (!p) return false;
       if (target && p.name === target) return true;
       if (looksLikeEmail && typeof p.email === "string" && p.email.trim().toLowerCase() === rawLower) return true;
+      if (emailOptLower && typeof p.email === "string" && p.email.trim().toLowerCase() === emailOptLower) return true;
       return false;
     });
 
@@ -4835,6 +4843,9 @@ class AccountProxyManager {
     }
     if (looksLikeEmail && emailKeysToDisable.size === 0) {
       emailKeysToDisable.add(`antigravity:${rawLower}`);
+    }
+    if (emailOptLower) {
+      emailKeysToDisable.add(`antigravity:${emailOptLower}`);
     }
 
     const namesToRemove = new Set();
@@ -4895,11 +4906,15 @@ class AccountProxyManager {
     return this.emitStateChange(true);
   }
 
-  enableProfile(targetRaw) {
+  enableProfile(targetRaw, opts = {}) {
     const rawStr = String(targetRaw || "").trim();
     const rawLower = rawStr.toLowerCase();
     const looksLikeEmail = rawLower.includes("@");
     const target = looksLikeEmail ? null : normalizeProfileName(rawStr);
+    const emailOptLower =
+      typeof opts?.email === "string" && opts.email.includes("@")
+        ? opts.email.trim().toLowerCase()
+        : "";
 
     const disc = discoverProfiles({
       deduplicate: false,
@@ -4911,13 +4926,21 @@ class AccountProxyManager {
     const emailKeysToEnable = new Set();
     for (const entry of allRaw) {
       if (!entry) continue;
-      if ((target && entry.name === target) || (looksLikeEmail && String(entry.email || "").trim().toLowerCase() === rawLower)) {
+      const entryEmail = String(entry.email || "").trim().toLowerCase();
+      if (
+        (target && entry.name === target) ||
+        (looksLikeEmail && entryEmail === rawLower) ||
+        (emailOptLower && entryEmail === emailOptLower)
+      ) {
         const ek = getProfileEmailDisableKey(entry);
         if (ek) emailKeysToEnable.add(ek);
       }
     }
     if (looksLikeEmail) {
       emailKeysToEnable.add(`antigravity:${rawLower}`);
+    }
+    if (emailOptLower) {
+      emailKeysToEnable.add(`antigravity:${emailOptLower}`);
     }
 
     for (const ek of emailKeysToEnable) {
@@ -5545,7 +5568,10 @@ class AccountProxyManager {
   }
 
   exportCredentialBundle() {
-    return buildLocalCredentialBundle();
+    return buildLocalCredentialBundle({
+      disabledProfiles: this.disabledProfiles,
+      disabledEmails: this.disabledEmails,
+    });
   }
 
   applyRemoteCredentialBundle(bundle, opts = {}) {
@@ -5759,6 +5785,8 @@ class AccountProxyManager {
       this.emitStateChange();
     }
 
+    const prevDisabledProfilesSnap = [...this.disabledProfiles].sort().join("\n");
+    const prevDisabledEmailsSnap = [...this.disabledEmails].sort().join("\n");
     if (Array.isArray(bundle?.disabledProfiles)) {
       const remoteDisabledProfiles = new Set(
         bundle.disabledProfiles.filter((name) => typeof name === "string" && PROFILE_NAME_RE.test(name))
@@ -5783,15 +5811,28 @@ class AccountProxyManager {
       }
       if (hasRemoteDisabledEmails && syncedSet.size > 0) {
         const preDisc = discoverProfiles({
+          deduplicate: false,
           disabledProfiles: new Set(),
           disabledEmails: new Set(),
           activeProfile: this.activeProfileOverride,
         });
-        for (const p of preDisc.profiles) {
-          if (!syncedSet.has(p.name)) continue;
+        const allRaw = Array.isArray(preDisc.rawProfiles) ? preDisc.rawProfiles : preDisc.profiles;
+        const enabledEmailKeys = new Set();
+        for (const p of allRaw) {
+          if (!p || !syncedSet.has(p.name) || remoteDisabledProfiles.has(p.name)) continue;
           const ek = getProfileEmailDisableKey(p);
           if (ek && !remoteDisabledEmails.has(ek)) {
-            this.disabledEmails.delete(ek);
+            enabledEmailKeys.add(ek);
+          }
+        }
+        for (const ek of enabledEmailKeys) {
+          this.disabledEmails.delete(ek);
+        }
+        for (const alias of allRaw) {
+          if (!alias || remoteDisabledProfiles.has(alias.name)) continue;
+          const ek = getProfileEmailDisableKey(alias);
+          if (ek && enabledEmailKeys.has(ek)) {
+            this.disabledProfiles.delete(alias.name);
           }
         }
       }
@@ -5807,6 +5848,9 @@ class AccountProxyManager {
         }
       }
     }
+    const disabledChanged =
+      [...this.disabledProfiles].sort().join("\n") !== prevDisabledProfilesSnap ||
+      [...this.disabledEmails].sort().join("\n") !== prevDisabledEmailsSnap;
 
     if (extracted.syncedProfiles.length > 0) {
       const disc = discoverProfiles({
@@ -5837,6 +5881,8 @@ class AccountProxyManager {
       } else {
         this.saveProxyState();
       }
+    } else if (disabledChanged) {
+      this.saveProxyState();
     }
 
     if (syncClaude && typeof bundle?.claudeMd === "string" && bundle.claudeMd.length > 0) {
@@ -19637,18 +19683,29 @@ function applyAntigravityPreferencesToDir(geminiDir, opts = {}) {
   };
 }
 
-function buildLocalCredentialBundle() {
+function buildLocalCredentialBundle(opts = {}) {
   const home = getHome();
-  const savedProxy = readJsonSafe(getProxyStateFile(), {});
+  const hasExplicitDisabledProfiles =
+    opts?.disabledProfiles instanceof Set || Array.isArray(opts?.disabledProfiles);
+  const hasExplicitDisabledEmails =
+    opts?.disabledEmails instanceof Set || Array.isArray(opts?.disabledEmails);
+  const savedProxy =
+    hasExplicitDisabledProfiles && hasExplicitDisabledEmails
+      ? {}
+      : readJsonSafe(getProxyStateFile(), {});
   const disabledProfiles = new Set(
-    Array.isArray(savedProxy?.disabledProfiles)
-      ? savedProxy.disabledProfiles.filter((x) => typeof x === "string")
-      : []
+    hasExplicitDisabledProfiles
+      ? [...opts.disabledProfiles].filter((x) => typeof x === "string")
+      : Array.isArray(savedProxy?.disabledProfiles)
+        ? savedProxy.disabledProfiles.filter((x) => typeof x === "string")
+        : []
   );
   const disabledEmails = new Set(
-    Array.isArray(savedProxy?.disabledEmails)
-      ? savedProxy.disabledEmails.filter((x) => typeof x === "string").map((x) => x.trim().toLowerCase())
-      : []
+    hasExplicitDisabledEmails
+      ? [...opts.disabledEmails].filter((x) => typeof x === "string").map((x) => x.trim().toLowerCase())
+      : Array.isArray(savedProxy?.disabledEmails)
+        ? savedProxy.disabledEmails.filter((x) => typeof x === "string").map((x) => x.trim().toLowerCase())
+        : []
   );
   const profiles = {};
   const collectDir = (name, dirPath) => {

@@ -1547,27 +1547,67 @@ function registerIpcHandlers(mgr) {
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
         return mergeAccountStatuses(remoteSt, localSt);
       },
-      "agy-account:disableProfile": async (event, name) => {
+      "agy-account:disableProfile": async (event, name, emailArg) => {
         const { client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().disableProfile(name);
+        const resolveKnownEmail = () => {
+          if (typeof emailArg === "string" && emailArg.includes("@")) return emailArg.trim().toLowerCase();
+          try {
+            const profiles = mgr?.getStatus?.()?.profiles;
+            const match = Array.isArray(profiles) ? profiles.find((p) => p && p.name === name && p.email) : null;
+            if (match && typeof match.email === "string" && match.email.includes("@")) {
+              return match.email.trim().toLowerCase();
+            }
+          } catch {}
+          return "";
+        };
+        const knownEmail = resolveKnownEmail();
+        if (!client) return requireLocalMgr().disableProfile(name, knownEmail ? { email: knownEmail } : {});
+        const payload = knownEmail ? { name, email: knownEmail } : { name };
         const [remoteRes, localRes] = await Promise.allSettled([
-          client.callAccount("POST", "/account/disable", { name }),
-          mgr ? Promise.resolve(mgr.disableProfile(name)) : Promise.resolve(null),
+          client.callAccount("POST", "/account/disable", payload),
+          mgr ? Promise.resolve(mgr.disableProfile(name, knownEmail ? { email: knownEmail } : {})) : Promise.resolve(null),
         ]);
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
-        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        let localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (mgr && Array.isArray(remoteSt?.profiles)) {
+          const remoteMatch = remoteSt.profiles.find((p) => p && p.name === name && typeof p.email === "string" && p.email.includes("@"));
+          const remoteEmail = remoteMatch ? remoteMatch.email.trim().toLowerCase() : "";
+          if (remoteEmail && remoteEmail !== knownEmail) {
+            try { localSt = mgr.disableProfile(remoteEmail, { email: remoteEmail }); } catch {}
+          }
+        }
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
         return mergeAccountStatuses(remoteSt, localSt);
       },
-      "agy-account:enableProfile": async (event, name) => {
+      "agy-account:enableProfile": async (event, name, emailArg) => {
         const { client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().enableProfile(name);
+        const resolveKnownEmail = () => {
+          if (typeof emailArg === "string" && emailArg.includes("@")) return emailArg.trim().toLowerCase();
+          try {
+            const profiles = mgr?.getStatus?.()?.profiles;
+            const match = Array.isArray(profiles) ? profiles.find((p) => p && p.name === name && p.email) : null;
+            if (match && typeof match.email === "string" && match.email.includes("@")) {
+              return match.email.trim().toLowerCase();
+            }
+          } catch {}
+          return "";
+        };
+        const knownEmail = resolveKnownEmail();
+        if (!client) return requireLocalMgr().enableProfile(name, knownEmail ? { email: knownEmail } : {});
+        const payload = knownEmail ? { name, email: knownEmail } : { name };
         const [remoteRes, localRes] = await Promise.allSettled([
-          client.callAccount("POST", "/account/enable", { name }),
-          mgr ? Promise.resolve(mgr.enableProfile(name)) : Promise.resolve(null),
+          client.callAccount("POST", "/account/enable", payload),
+          mgr ? Promise.resolve(mgr.enableProfile(name, knownEmail ? { email: knownEmail } : {})) : Promise.resolve(null),
         ]);
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
-        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        let localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (mgr && Array.isArray(remoteSt?.profiles)) {
+          const remoteMatch = remoteSt.profiles.find((p) => p && p.name === name && typeof p.email === "string" && p.email.includes("@"));
+          const remoteEmail = remoteMatch ? remoteMatch.email.trim().toLowerCase() : "";
+          if (remoteEmail && remoteEmail !== knownEmail) {
+            try { localSt = mgr.enableProfile(remoteEmail, { email: remoteEmail }); } catch {}
+          }
+        }
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
         return mergeAccountStatuses(remoteSt, localSt);
       },
@@ -2733,8 +2773,21 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
 
   const personaMod = mergePersonaMod(remote.personaMod, local.personaMod);
 
+  const disabledProfiles = Array.isArray(remote.disabledProfiles)
+    ? remote.disabledProfiles
+    : Array.isArray(local.disabledProfiles)
+      ? local.disabledProfiles
+      : undefined;
+  const disabledEmails = Array.isArray(remote.disabledEmails)
+    ? remote.disabledEmails
+    : Array.isArray(local.disabledEmails)
+      ? local.disabledEmails
+      : undefined;
+
   return {
     profiles,
+    ...(disabledProfiles !== undefined ? { disabledProfiles } : {}),
+    ...(disabledEmails !== undefined ? { disabledEmails } : {}),
     claudeMd: local.claudeMd || remote.claudeMd || null,
     claudeCredentials,
     claudeState: mergedStateJson
