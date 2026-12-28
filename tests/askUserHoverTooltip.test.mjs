@@ -239,3 +239,49 @@ test("askUserQuestion hover tooltip: re-rendering multi-select option does not c
   ui.closeAskUserQuestionPicker();
   assert.equal(body.querySelectorAll('[data-agy-clarify-tooltip="1"]').length, 0, "close must remove tooltip");
 });
+
+test("askUserQuestion hover tooltip: >500-char question shows full untruncated text in tooltip while card keeps 500-char display slice", () => {
+  const { body, ui } = createFakeDom();
+  const suffix = " END_MARKER_BEYOND_500 with `raw` \"quotes\" and <angle-tags>.";
+  const overLongQuestion = `${"A".repeat(520)}${suffix}`;
+  assert.ok(overLongQuestion.length > 500, "test fixture must exceed MAX_QUESTION_LEN (500)");
+
+  // Simulate proxy validateQuestions -> JSON roundtrip -> renderer openAskUserQuestionPicker.
+  const proxyValidated = ui.validateQuestions({
+    questions: [
+      {
+        id: "q_long",
+        header: "Long",
+        question: overLongQuestion,
+        options: [
+          { label: "Option A", recommended: true },
+          { label: "Option B", recommended: false },
+        ],
+      },
+    ],
+  });
+  const wireQuestions = JSON.parse(JSON.stringify(proxyValidated));
+  assert.equal(wireQuestions[0].question.length, 500, "picker display question must remain sliced to 500 chars");
+
+  const pop = ui.openAskUserQuestionPicker({
+    id: "auq_hover_long_1",
+    conversationId: "conv-hover-long-1",
+    questions: wireQuestions,
+  });
+
+  // Verify card text element still displays only the 500-char slice.
+  const cardQuestionEl = pop.children[1];
+  assert.equal(cardQuestionEl.textContent.length, 500, "card question element must keep 500-char display slice");
+  assert.ok(!cardQuestionEl.textContent.includes("END_MARKER_BEYOND_500"), "card display text must remain truncated");
+
+  // Hovering an option must show the FULL >500-char question verbatim.
+  const opt = pop.querySelectorAll('[data-agy-clarify-option="1"]')[0];
+  opt.dispatch("mouseenter", { clientX: 160, clientY: 220 });
+  const tooltip = body.querySelector('[data-agy-clarify-tooltip="1"]');
+  assert.ok(tooltip, "tooltip must exist on hover");
+  assert.ok(tooltip.textContent.length > 500, "tooltip text must exceed 500 chars for over-long question");
+  assert.equal(tooltip.textContent, overLongQuestion, "tooltip must contain the full untruncated question verbatim");
+  assert.ok(tooltip.textContent.includes("END_MARKER_BEYOND_500"), "tooltip must include text past the 500-char slice");
+
+  ui.closeAskUserQuestionPicker();
+});

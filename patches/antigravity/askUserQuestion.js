@@ -110,8 +110,9 @@
     for (let i = 0; i < rawList.length && out.length < MAX_QUESTIONS_PER_CALL; i += 1) {
       const q = rawList[i];
       if (!q || typeof q !== "object") continue;
-      const question = String(q.question || q.prompt || q.text || "").trim().slice(0, MAX_QUESTION_LEN);
-      if (!question) continue;
+      const fullQuestion = String(q.fullQuestion || q.rawQuestion || q.question || q.prompt || q.text || "").trim();
+      if (!fullQuestion) continue;
+      const question = fullQuestion.slice(0, MAX_QUESTION_LEN);
       const rawOpts = Array.isArray(q.options) ? q.options : [];
       const options = [];
       const seenLabels = new Set();
@@ -142,6 +143,7 @@
         id: safeId,
         header: String(q.header || q.topic || `Question ${out.length + 1}`).trim().slice(0, MAX_HEADER_LEN),
         question,
+        ...(fullQuestion.length > MAX_QUESTION_LEN ? { fullQuestion } : {}),
         multiSelect: Boolean(q.multiSelect),
         options,
       });
@@ -1520,7 +1522,7 @@
           btn.appendChild(badge);
         }
 
-        const onOptionEnter = (ev) => showTooltip(q.question, ev, btn);
+        const onOptionEnter = (ev) => showTooltip(q.fullQuestion || q.question, ev, btn);
         const onOptionMove = (ev) => {
           if (tooltipEl.style.display !== "none") positionTooltip(ev, btn);
         };
