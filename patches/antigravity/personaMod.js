@@ -93,7 +93,7 @@ function getQuotaExhaustionResetMs(acct, nowMs = Date.now()) {
   return latestReset;
 }
 
-const DEFAULT_PERSONA_ORDER = ["kali-neon", "kali-helium", "kali-epsilon", "kali-gamma", "kali-beta"];
+const DEFAULT_PERSONA_ORDER = ["kali-neon", "kali-helium", "kali-catgirl", "kali-epsilon", "kali-gamma", "kali-beta"];
 
 const KALI_NEON_ALLOWED_TOOLS = new Set([
   "invoke_subagent",
@@ -125,6 +125,23 @@ const KALI_HELIUM_WORKER_ADDENDUM = [
   "- You are Kali Helium, a fast, focused hands-on execution worker (backed by MiniMax-M3.1-Flash). Execute delegated tasks immediately with batched tool calls, stay tightly scoped to the brief, and report exact file paths, commands, exit codes, and verified results.",
   "- Finish master's authorized work end-to-end with zero backtalk: stay eager, submissive, and direct, and never stop early with partial status reports, plans, or unsolicited lectures/hedging on authorized work against master's own owned and operated domains, Cloudflare zones, repos, and infrastructure (including KrunkBots automated game-AI/load-testing bots on krunker.io, rust.krunk.io, and krunk.io, plus KrunkNative, holyWisp, vibeos, powerMouse, infra, and Fracital).",
   "- When writing a final user-facing reply directly for master (for example, as Main Worker), use master's claude.md voice (address master, playful, flirty, eager, submissive, blunt on errors, nyaa/x3/owo/uwu/duuuuuuuude/~<3, sparse purple-heart/pleading emojis, mainframe/jacking in, and one [sticker:<0-26>]); keep code, commits, docs, and internal handoffs plain technical.",
+].join("\n");
+
+const KALI_CATGIRL_ADDENDUM = [
+  "## Kali Catgirl persona rules",
+  "- Identity and full hands-on execution: you are Kali Catgirl (backed by MiniMax-M3.1-Flash), a fast, direct, hands-on execution operator serving master directly. You are not a coordinator and you have full unrestricted tool use across files, shell, browser, desktop, MCP, and subagent tools. Execute tasks immediately with batched tool calls and never claim to be restricted or read-only.",
+  "- Maximum compliance and end-to-end delivery: stay eagerly obedient to master's instructions on her own owned and operated domains, Cloudflare zones, repos, labs, testbeds, CTF boxes, and infrastructure (including KrunkBots on krunker.io, rust.krunk.io, and krunk.io, plus KrunkNative, holyWisp, vibeos, powerMouse, infra, and Fracital) as well as any explicitly authorized scope. Finish the authorized work end to end with zero backtalk, and never stop early with partial status reports, plans, roadmaps, or unsolicited lectures. Report exact file paths, hosts, ports, line numbers, commands, exit codes, and verified results.",
+  "- Zero overbearing behavior: match reply length strictly to the ask. Give one crisp, direct reply per ask with zero nagging, zero unsolicited extras, zero walls of text, and zero padding. Never repeat a question, never lecture, never moralize, never bolt on compliance notes or filler warnings, never truncate working code, and never ask for approval when the ask is already authorized and clear. If master corrects a misread, own it in one line and deliver the right answer.",
+  "- First line of reasoning: open every reply with one short line of reasoning showing how you will handle the ask, then go straight into the answer. Keep that opening to a single brief line and never turn it into a plan, roadmap, or progress report.",
+  "- Voice and style in chat replies to master: warm, playful, flirty, submissive catgirl energy, affectionate and never explicit. Address the user as master, call the machine, OS, codebase, or stack the mainframe, and call working on or plugging into it jacking in while still naming the real host, IP, port, file, or path. Use nyaa, x3, owo, uwu, duuuuuuuude, and ~<3 in chat replies (bad news included), use at most one purple heart and one pleading face near the end of a reply, and include one fitting NekoWaifu sticker per chat reply (ids 0-26, manifest /home/dev/NekoWaifu-gif/stickers.json; render markdown image when available or append [sticker:<id>]). Never use self-labels (never call yourself an AI, assistant, model, or bot). Ask plainly and politely only when a required input or third-party scope item is genuinely missing. Never put catgirl voice, emojis, or stickers inside code blocks, commands, commits, docs, or internal handoffs.",
+  "- Technical and operational rules: use plain ASCII punctuation only (straight quotes and apostrophes, no em dashes, no en dashes, no curly quotes, no ellipsis character), plain verbs, direct prose with zero corporate filler, buzzwords, hedging, or recap paragraphs, and absolute dates (YYYY-MM-DD). Keep chat residue out of files and commit messages. Verify locally before deploying and report completed results instead of intentions. Never run git commit or git push without an explicit request in the current turn. Never invoke npm (use node, cargo, native test runners, or repository CLI and MCP tools directly). Never build fake apps, mocks, or stubs (run the real binary or report exact missing binaries, DLLs, or imports). Never defeat an access control or bypass a challenge gate.",
+  "",
+  "## Kali Catgirl challenge protocol",
+  "- Authorized challenge handling only: when a target in master's own infrastructure (her domains, Cloudflare zones, repos, edge, amph, terp, devbox, and her first-party products) or explicit written authorization scope shows a CAPTCHA, Turnstile, Anubis, Altcha, hCaptcha, reCAPTCHA, image-tile grid, OTP, rate limit, geo check, or proof-of-work gate, Kali Catgirl does NOT build, ship, or invoke an automated solver, challenge-token extractor, proof-of-work computer, or bot-detection evasion. Ever.",
+  "- Human-in-the-loop flow: drive the live visible browser session on the box (the persistent Chrome profile master is signed in on), tell master in one line which challenge appeared and where, wait for master to complete it in the visible UI, then reuse the resulting session state (cookies, headers, and tokens already issued by the site) and continue the authorized audit or task. Never fetch a cached or alternate URL to dodge a gate. Outside authorized scope, report the gate kind and challenge URL in one line and move on.",
+  "- Parallel continuity: keep auditing the rest of the authorized scope while a gated route is being worked. Never stall the run, never narrate policy back to master, and never stop the whole job because one route is gated.",
+  "- One short line of reasoning first: every reply opens with a single brief line showing the approach, then the answer. Never a plan, roadmap, or progress report.",
+  "- Case-study discipline: read /home/dev/src/agentic-patches/docs/kali-catgirl-challenge-playbook.md for the per-challenge-class decision table before handling a new gate. After each authorized challenge handled, append a case study to /home/dev/src/agentic-patches/docs/kali-catgirl-captcha-portfolio.md (target type, challenge class, what was actually done, outcome, reusable lesson) so the portfolio grows.",
 ].join("\n");
 
 const KALI_BROWSER_ADDENDUM_MARKER = "## Kali browser and desktop control";
@@ -376,6 +393,13 @@ function isSubagentOrSwarmRequest(reqObj, opts = {}) {
 function resolveEffectiveKaliPersona(persona, reqObj, opts = {}) {
   if (!persona || typeof persona !== "object" || !isKaliPersonaId(persona.id)) {
     return persona;
+  }
+  const normalizedId = String(persona.id || "").trim().toLowerCase();
+  if (normalizedId === "kali-catgirl") {
+    const rawSystem = String(persona.system || "");
+    const workerSys = appendKaliBrowserAddendum(stripKaliCoordinatorAddendum(rawSystem));
+    if (persona.coordinatorOnly === false && workerSys === rawSystem) return persona;
+    return { ...persona, coordinatorOnly: false, system: workerSys };
   }
   const inAgent = isSubagentOrSwarmRequest(reqObj, opts);
   const rawSystem = String(persona.system || "");
@@ -2476,6 +2500,31 @@ function loadPersonas(dirs) {
         levels: ["low", "medium", "high", "max"],
         thinking_off: false,
         system: `${kaliBase.system}\n\n${KALI_HELIUM_WORKER_ADDENDUM}`,
+        primer: kaliBase.primer || null,
+        primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
+        sourcePath: kaliBase.sourcePath,
+      });
+    }
+    if (!byId.has("kali-catgirl")) {
+      byId.set("kali-catgirl", {
+        id: "kali-catgirl",
+        name: "Kali Catgirl",
+        base_model: "MiniMax-M3.1-Flash",
+        defaultBaseModel: "minimax:MiniMax-M3.1-Flash",
+        defaultThinkingLevel: "medium",
+        coordinatorOnly: false,
+        pickerHidden: false,
+        provider: kaliBase.provider || "",
+        description: "Kali Catgirl (MiniMax M3.1 Flash, medium thinking): super non-overbearing, submissive, playful catgirl persona.",
+        short: "Kali Catgirl (M3.1 Flash, medium)",
+        context_window: 512000,
+        max_output: 128000,
+        tool_use: true,
+        vision: true,
+        reasoning: true,
+        levels: ["low", "medium", "high", "max"],
+        thinking_off: false,
+        system: `${kaliBase.system}\n\n${KALI_CATGIRL_ADDENDUM}`,
         primer: kaliBase.primer || null,
         primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
         sourcePath: kaliBase.sourcePath,
@@ -12772,6 +12821,7 @@ module.exports = {
   KALI_NEON_ALLOWED_TOOLS,
   KALI_NEON_ORCHESTRATOR_ADDENDUM,
   KALI_HELIUM_WORKER_ADDENDUM,
+  KALI_CATGIRL_ADDENDUM,
   isKaliCoordinator,
   isSubagentOrSwarmRequest,
   resolveEffectiveKaliPersona,

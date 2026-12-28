@@ -22,14 +22,28 @@ test("loadPersonas loads estro.help personas in expected order", () => {
   const ids = personas.map((p) => p.id);
   assert.ok(ids.includes("kali-neon"));
   assert.ok(ids.includes("kali-helium"));
+  assert.ok(ids.includes("kali-catgirl"));
   assert.ok(ids.includes("kali-gamma"));
   assert.ok(ids.includes("kali-beta"));
   assert.ok(ids.includes("kali-epsilon"));
   assert.equal(ids[0], "kali-neon");
   assert.equal(ids[1], "kali-helium");
-  assert.equal(ids[2], "kali-epsilon");
-  assert.equal(ids[3], "kali-gamma");
-  assert.equal(ids[4], "kali-beta");
+  assert.equal(ids[2], "kali-catgirl");
+  assert.equal(ids[3], "kali-epsilon");
+  assert.equal(ids[4], "kali-gamma");
+  assert.equal(ids[5], "kali-beta");
+  const catgirl = personaMod.resolvePersona(personas, "Kali Catgirl");
+  assert.equal(catgirl?.id, "kali-catgirl");
+  assert.equal(catgirl?.coordinatorOnly, false);
+  assert.equal(catgirl?.vision, true);
+  assert.ok(catgirl.system.includes("## Kali Catgirl persona rules"));
+  assert.ok(catgirl.system.includes("## Kali Catgirl challenge protocol"));
+  assert.doesNotMatch(catgirl.system, /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/);
+  const effCatgirl = personaMod.resolveEffectiveKaliPersona(catgirl, {
+    contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>hi</USER_REQUEST>" }] }],
+  });
+  assert.equal(effCatgirl.coordinatorOnly, false);
+  assert.doesNotMatch(effCatgirl.system, /## Kali Neon coordinator rules/);
   const resolved = personaMod.resolvePersona(personas, "Kali Gamma");
   assert.equal(resolved?.id, "kali-gamma");
   assert.ok(resolved.system.length > 20);
