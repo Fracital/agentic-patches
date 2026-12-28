@@ -10356,44 +10356,6 @@ aside[aria-label="Sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):n
   text-overflow: ellipsis;
 }
 
-.agy-thinking-traces-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 9999px;
-  border: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.14));
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--agy-theme-muted, rgba(255, 255, 255, 0.7));
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
-}
-
-.agy-thinking-traces-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--agy-theme-fg, rgba(255, 255, 255, 0.95));
-}
-
-.agy-thinking-traces-btn[aria-pressed="true"] {
-  border-color: var(--agy-theme-accent, rgba(255, 46, 147, 0.55));
-  background: rgba(255, 46, 147, 0.12);
-  color: var(--agy-theme-fg, rgba(255, 255, 255, 0.95));
-}
-
-.agy-thinking-traces-btn[aria-pressed="false"] {
-  opacity: 0.65;
-}
-
-.agy-thinking-traces-btn svg {
-  flex-shrink: 0;
-}
-
 html.agy-hide-thinking-traces [data-testid="thinking-collapsible-trigger"],
 html.agy-hide-thinking-traces [data-testid="thinking-collapsible-content"],
 html.agy-hide-thinking-traces div:has(> [data-testid="thinking-collapsible-trigger"]),

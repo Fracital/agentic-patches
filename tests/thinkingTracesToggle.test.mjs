@@ -21,18 +21,17 @@ test("thinkingTraces mod is registered in DEFAULT_MODS, MOD_DEFINITIONS, customP
   assert.match(cliSrc, /"thinkingTraces"/);
 });
 
-test("live.js wires thinking trace visibility toggle and composer button", () => {
+test("live.js wires thinking trace visibility toggle without injecting a composer button", () => {
   assert.match(liveSrc, /const THINKING_TRACES_STYLE_ID = "agy-mod-thinking-traces-style";/);
-  assert.match(liveSrc, /const THINKING_TRACES_BTN_ID = "agy-thinking-traces-toggle";/);
   assert.match(liveSrc, /function applyThinkingTracesModState\(\)/);
-  assert.match(liveSrc, /function ensureThinkingTracesToggle\(\)/);
   assert.match(liveSrc, /\[data-testid="thinking-collapsible-trigger"\]/);
   assert.match(liveSrc, /\[data-testid="thinking-collapsible-content"\]/);
-  assert.match(liveSrc, /setModEnabled\("thinkingTraces", !isModEnabled\("thinkingTraces"\)\)/);
+  assert.doesNotMatch(liveSrc, /ensureThinkingTracesToggle/);
+  assert.doesNotMatch(liveSrc, /agy-thinking-traces-toggle/);
 });
 
-test("live.css defines composer button and hide-thinking-traces rules", () => {
-  assert.match(liveCss, /\.agy-thinking-traces-btn/);
+test("live.css defines hide-thinking-traces rules without composer button styles", () => {
+  assert.doesNotMatch(liveCss, /\.agy-thinking-traces-btn/);
   assert.match(liveCss, /html\.agy-hide-thinking-traces/);
   assert.match(liveCss, /\[data-testid="thinking-collapsible-trigger"\]/);
   assert.match(liveCss, /\[data-testid="thinking-collapsible-content"\]/);

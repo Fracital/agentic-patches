@@ -406,13 +406,12 @@
     {
       id: "thinkingTraces",
       title: "Show Thinking Traces",
-      description: "Show reasoning and thinking trace blocks in conversations, with a quick toggle button in the chat composer.",
+      description: "Show reasoning and thinking trace blocks in conversations.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
   const SNOW_MOD_STYLE_ID = "agy-mod-snow-style";
   const THINKING_TRACES_STYLE_ID = "agy-mod-thinking-traces-style";
-  const THINKING_TRACES_BTN_ID = "agy-thinking-traces-toggle";
 
   function sanitizeModsObject(rawMods) {
     const out = { ...DEFAULT_MODS };
@@ -538,64 +537,6 @@
         "}",
       ].join("\n");
     }
-    const btn = document.getElementById(THINKING_TRACES_BTN_ID);
-    if (btn) {
-      btn.setAttribute("aria-pressed", showThinking ? "true" : "false");
-      btn.setAttribute("data-active", showThinking ? "true" : "false");
-      btn.setAttribute("title", showThinking ? "Hide thinking traces" : "Show thinking traces");
-      const label = btn.querySelector(".agy-thinking-traces-label");
-      if (label) {
-        label.textContent = showThinking ? "Thinking: On" : "Thinking: Off";
-      }
-    }
-  }
-
-  function ensureThinkingTracesToggle() {
-    const composer = document.querySelector('.surface-composer-card, [data-agy-role="composer"]');
-    if (!composer) return;
-    const buttons = Array.from(composer.querySelectorAll("button")).filter(
-      (b) => b.id !== THINKING_TRACES_BTN_ID
-    );
-    let actionRow = null;
-    for (let i = buttons.length - 1; i >= 0; i -= 1) {
-      const parent = buttons[i].parentElement;
-      if (parent && parent !== composer && composer.contains(parent)) {
-        actionRow = parent;
-        break;
-      }
-    }
-    if (!actionRow) {
-      actionRow = composer;
-    }
-    const existing = document.getElementById(THINKING_TRACES_BTN_ID);
-    if (existing) {
-      if (existing.parentElement !== actionRow) {
-        actionRow.appendChild(existing);
-      }
-      applyThinkingTracesModState();
-      return;
-    }
-    const btn = document.createElement("button");
-    btn.id = THINKING_TRACES_BTN_ID;
-    btn.type = "button";
-    btn.setAttribute("data-agy-own", "1");
-    btn.className = "agy-thinking-traces-btn";
-    btn.innerHTML =
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 ' +
-      '3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.04Z"/>' +
-      '<path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 ' +
-      '3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.04Z"/>' +
-      "</svg>" +
-      '<span class="agy-thinking-traces-label">Thinking: On</span>';
-    btn.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      void setModEnabled("thinkingTraces", !isModEnabled("thinkingTraces"));
-    });
-    actionRow.appendChild(btn);
-    applyThinkingTracesModState();
   }
 
   function syncCustomThemeModState(opts = {}) {
@@ -663,7 +604,6 @@
     });
     applySnowEffectModState();
     applyThinkingTracesModState();
-    ensureThinkingTracesToggle();
     if (!isModEnabled("accountSwitcher")) {
       closeMenu();
       hideAccountsView();
@@ -19591,7 +19531,6 @@ html.agy-custom-theme-active .agy-btn-primary {
   syncCustomThemeModState({ syncNative: false, persistBg: false });
   applySnowEffectModState();
   applyThinkingTracesModState();
-  ensureThinkingTracesToggle();
 
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
@@ -24485,7 +24424,6 @@ html.agy-custom-theme-active .agy-btn-primary {
       scanStickers();
     }
     ensureSidebarProfileBar(shouldWalk);
-    ensureThinkingTracesToggle();
     if (isModEnabled("browserTabBar") && window.__agyTabStrip) {
       const tsState = window.__agyTabStrip.getState?.();
       if (tsState?.tabBarEnabled !== false && document.body) {
