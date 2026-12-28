@@ -1271,6 +1271,9 @@
         for (const stale of document.querySelectorAll('[data-agy-ask-user-picker="1"]')) {
           stale?.remove?.();
         }
+        for (const staleTip of document.querySelectorAll('[data-agy-clarify-tooltip="1"]')) {
+          staleTip?.remove?.();
+        }
       } catch {}
     }
     activePickerConversationId = "";
@@ -1323,6 +1326,91 @@
     const optionButtons = [];
     let submitted = false;
 
+    const mountParent = document.body || anchorEl?.parentNode || null;
+    const tooltipEl = document.createElement("div");
+    tooltipEl.setAttribute("role", "tooltip");
+    tooltipEl.setAttribute("data-agy-own", "1");
+    tooltipEl.setAttribute("data-agy-clarify-tooltip", "1");
+    tooltipEl.className = "agy-clarify-question-tooltip";
+    tooltipEl.style.position = "fixed";
+    tooltipEl.style.display = "none";
+    tooltipEl.style.pointerEvents = "none";
+    tooltipEl.style.zIndex = "2147482060";
+    tooltipEl.style.maxWidth = "min(440px, calc(100vw - 24px))";
+    tooltipEl.style.padding = "8px 10px";
+    tooltipEl.style.borderRadius = "10px";
+    tooltipEl.style.border = "1px solid rgba(255, 255, 255, 0.14)";
+    tooltipEl.style.background = "var(--agy-theme-card, rgba(20, 20, 24, 0.96))";
+    tooltipEl.style.color = "var(--agy-theme-foreground, #f4f4f5)";
+    tooltipEl.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.45)";
+    tooltipEl.style.fontFamily = "inherit";
+    tooltipEl.style.fontSize = "13px";
+    tooltipEl.style.lineHeight = "1.45";
+    tooltipEl.style.whiteSpace = "pre-wrap";
+    tooltipEl.style.wordBreak = "break-word";
+    tooltipEl.style.left = "0px";
+    tooltipEl.style.top = "0px";
+
+    const hideTooltip = () => {
+      tooltipEl.style.display = "none";
+    };
+
+    const positionTooltip = (ev, targetEl) => {
+      const vw =
+        typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+          ? window.innerWidth
+          : 1280;
+      const vh =
+        typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+          ? window.innerHeight
+          : 720;
+      let anchorX = 16;
+      let anchorY = 16;
+      if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+        anchorX = ev.clientX;
+        anchorY = ev.clientY;
+      } else if (targetEl && typeof targetEl.getBoundingClientRect === "function") {
+        const rect = targetEl.getBoundingClientRect();
+        if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
+          anchorX = rect.left + 12;
+          anchorY = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + 28;
+        }
+      }
+      const offset = 14;
+      const margin = 8;
+      let tipW = 360;
+      let tipH = 80;
+      if (typeof tooltipEl.getBoundingClientRect === "function") {
+        const tr = tooltipEl.getBoundingClientRect();
+        if (tr && Number.isFinite(tr.width) && tr.width > 0) tipW = tr.width;
+        if (tr && Number.isFinite(tr.height) && tr.height > 0) tipH = tr.height;
+      }
+      let left = anchorX + offset;
+      let top = anchorY + offset;
+      if (left + tipW + margin > vw) {
+        left = Math.max(margin, vw - tipW - margin);
+      }
+      if (top + tipH + margin > vh) {
+        top = Math.max(margin, anchorY - tipH - offset);
+      }
+      tooltipEl.style.left = `${Math.round(left)}px`;
+      tooltipEl.style.top = `${Math.round(top)}px`;
+    };
+
+    const showTooltip = (text, ev, targetEl) => {
+      const full = String(text || "");
+      if (!full) {
+        hideTooltip();
+        return;
+      }
+      tooltipEl.textContent = full;
+      tooltipEl.style.display = "block";
+      if (!tooltipEl.parentNode) {
+        mountParent?.appendChild?.(tooltipEl);
+      }
+      positionTooltip(ev, targetEl);
+    };
+
     const finishSubmit = () => {
       if (submitted) return;
       submitted = true;
@@ -1365,6 +1453,7 @@
     };
 
     const renderBody = () => {
+      hideTooltip();
       optionButtons.length = 0;
       if (Array.isArray(pop.children)) {
         while (pop.children.length > 0) {
@@ -1430,6 +1519,15 @@
           badge.textContent = "Recommended";
           btn.appendChild(badge);
         }
+
+        const onOptionEnter = (ev) => showTooltip(q.question, ev, btn);
+        const onOptionMove = (ev) => {
+          if (tooltipEl.style.display !== "none") positionTooltip(ev, btn);
+        };
+        const onOptionLeave = () => hideTooltip();
+        btn.addEventListener("mouseenter", onOptionEnter);
+        btn.addEventListener("mousemove", onOptionMove);
+        btn.addEventListener("mouseleave", onOptionLeave);
 
         btn.addEventListener("click", (ev) => {
           ev?.preventDefault?.();
@@ -1594,13 +1692,14 @@
     });
     persistTranscriptEntry(qEntry);
     appendTranscriptEntryToDom(qEntry);
-    const mountParent = document.body || anchorEl?.parentNode || null;
     mountParent?.appendChild?.(pop);
     document.addEventListener?.("keydown", onKeyDown, true);
     activePickerEl = pop;
     activePickerConversationId = convIdNorm;
     activePickerCleanup = () => {
       document.removeEventListener?.("keydown", onKeyDown, true);
+      hideTooltip();
+      try { tooltipEl.remove?.(); } catch {}
     };
     return pop;
   }
