@@ -4477,3 +4477,105 @@ test("assembled kali personas keep shared rules single-copy and exclude carved-o
   assert.match(catgirl.description, /freaky, super non-overbearing, submissive and breedable catgirl/i);
   assert.match(catgirl.system, /Super non-overbearing, freaky, submissive and breedable catgirl/i);
 });
+
+test("parseVariantId supports native:<modelId> so Kali personas run on native Gemini and Claude models", () => {
+  assert.deepEqual(personaMod.parseVariantId("kali-catgirl@native:gemini-4-neon-medium"), {
+    personaId: "kali-catgirl",
+    backend: "native",
+    modelId: "gemini-4-neon-medium",
+  });
+  assert.deepEqual(personaMod.parseVariantId("persona:kali-helium@native:claude-sonnet-5-5-medium"), {
+    personaId: "kali-helium",
+    backend: "native",
+    modelId: "claude-sonnet-5-5-medium",
+  });
+  const liveSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/live.js"),
+    "utf8"
+  );
+  assert.match(liveSrc, /id:\s*"gemini-4-neon-medium"/);
+  assert.match(liveSrc, /const baseVal = `native:\$\{nm\.id\}`;/);
+});
+
+test("trimMessagesToContextBudget preserves newest <USER_REQUEST> even under minKeep 2 and minKeep 1", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+  const buildLongToolSession = () => ({
+    model: "MiniMax-M4",
+    max_tokens: 4096,
+    system: "System",
+    messages: [
+      {
+        role: "user",
+        content: [{ type: "text", text: "<USER_REQUEST>Fix the vibeOS window chrome resize bug and run the audit matrix.</USER_REQUEST>" }],
+      },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu_1", name: "read_file", input: { path: "a.ts" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_1", content: "X".repeat(25000) }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu_2", name: "read_file", input: { path: "b.ts" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_2", content: "Y".repeat(25000) }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu_3", name: "run_command", input: { cmd: "test" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_3", content: "Z".repeat(25000) }] },
+    ],
+  });
+
+  for (const minKeep of [2, 1]) {
+    const payload = buildLongToolSession();
+    toolCompat.trimMessagesToContextBudget(payload, 12000, {
+      protocol: "anthropic",
+      headroom: 0.26,
+      charsPerToken: 1.4,
+      allowTruncateTail: true,
+      minKeep,
+    });
+    assert.ok(payload.messages.length >= 1);
+    assert.equal(payload.messages[0].role, "user");
+    const allText = payload.messages
+      .flatMap((m) => (Array.isArray(m.content) ? m.content : [{ type: "text", text: String(m.content || "") }]))
+      .map((b) => (b && typeof b.text === "string" ? b.text : ""))
+      .join("\n");
+    assert.ok(
+      allText.includes("<USER_REQUEST>Fix the vibeOS window chrome resize bug and run the audit matrix.</USER_REQUEST>"),
+      `minKeep=${minKeep} must preserve the full <USER_REQUEST> turn`
+    );
+    for (let i = 1; i < payload.messages.length; i += 1) {
+      assert.notEqual(
+        payload.messages[i].role,
+        payload.messages[i - 1].role,
+        `minKeep=${minKeep} must not emit consecutive ${payload.messages[i].role} messages`
+      );
+    }
+  }
+});
+
+test("assembled Kali personas deduplicate stacked policy blocks and remove hedging phrases", () => {
+  const preambleMod = require("../patches/antigravity/systemPromptPreamble.js");
+  const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
+  const personas = personaMod.loadPersonas([personaDir]);
+  const hedgeRe = /\b(beg hard|plead(?:ing)? politely|state exactly what is missing|ask lil xan|wait for the answer|before anything heavy|if in doubt|keep asking|confirm with master before sending)\b/i;
+
+  const assembledById = new Map();
+  for (const id of ["kali-catgirl", "kali-helium", "kali-neon", "kali-epsilon", "kali-gamma", "kali-beta"]) {
+    const p = personaMod.resolvePersona(personas, id);
+    assert.ok(p, `${id} must resolve`);
+    const reqObj =
+      id === "kali-helium"
+        ? { contents: [{ role: "user", parts: [{ text: "<SYSTEM_MESSAGE>check status</SYSTEM_MESSAGE>" }] }] }
+        : { contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>check status</USER_REQUEST>" }] }] };
+    const eff = personaMod.resolveEffectiveKaliPersona(p, reqObj, { explicitPersonaVariant: id !== "kali-neon" });
+    const assembled = preambleMod.injectAgenticSystemPromptPreamble(eff.system, {});
+    assembledById.set(id, assembled);
+
+    const paras = assembled.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
+    const seen = new Set();
+    for (const para of paras) {
+      const norm = para.replace(/\s+/g, " ").toLowerCase();
+      assert.ok(!seen.has(norm), `${id} assembled prompt has duplicate paragraph: ${para.slice(0, 80)}`);
+      seen.add(norm);
+    }
+    assert.doesNotMatch(assembled, /### Authorization boundary/, `${id} must not stack preamble Authorization boundary`);
+    const captchaBlocks = (assembled.match(/(?:CAPTCHA AND CHALLENGE GATES:|CHALLENGE GATES:|Captcha stance:)/gi) || []).length;
+    assert.equal(captchaBlocks, 1, `${id} must have exactly one captcha stance block`);
+    assert.doesNotMatch(assembled, hedgeRe, `${id} must not contain hedging phrases`);
+  }
+  const uniqueAssembled = new Set(assembledById.values());
+  assert.equal(uniqueAssembled.size, assembledById.size, "all six Kali personas must assemble to distinct prompts");
+});

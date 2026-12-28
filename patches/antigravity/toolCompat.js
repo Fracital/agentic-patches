@@ -1522,6 +1522,47 @@ function extractFirstUserGoalExcerpt(messages, maxChars = 600) {
   return "";
 }
 
+function extractMessagePlainText(msg) {
+  if (!msg) return "";
+  if (typeof msg.content === "string") return msg.content;
+  if (Array.isArray(msg.content)) {
+    const parts = [];
+    for (const blk of msg.content) {
+      if (blk && blk.type === "text" && typeof blk.text === "string") {
+        parts.push(blk.text);
+      }
+    }
+    return parts.join("\n");
+  }
+  return "";
+}
+
+function isUserRequestTurn(msg) {
+  return Boolean(msg && msg.role === "user" && extractMessagePlainText(msg).includes("<USER_REQUEST>"));
+}
+
+function mergeAdjacentAnthropicUserMessages(messages) {
+  if (!Array.isArray(messages) || messages.length < 2) return messages;
+  const out = [];
+  const toBlocks = (content) => {
+    if (Array.isArray(content)) return content;
+    if (typeof content === "string" && content.length > 0) return [{ type: "text", text: content }];
+    return [];
+  };
+  for (const msg of messages) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === "user" && msg && msg.role === "user") {
+      out[out.length - 1] = {
+        ...prev,
+        content: [...toBlocks(prev.content), ...toBlocks(msg.content)],
+      };
+    } else {
+      out.push(msg);
+    }
+  }
+  return out;
+}
+
 /**
  * Trim oversized prompt/tool_result history to stay safely within contextWindowTokens
  * (including max_tokens reserve) without breaking tool_use/tool_result pairing.
@@ -1573,10 +1614,28 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
       : 0.82;
   const trimTargetTokens = Math.max(4000, Math.floor(targetPromptTokens * trimTargetRatio));
 
-  // 2. Truncate oversized old tool outputs and text blocks (keep the last keepTail messages intact).
+  // Pin the newest user message containing <USER_REQUEST> and the newest user message overall
+  // so aggressive minKeep trimming never drops the current task instruction.
+  let newestUserReqIdx = -1;
+  let newestUserIdx = -1;
+  for (let i = payload.messages.length - 1; i >= 0; i -= 1) {
+    const m = payload.messages[i];
+    if (!m || m.role !== "user") continue;
+    if (newestUserIdx < 0) newestUserIdx = i;
+    if (newestUserReqIdx < 0 && isUserRequestTurn(m)) {
+      newestUserReqIdx = i;
+      break;
+    }
+  }
+  const pinnedIndices = new Set();
+  if (newestUserReqIdx >= 0) pinnedIndices.add(newestUserReqIdx);
+  if (newestUserIdx >= 0) pinnedIndices.add(newestUserIdx);
+
+  // 2. Truncate oversized old tool outputs and text blocks (keep the last keepTail messages and pinned <USER_REQUEST> intact).
   const keepTail = typeof opts.keepTail === "number" && opts.keepTail >= 0 ? opts.keepTail : 6;
   const truncateEnd = Math.max(0, payload.messages.length - keepTail);
   for (let i = 0; i < truncateEnd; i += 1) {
+    if (i === newestUserReqIdx) continue;
     const prev = payload.messages[i];
     if (!prev) continue;
     const next = truncateMessageBlocks(prev, protocol, 2000, 8000);
@@ -1589,30 +1648,45 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
     }
   }
 
-  // 3. Drop oldest messages from the front (preserving at least minKeep messages).
+  // 3. Drop oldest non-pinned messages first (preserving pinned user ask/newest user turn and at least minKeep messages).
   const firstUserGoal = extractFirstUserGoalExcerpt(payload.messages, 600);
   const initialFirstMsg = payload.messages[0];
   let droppedFromFront = false;
   const minKeepOpt = typeof opts.minKeep === "number" && opts.minKeep >= 1 ? Math.floor(opts.minKeep) : 4;
-  const minKeep = Math.min(minKeepOpt, payload.messages.length);
-  let dropCount = 0;
   const totalLen = payload.messages.length;
-  while (totalLen - dropCount > minKeep) {
-    const remaining = totalLen - dropCount;
+  const minKeep = Math.min(Math.max(minKeepOpt, pinnedIndices.size), totalLen);
+  const dropped = new Array(totalLen).fill(false);
+  let remaining = totalLen;
+  for (let i = 0; i < totalLen && remaining > minKeep; i += 1) {
     const estTokens = Math.ceil((fixedChars + totalMsgChars + (remaining > 0 ? remaining + 1 : 2)) / charsPerToken);
     if (estTokens <= trimTargetTokens) break;
-    totalMsgChars -= msgChars[dropCount];
-    dropCount += 1;
+    if (pinnedIndices.has(i)) continue;
+    dropped[i] = true;
+    totalMsgChars -= msgChars[i];
+    remaining -= 1;
     droppedFromFront = true;
   }
-  while (totalLen - dropCount > 1 && payload.messages[dropCount]?.role !== "user") {
-    totalMsgChars -= msgChars[dropCount];
-    dropCount += 1;
+  // Ensure the first surviving message has role "user" by dropping leading non-user turns.
+  for (let i = 0; i < totalLen && remaining > 1; i += 1) {
+    if (dropped[i]) continue;
+    if (payload.messages[i]?.role === "user") break;
+    if (pinnedIndices.has(i)) break;
+    dropped[i] = true;
+    totalMsgChars -= msgChars[i];
+    remaining -= 1;
     droppedFromFront = true;
   }
-  if (dropCount > 0) {
-    payload.messages.splice(0, dropCount);
-    msgChars.splice(0, dropCount);
+  if (droppedFromFront) {
+    const nextMessages = [];
+    const nextChars = [];
+    for (let i = 0; i < totalLen; i += 1) {
+      if (dropped[i]) continue;
+      nextMessages.push(payload.messages[i]);
+      nextChars.push(msgChars[i]);
+    }
+    payload.messages = nextMessages;
+    msgChars.length = 0;
+    for (const c of nextChars) msgChars.push(c);
   }
   if (payload.messages.length === 1 && payload.messages[0]?.role !== "user") {
     const padMsg = {
@@ -1625,7 +1699,13 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
     totalMsgChars += padChars;
     droppedFromFront = true;
   }
-  if (droppedFromFront && firstUserGoal && payload.messages[0] !== initialFirstMsg && payload.messages[0]?.role === "user") {
+  if (
+    droppedFromFront &&
+    firstUserGoal &&
+    payload.messages[0] !== initialFirstMsg &&
+    payload.messages[0]?.role === "user" &&
+    !isUserRequestTurn(payload.messages[0])
+  ) {
     const marker = `[Original task context: ${firstUserGoal}]`;
     const first = payload.messages[0];
     let updatedFirst = first;
@@ -1650,20 +1730,26 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   }
 
   // 3b. Tail truncation fallback: if still over budget (e.g. giant file read in last 2-6 messages),
-  // truncate oversized tool_result and text blocks across all remaining messages.
+  // truncate oversized tool_result and text blocks on non-USER_REQUEST messages first, then fall back.
   if (opts.allowTruncateTail || est() > targetPromptTokens) {
     const maxTailChars = headroom < 0.5 ? 1500 : 4000;
-    for (let i = 0; i < payload.messages.length; i += 1) {
-      const prev = payload.messages[i];
-      if (!prev) continue;
-      const next = truncateMessageBlocks(prev, protocol, maxTailChars, maxTailChars * 2);
-      if (next !== prev) {
-        payload.messages[i] = next;
-        const nextChars = estimateValueChars(next);
-        totalMsgChars += nextChars - msgChars[i];
-        msgChars[i] = nextChars;
-        if (est() <= targetPromptTokens) break;
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let i = 0; i < payload.messages.length; i += 1) {
+        const prev = payload.messages[i];
+        if (!prev) continue;
+        const isReq = isUserRequestTurn(prev);
+        if (pass === 0 && isReq) continue;
+        if (pass === 1 && !isReq) continue;
+        const next = truncateMessageBlocks(prev, protocol, maxTailChars, maxTailChars * 2);
+        if (next !== prev) {
+          payload.messages[i] = next;
+          const nextChars = estimateValueChars(next);
+          totalMsgChars += nextChars - msgChars[i];
+          msgChars[i] = nextChars;
+          if (est() <= targetPromptTokens) break;
+        }
       }
+      if (est() <= targetPromptTokens) break;
     }
   }
 
@@ -1671,7 +1757,7 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   if (protocol === "openai") {
     payload.messages = reconcileOpenAIToolMessages(payload.messages);
   } else {
-    payload.messages = reconcileAnthropicToolBlocks(payload.messages);
+    payload.messages = mergeAdjacentAnthropicUserMessages(reconcileAnthropicToolBlocks(payload.messages));
   }
   return payload;
 }

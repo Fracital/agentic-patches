@@ -11545,6 +11545,20 @@
   function getPersonaBaseLabel(state, baseValue) {
     const raw = String(baseValue || "").trim();
     if (raw === "native") return "Native Agent";
+    if (raw.toLowerCase().startsWith("native:")) {
+      const mId = raw.slice(7).trim();
+      const nativeLabels = {
+        "gemini-4-neon-medium": "Gemini Neon (Medium)",
+        "gemini-4-neon-low": "Gemini Neon (Low)",
+        "gemini-4-helium-medium": "Gemini Helium (Medium)",
+        "gemini-4-helium-low": "Gemini Helium (Low)",
+        "gemini-4-hydrogen-medium": "Gemini Hydrogen (Medium)",
+        "gemini-4-hydrogen-low": "Gemini Hydrogen (Low)",
+        "claude-sonnet-5-5-medium": "Claude Sonnet 5.5 (Medium)",
+        "claude-sonnet-5-5-low": "Claude Sonnet 5.5 (Low)",
+      };
+      return nativeLabels[mId] || humanizeModelId("native", mId);
+    }
     const provMatch = raw.match(/^(claude|aistudio|geminiweb|opencode|freebuff|chatgpt):(.*)$/i);
     if (provMatch) {
       const pid = provMatch[1].toLowerCase();
@@ -12635,6 +12649,53 @@ const OPENCODE_LOGO_SVG =
     max: "Max",
   };
   const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "xhigh", "heavy", "max"];
+  const REDUNDANT_THINKING_SUFFIX_RE =
+    /\s*\((?:Off|Light|Low|Standard|Medium|Extended|High|XHigh|Extra High|Heavy|Max|Minimal)\)\s*$/i;
+  const THINKING_BADGE_TEXT_RE =
+    /^(?:Off|Light|Low|Standard|Medium|Extended|High|XHigh|Extra High|Heavy|Max|Minimal)$/i;
+
+  function stripRedundantThinkingSuffix(label) {
+    const raw = String(label || "");
+    const stripped = raw.replace(REDUNDANT_THINKING_SUFFIX_RE, "").trim();
+    return stripped || raw.trim();
+  }
+
+  function stripRedundantThinkingLevelSuffixFromRow(row) {
+    if (!row || typeof row.querySelectorAll !== "function") return false;
+    const childEls = Array.from(row.querySelectorAll("span, div"));
+    const badgeEls = new Set();
+    for (const el of childEls) {
+      if (!el || el.children?.length > 0) continue;
+      const txt = String(el.textContent || "").trim();
+      if (THINKING_BADGE_TEXT_RE.test(txt)) {
+        badgeEls.add(el);
+      }
+    }
+    if (badgeEls.size === 0) return false;
+    let changed = false;
+    const walkTextNodes = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const val = String(node.nodeValue || "");
+        if (REDUNDANT_THINKING_SUFFIX_RE.test(val)) {
+          const next = val.replace(REDUNDANT_THINKING_SUFFIX_RE, "");
+          if (next.trim() && next !== val) {
+            node.nodeValue = next;
+            changed = true;
+          }
+        }
+        return;
+      }
+      if (badgeEls.has(node)) return;
+      const kids = node.childNodes;
+      if (!kids) return;
+      for (let i = 0; i < kids.length; i += 1) {
+        walkTextNodes(kids[i]);
+      }
+    };
+    walkTextNodes(row);
+    return changed;
+  }
 
   function isMinimaxAdaptiveOnlyModel(modelId) {
     return /^(?:minimax-(?:m4(?:-highspeed)?|m3\.1-flash)|deepseek-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
@@ -14007,22 +14068,20 @@ const OPENCODE_LOGO_SVG =
       labelSpan.className = isOrchestratorSubmenu
         ? "min-w-0 truncate text-left"
         : "min-w-0 truncate text-sm text-left";
-      labelSpan.textContent = displayLabel;
+      const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId) : "";
+      const effortPart = currentLevel && THINKING_LEVEL_LABELS[currentLevel] ? THINKING_LEVEL_LABELS[currentLevel] : "";
+      const combined = [inlineBaseLabel, effortPart].filter(Boolean).join(" ");
+      labelSpan.textContent = combined ? stripRedundantThinkingSuffix(displayLabel) : displayLabel;
       row.appendChild(labelSpan);
 
-      if (hasEffort || inlineBaseLabel) {
-        const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId) : "";
-        const effortPart = currentLevel && THINKING_LEVEL_LABELS[currentLevel] ? THINKING_LEVEL_LABELS[currentLevel] : "";
-        const combined = [inlineBaseLabel, effortPart].filter(Boolean).join(" ");
-        if (combined) {
-          const effortLbl = document.createElement("span");
-          effortLbl.setAttribute("data-agy-effort-inline-label", "1");
-          effortLbl.className = isOrchestratorSubmenu
-            ? "shrink-0 opacity-70"
-            : "shrink-0 opacity-70 text-sm";
-          effortLbl.textContent = combined;
-          row.appendChild(effortLbl);
-        }
+      if (combined) {
+        const effortLbl = document.createElement("span");
+        effortLbl.setAttribute("data-agy-effort-inline-label", "1");
+        effortLbl.className = isOrchestratorSubmenu
+          ? "shrink-0 opacity-70"
+          : "shrink-0 opacity-70 text-sm";
+        effortLbl.textContent = combined;
+        row.appendChild(effortLbl);
       }
 
       if (!isOrchestratorSubmenu && !hideNewBadge) {
@@ -14335,6 +14394,15 @@ const OPENCODE_LOGO_SVG =
         sigParts.push(`p:${persona.id}:${persona.name || ""}:${chosenBase}:${personaLevel || ""}`);
       }
       const listSig = sigParts.join("|");
+
+      // Strip redundant "(Low)" / "(Medium)" suffix from native model rows that already render a thinking badge.
+      const nativeBadgeRowSelector =
+        '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="orchestrator-picker-row"]';
+      for (const nativeRow of targetContainer.querySelectorAll(nativeBadgeRowSelector)) {
+        if (nativeRow.getAttribute("data-agy-persona-option") === "1") continue;
+        if (nativeRow.closest?.('[data-agy-persona-list="1"]')) continue;
+        stripRedundantThinkingLevelSuffixFromRow(nativeRow);
+      }
 
       const existingList = pop.querySelector('[data-agy-persona-list="1"]');
       if (existingList) {
@@ -14698,6 +14766,23 @@ const OPENCODE_LOGO_SVG =
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const nativeKaliModels = [
+          { id: "gemini-4-neon-medium", label: "Gemini Neon", effort: "Medium", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-neon-low", label: "Gemini Neon", effort: "Low", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-helium-medium", label: "Gemini Helium", effort: "Medium", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-helium-low", label: "Gemini Helium", effort: "Low", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen", effort: "Medium", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen", effort: "Low", logo: GEMINI_LOGO_SVG },
+          { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5", effort: "Medium", logo: CLAUDE_LOGO_SVG },
+          { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5", effort: "Low", logo: CLAUDE_LOGO_SVG },
+        ];
+        for (const nm of nativeKaliModels) {
+          const baseVal = `native:${nm.id}`;
+          const targetId = `${persona.id}@${baseVal}`;
+          const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
+          const bRow = buildOptionRow(targetId, nm.label, isBaseActive, nm.logo, isOrchestratorSubmenu, flyEl, nm.effort, true, { personaBaseModels: { [persona.id]: baseVal }, thinkingLevel: nm.effort.toLowerCase() });
+          flyEl.appendChild(bRow);
+        }
         const sortedMm = sortModelsForProvider("minimax", catalog);
         for (const m of sortedMm) {
           const baseVal = `minimax:${m.id}`;
@@ -14783,7 +14868,8 @@ const OPENCODE_LOGO_SVG =
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
         const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
         const personaEffortLabel = personaLevel && THINKING_LEVEL_LABELS[personaLevel] ? THINKING_LEVEL_LABELS[personaLevel] : "";
-        const inlineBase = [baseLabel, personaEffortLabel].filter(Boolean).join(" ");
+        const cleanBaseLabel = personaEffortLabel ? stripRedundantThinkingSuffix(baseLabel) : baseLabel;
+        const inlineBase = [cleanBaseLabel, personaEffortLabel].filter(Boolean).join(" ");
         const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, inlineBase, true);
         pRow.setAttribute("aria-haspopup", "menu");
         const pChev = pRow.querySelector?.('[data-agy-effort-chevron="1"]');

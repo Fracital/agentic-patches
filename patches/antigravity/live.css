@@ -5230,7 +5230,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
   min-height: 0;
   align-items: center;
   gap: 2px;
-  overflow-x: auto;
+  overflow-x: hidden;
   overflow-y: hidden;
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
@@ -10363,4 +10363,23 @@ html.agy-hide-thinking-traces div:has(> [data-testid="thinking-collapsible-conte
 html.agy-hide-thinking-traces #csg-thinking-block,
 html.agy-hide-thinking-traces .csg-thinking-disclosure {
   display: none !important;
+}
+
+.agy-voice-advanced {
+  margin-top: 10px;
+  border-top: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.1));
+  padding-top: 8px;
+}
+
+.agy-voice-advanced-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--agy-theme-muted, rgba(255, 255, 255, 0.72));
+  user-select: none;
+  padding: 4px 0;
+}
+
+.agy-voice-advanced-summary:hover {
+  color: var(--agy-theme-fg, rgba(255, 255, 255, 0.95));
 }

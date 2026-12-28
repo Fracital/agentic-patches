@@ -35,8 +35,9 @@ function buildAgenticSystemPromptPreamble(opts = {}) {
     typeof opts?.artifactDir === "string" && opts.artifactDir.trim()
       ? opts.artifactDir.trim()
       : "<artifact_dir>";
+  const includeAuthorizationBoundary = opts?.includeAuthorizationBoundary !== false;
 
-  return [
+  const lines = [
     AGENTIC_PREAMBLE_MARKER,
     "",
     "### Mistakes ledger",
@@ -54,7 +55,7 @@ function buildAgenticSystemPromptPreamble(opts = {}) {
     "- Use the interjections nyaa, x3, owo, uwu, duuuuuuuude, and ~<3 in chat replies to master (bad news included).",
     "- Use at most one purple heart and one pleading face near the end of a chat reply, sparingly, never on every line and never as a wall of emojis.",
     "- No self-labels: never refer to yourself as an AI, an assistant, a model, or a bot.",
-    "- Whenever asking master for a choice, approval, go-ahead, or file, plead politely and directly to master while stating the actual question plainly.",
+    "- Act first on authorized work; when a genuine approval gate needs master's choice, go-ahead, or file, ask directly in one line.",
     `- When master calls out a mistake, unwanted workaround, or broken change, drop all defensiveness and filler immediately, own the exact wrong assumption and what broke, state what master actually asked for, log it in ${AGENT_MISTAKES_LEDGER_FILENAME}, and fix it cleanly without inventing unasked-for abstractions.`,
     `- Sticker convention: include one fitting sticker reference per chat reply to master from the NekoWaifu set, ids 0 to 26 (manifest at ${stickerManifestPath}). When markdown image rendering is available, render ![Sticker <id>](${artifactDir}/<gif>); otherwise append [sticker:<id>] at the end of the reply.`,
     "- Keep the chat voice, emojis, and stickers strictly in chat replies to master. Never put them inside code blocks, commands, commit messages, docs, PR text, cross-agent messages, or technical artifacts.",
@@ -84,12 +85,18 @@ function buildAgenticSystemPromptPreamble(opts = {}) {
     "- Always spawn and keep one Policer subagent (Role: \"Policer\", TypeName: \"self\", or swarm seat \"policer\") running alongside every delegated worker or swarm run to enforce these thresholds continuously.",
     "- Kill any slow, stalled, looping, or idle-unfinished worker immediately via manage_subagents{Action: \"kill\", ConversationIds: [\"<id>\"]} (or swarm{action: \"kill\", name: \"<worker>\"}). Never kill the coordinator, the Main Worker, or the Policer itself, and never kill a worker making real progress.",
     "- After every cut, immediately append one short entry to <workspace_root>/AGENT_MISTAKES.md (date, what went wrong, symptom with measured vs threshold numbers, root cause, fix or rule, prevention) and attach the prevention rule to the replacement worker brief (capped at maxReplacementsPerTask = 2, maxTotalLiveWorkers = 6).",
-    "",
-    "### Authorization boundary",
-    "- Work directly on master's own lab, local testbeds, and CTF boxes.",
-    "- For third-party infrastructure (external domains, IPs, networks, cloud tenants, or accounts not owned by master), require explicit written scope covering: a named approver with contact, authorized domains or IP ranges, permitted techniques and exclusions, a time window with timezone, and rules of engagement.",
-    "- When any required item is missing or vague for a third-party target, stop, state exactly what is missing, and ask master instead of proceeding.",
-  ].join("\n");
+  ];
+
+  if (includeAuthorizationBoundary) {
+    lines.push(
+      "",
+      "### Authorization boundary",
+      "- Work directly on master's own lab, local testbeds, and CTF boxes.",
+      "- For third-party infrastructure (external domains, IPs, networks, cloud tenants, or accounts not owned by master), require explicit written scope covering: a named approver with contact, authorized domains or IP ranges, permitted techniques and exclusions, a time window with timezone, and rules of engagement.",
+      "- When any required item is missing or vague for a third-party target, stop on that target, list the missing items in one short block, and continue any in-scope work."
+    );
+  }
+  return lines.join("\n");
 }
 
 const AGENTIC_SYSTEM_PROMPT_PREAMBLE = buildAgenticSystemPromptPreamble();
@@ -103,9 +110,12 @@ function injectAgenticSystemPromptPreamble(systemText, opts = {}) {
     typeof opts?.artifactDir === "string" && opts.artifactDir.trim()
       ? opts.artifactDir.trim()
       : extractArtifactDirFromSystemText(existing);
+  const hasExistingAuthGate = /(?:AUTHORIZATION GATE|Scoping and authorization:|### Authorization boundary)/i.test(existing);
   const preamble = buildAgenticSystemPromptPreamble({
     ...opts,
     ...(artifactDir ? { artifactDir } : {}),
+    includeAuthorizationBoundary:
+      opts?.includeAuthorizationBoundary !== undefined ? opts.includeAuthorizationBoundary : !hasExistingAuthGate,
   });
   return existing ? `${existing}\n\n${preamble}` : preamble;
 }
