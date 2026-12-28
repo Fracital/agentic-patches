@@ -458,6 +458,32 @@
     return inserted;
   }
 
+  const ASK_USER_DIAG_LOG_PATH = "C:\\Users\\nar\\AppData\\Local\\antigravity-patch-antigravity-ref\\ask-user-diagnostics.log";
+  const ASK_USER_DIAG_MAX_BYTES = 1024 * 1024;
+
+  function appendAskUserDiagnostic(event, meta) {
+    try {
+      if (typeof process === "undefined" || typeof require !== "function") return;
+      if (process.env?.AGY_ASK_USER_DIAG === "0") return;
+      const fsMod = require("fs");
+      const pathMod = require("path");
+      try { fsMod.mkdirSync(pathMod.dirname(ASK_USER_DIAG_LOG_PATH), { recursive: true }); } catch {}
+      const line = `${new Date().toISOString()} ${String(event || "event")} ${JSON.stringify(meta || {})}\n`;
+      const lineBytes = typeof Buffer !== "undefined" ? Buffer.byteLength(line, "utf8") : line.length;
+      try {
+        const st = fsMod.statSync(ASK_USER_DIAG_LOG_PATH);
+        if (st.size + lineBytes > ASK_USER_DIAG_MAX_BYTES) {
+          const buf = fsMod.readFileSync(ASK_USER_DIAG_LOG_PATH);
+          const keepFrom = Math.floor(buf.length / 2);
+          const nlIdx = buf.indexOf(10, keepFrom);
+          const tail = nlIdx >= 0 ? buf.subarray(nlIdx + 1) : buf.subarray(keepFrom);
+          fsMod.writeFileSync(ASK_USER_DIAG_LOG_PATH, tail);
+        }
+      } catch {}
+      fsMod.appendFileSync(ASK_USER_DIAG_LOG_PATH, line, "utf8");
+    } catch {}
+  }
+
   function buildResumedGeminiRequest(origReqObj, functionCall, answersPayload) {
     const cloned = JSON.parse(JSON.stringify(origReqObj || {}));
     const target = cloned.request && typeof cloned.request === "object" ? cloned.request : cloned;
@@ -495,6 +521,18 @@
     };
     target.contents.push({ role: "model", parts: [fcPart] });
     target.contents.push({ role: "user", parts: [frPart] });
+    try {
+      const respObj = frPart.functionResponse.response;
+      const respJson = JSON.stringify(respObj);
+      const responseBytes = typeof Buffer !== "undefined" ? Buffer.byteLength(respJson, "utf8") : respJson.length;
+      appendAskUserDiagnostic("resume_payload_shape", {
+        hasAnswersPayload: Boolean(answersPayload),
+        responseKeys: Object.keys(respObj),
+        answerCount: Array.isArray(answersPayload?.answers) ? answersPayload.answers.length : 0,
+        answerKinds: Array.isArray(answersPayload?.answers) ? answersPayload.answers.map((a) => String(a?.kind || "unknown")) : [],
+        responseBytes,
+      });
+    } catch {}
     return cloned;
   }
 
@@ -1482,6 +1520,16 @@
       const listEl = document.createElement("div");
       listEl.className = "flex flex-col gap-1";
       let customInput = null;
+      let submitBtn = null;
+      const updateSubmitButtonLabel = () => {
+        if (!submitBtn) return;
+        const hasCustom = Boolean(String(customInput?.value || "").trim());
+        if (hasCustom) {
+          submitBtn.textContent = currentIdx + 1 < valid.length ? "Submit answer & next" : "Submit answer";
+        } else {
+          submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : (errorMessage ? "Retry" : "Continue");
+        }
+      };
 
       for (let i = 0; i < q.options.length; i += 1) {
         const opt = q.options[i];
@@ -1534,6 +1582,14 @@
         btn.addEventListener("click", (ev) => {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
+          // Do not let a preset click silently overwrite non-empty typed custom text.
+          const typedCustom = String(customInput?.value || "").trim();
+          if (typedCustom) {
+            answers[q.id] = { kind: "custom", value: typedCustom };
+            updateSubmitButtonLabel();
+            customInput?.focus?.();
+            return;
+          }
           if (q.multiSelect) {
             const prev = curAns.kind === "preset" && Array.isArray(curAns.value) ? [...curAns.value] : [];
             const idx = prev.indexOf(opt.label);
@@ -1580,6 +1636,7 @@
         } else {
           delete answers[q.id];
         }
+        updateSubmitButtonLabel();
       });
       customInput.addEventListener("keydown", (ev) => {
         if (ev?.key === "Enter") {
@@ -1587,6 +1644,7 @@
           ev.stopPropagation?.();
           const val = String(customInput.value || "").trim();
           if (val) answers[q.id] = { kind: "custom", value: val };
+          // Save the current question's custom text before moving on; on the final question submit immediately.
           if (currentIdx + 1 < valid.length) {
             currentIdx += 1;
             renderBody();
@@ -1624,11 +1682,11 @@
       });
       footer.appendChild(skipBtn);
 
-      const submitBtn = document.createElement("button");
+      submitBtn = document.createElement("button");
       submitBtn.type = "button";
       submitBtn.setAttribute("data-agy-clarify-submit", "1");
       submitBtn.className = "agy-btn-primary text-xs px-3 py-1 rounded-md cursor-pointer font-medium";
-      submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : (errorMessage ? "Retry" : "Continue");
+      updateSubmitButtonLabel();
       submitBtn.addEventListener("click", (ev) => {
         ev?.preventDefault?.();
         ev?.stopPropagation?.();
@@ -1946,6 +2004,7 @@
     appendTranscriptEntryToDom,
     hydrateTranscriptEntries,
     buildResumedGeminiRequest,
+    appendAskUserDiagnostic,
     appendAskUserPromptText,
     injectAskUserQuestionIntoGeminiRequest,
     createQuestionState,

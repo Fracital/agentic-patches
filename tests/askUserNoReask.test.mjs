@@ -218,4 +218,71 @@ test("askUserQuestion: answered question is NOT re-asked when switching to anoth
   const reopened = env2.body.querySelectorAll('[data-agy-ask-user-picker="1"]');
   env2.ui.stopAskUserPolling();
   assert.equal(reopened.length, 0, "already-answered question must NOT be re-asked when returning to chat A");
+
+  // Second genuinely unanswered question in the same chat A MUST still open and be answerable after remount.
+  const unansweredItem = {
+    id: "auq_reask_2",
+    conversationId: "conv-reask-a",
+    acked: false,
+    questions: [
+      {
+        id: "q2",
+        header: "Rollback",
+        question: "Enable automatic rollback on error spike?",
+        options: [
+          { label: "Yes", recommended: true },
+          { label: "No", recommended: false },
+        ],
+      },
+    ],
+  };
+  let postedAnswers = null;
+  const env3 = createFakeEnv(storage);
+  activeCid = "conv-reask-a";
+  env3.ui.startAskUserPolling({
+    apiFetch: async (apiPath, opts) => {
+      if (apiPath.startsWith("/_agy/ask-user/pending")) {
+        return { ok: true, pending: [stalePendingItem, unansweredItem] };
+      }
+      if (apiPath === "/_agy/ask-user/answer") {
+        postedAnswers = opts?.body || null;
+      }
+      return { ok: true };
+    },
+    getConversationId: () => activeCid,
+    intervalMs: 5000,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const pickers3 = env3.body.querySelectorAll('[data-agy-ask-user-picker="1"]');
+  assert.equal(pickers3.length, 1, "genuinely unanswered question must still open after remount");
+  assert.equal(pickers3[0].getAttribute("data-question-request-id"), "auq_reask_2", "must skip answered auq_reask_1 and open auq_reask_2");
+  pickers3[0].querySelectorAll('[data-agy-clarify-option="1"]')[1].click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(postedAnswers && postedAnswers.id === "auq_reask_2", "unanswered question must remain answerable");
+  assert.equal(postedAnswers.answers.q2.value, "No");
+  env3.ui.stopAskUserPolling();
+
+  // Cross-conversation scoping: answer recorded in conv-reask-a must NOT suppress the same id in conv-reask-b.
+  const crossConvItem = {
+    id: "auq_reask_1",
+    conversationId: "conv-reask-b",
+    acked: false,
+    questions: stalePendingItem.questions,
+  };
+  const env4 = createFakeEnv(storage);
+  activeCid = "conv-reask-b";
+  env4.ui.startAskUserPolling({
+    apiFetch: async (apiPath) => {
+      if (apiPath.startsWith("/_agy/ask-user/pending")) {
+        return { ok: true, pending: [crossConvItem] };
+      }
+      return { ok: true };
+    },
+    getConversationId: () => activeCid,
+    intervalMs: 5000,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const pickers4 = env4.body.querySelectorAll('[data-agy-ask-user-picker="1"]');
+  env4.ui.stopAskUserPolling();
+  assert.equal(pickers4.length, 1, "answer in conv-reask-a must NOT suppress pending item in conv-reask-b");
 });

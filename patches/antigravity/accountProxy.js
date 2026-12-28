@@ -11650,6 +11650,25 @@ class AccountProxyManager {
         sendJson(400, { ok: false, error: "Invalid answers payload" });
         return;
       }
+      try {
+        const entryKinds = {};
+        const customLengths = {};
+        if (body.answers && typeof body.answers === "object") {
+          for (const [qid, ans] of Object.entries(body.answers)) {
+            const kind = ans && typeof ans === "object" && !Array.isArray(ans) ? String(ans.kind || "unknown") : (Array.isArray(ans) ? "array" : typeof ans);
+            entryKinds[qid] = kind;
+            if (kind === "custom") {
+              customLengths[qid] = typeof ans.value === "string" ? ans.value.length : 0;
+            }
+          }
+        }
+        askUserQuestion.appendAskUserDiagnostic?.("answer_received", {
+          id: body.id,
+          skipped: Boolean(body.skipped),
+          entryKinds,
+          customLengths,
+        });
+      } catch {}
       const result = state.submitAnswer({ id: body.id, answers: body.answers, skipped: Boolean(body.skipped) });
       sendJson(result.ok ? 200 : 404, result);
       return;
