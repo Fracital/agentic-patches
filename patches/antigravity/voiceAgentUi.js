@@ -1335,25 +1335,36 @@
         return slider;
       };
 
-      addToggle(grid, "enabled", "Replace native dictation");
+      addToggle(grid, "enabled", "Enable Hey Agent");
       addToggle(grid, "wakeEnabled", "Listen for wake phrase");
-      addSlider(grid, "wakeSensitivity", "Wake sensitivity", 0.1, 1.0, 0.05, (v) => v.toFixed(2));
-      addText(grid, "stopPhrase", "Spoken stop phrase");
       addSelect(grid, "wakeAction", "After a voice command", [
         { value: "send", label: "Send to active chat" },
         { value: "draft", label: "Draft in composer" },
       ]);
       addToggle(grid, "autoSpeak", "Auto-speak agent replies");
-      addToggle(grid, "ttsEnabled", "Local spoken summaries");
-      addSelect(grid, "ttsVoice", "Kokoro voice", KOKORO_VOICES);
-      addSlider(grid, "ttsSpeed", "TTS speed", 0.5, 2.0, 0.05, (v) => `${v.toFixed(2)}x`);
-      addToggle(grid, "emotionEnabled", "Acoustic delivery context");
-      addToggle(grid, "cueEnabled", "Start and accepted sounds");
-      addToggle(grid, "continuousJournal", "Continuous audio journal");
-      addNumber(grid, "retentionDays", "Audio retention (days)", 0, 3650, "1");
-      addNumber(grid, "companionPort", "Companion port", 1024, 65535, "1");
-      addText(grid, "computeUrl", "Compute server URL", "http://127.0.0.1:18765");
+      addSelect(grid, "ttsVoice", "Voice", KOKORO_VOICES);
+      addToggle(grid, "masterMuted", "Master Mute");
       card.appendChild(grid);
+
+      const advDetails = doc.createElement("details");
+      advDetails.className = "agy-voice-advanced";
+      const advSummary = doc.createElement("summary");
+      advSummary.className = "agy-voice-advanced-summary";
+      advSummary.textContent = "Advanced voice settings (phrases, aliases, mixer, ports)";
+      advDetails.appendChild(advSummary);
+      const advGrid = doc.createElement("div");
+      advGrid.className = "agy-voice-controls";
+      addSlider(advGrid, "wakeSensitivity", "Wake sensitivity", 0.1, 1.0, 0.05, (v) => v.toFixed(2));
+      addText(advGrid, "stopPhrase", "Spoken stop phrase");
+      addToggle(advGrid, "ttsEnabled", "Local spoken summaries");
+      addSlider(advGrid, "ttsSpeed", "TTS speed", 0.5, 2.0, 0.05, (v) => `${v.toFixed(2)}x`);
+      addToggle(advGrid, "emotionEnabled", "Acoustic delivery context");
+      addToggle(advGrid, "cueEnabled", "Start and accepted sounds");
+      addToggle(advGrid, "continuousJournal", "Continuous audio journal");
+      addNumber(advGrid, "retentionDays", "Audio retention (days)", 0, 3650, "1");
+      addNumber(advGrid, "companionPort", "Companion port", 1024, 65535, "1");
+      addText(advGrid, "computeUrl", "Compute server URL", "http://127.0.0.1:18765");
+      advDetails.appendChild(advGrid);
 
       // Section: Live Talk-Back & Listening Controls
       const liveSection = doc.createElement("div");
@@ -1511,7 +1522,7 @@
       wakeAddRow.appendChild(wakeNewInp);
       wakeAddRow.appendChild(wakeAddBtn);
       wakeSection.appendChild(wakeAddRow);
-      card.appendChild(wakeSection);
+      advDetails.appendChild(wakeSection);
 
       // Section: Custom Voice Commands / Aliases
       const aliasSection = doc.createElement("div");
@@ -1620,24 +1631,19 @@
       aliasAddRow.appendChild(aliasValInp);
       aliasAddRow.appendChild(aliasAddBtn);
       aliasSection.appendChild(aliasAddRow);
-      card.appendChild(aliasSection);
+      advDetails.appendChild(aliasSection);
 
-      // Section: Audio Mixer & Devices
+      // Section: Audio Devices (top-level) & Volume Sliders (advanced)
       const mixerSection = doc.createElement("div");
       mixerSection.className = "agy-voice-section";
       mixerSection.setAttribute("data-voice-section", "mixer");
       const mixerTitle = doc.createElement("div");
       mixerTitle.className = "agy-voice-section-title";
-      mixerTitle.textContent = "Audio Mixer & Devices";
+      mixerTitle.textContent = "Audio Devices";
       mixerSection.appendChild(mixerTitle);
 
       const mixerGrid = doc.createElement("div");
       mixerGrid.className = "agy-voice-controls";
-      addToggle(mixerGrid, "masterMuted", "Master Mute");
-      addSlider(mixerGrid, "ttsVolume", "Agent TTS volume", 0, 100, 1, (v) => `${Math.round(v)}%`);
-      addSlider(mixerGrid, "micGain", "Mic input gain", 0, 200, 5, (v) => `${Math.round(v)}%`);
-      addSlider(mixerGrid, "chimeVolume", "Chime / SFX volume", 0, 100, 1, (v) => `${Math.round(v)}%`);
-
       const inputDevSel = addSelect(mixerGrid, "inputDeviceId", "Input device", [
         { value: "", label: "Default microphone" },
       ]);
@@ -1654,6 +1660,14 @@
       mixerGrid.appendChild(refreshDevBtn);
       mixerSection.appendChild(mixerGrid);
       card.appendChild(mixerSection);
+
+      const volumeGrid = doc.createElement("div");
+      volumeGrid.className = "agy-voice-controls";
+      addSlider(volumeGrid, "ttsVolume", "Agent TTS volume", 0, 100, 1, (v) => `${Math.round(v)}%`);
+      addSlider(volumeGrid, "micGain", "Mic input gain", 0, 200, 5, (v) => `${Math.round(v)}%`);
+      addSlider(volumeGrid, "chimeVolume", "Chime / SFX volume", 0, 100, 1, (v) => `${Math.round(v)}%`);
+      advDetails.appendChild(volumeGrid);
+      card.appendChild(advDetails);
 
       void refreshAudioDevices(inputDevSel, outputDevSel);
       return card;

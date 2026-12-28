@@ -276,8 +276,14 @@ function getCandidateTokenPaths(opts = {}) {
     process.platform === "win32"
       ? (!opts.homeDir && process.env.APPDATA) || path.join(home, "AppData", "Roaming")
       : process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const dataBase =
+    process.platform === "win32"
+      ? (!opts.homeDir && process.env.LOCALAPPDATA) || path.join(home, "AppData", "Local")
+      : process.env.XDG_DATA_HOME || path.join(home, ".local", "share");
   candidates.push(
     path.join(configBase, "agentic-patches", "voice-agent", "token"),
+    path.join(dataBase, "agy-voice", "state", "token"),
+    path.join(configBase, "agy-voice", "token"),
     path.join(configBase, "cuimod-voice", "token")
   );
   if (process.platform === "win32") {

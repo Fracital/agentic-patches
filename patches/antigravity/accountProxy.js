@@ -14308,21 +14308,26 @@ class AccountProxyManager {
             return;
           }
           if (persona && parsedVariant.backend === "native") {
-            if (explicitPersonaVariant) {
+            const targetNativeModel =
+              parsedVariant.modelId && parsedVariant.modelId !== "native"
+                ? String(parsedVariant.modelId).trim()
+                : "";
+            if (targetNativeModel || explicitPersonaVariant) {
+              const effectiveModel = targetNativeModel || NEON_LOCK_DEFAULT_MODEL;
               try {
                 const parsedObj = parsedReqObj || JSON.parse(reqBody.toString("utf8"));
-                if (typeof parsedObj.model === "string") parsedObj.model = NEON_LOCK_DEFAULT_MODEL;
+                if (typeof parsedObj.model === "string") parsedObj.model = effectiveModel;
                 if (parsedObj.request && typeof parsedObj.request.model === "string") {
-                  parsedObj.request.model = NEON_LOCK_DEFAULT_MODEL;
+                  parsedObj.request.model = effectiveModel;
                 }
                 parsedGenerateObj = parsedObj;
-                resolvedRequestModel = NEON_LOCK_DEFAULT_MODEL;
+                resolvedRequestModel = effectiveModel;
                 reqBody = Buffer.from(JSON.stringify(parsedObj), "utf8");
                 bodyWasRewritten = true;
               } catch {}
             }
             const nativeSysRes = applySystemPromptOverridesToGeminiBody(
-              /claude/i.test(cleanRequestModel) ? "claude" : "gemini",
+              /claude/i.test(targetNativeModel || cleanRequestModel) ? "claude" : "gemini",
               reqBody,
               { parsed: parsedGenerateObj, storePath: this.systemPromptsPath }
             );
@@ -14338,7 +14343,7 @@ class AccountProxyManager {
               bodyWasRewritten = true;
             }
             this.recordLastRoute(conversationId, {
-              model: cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,
+              model: targetNativeModel || cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,
               provider: "native",
               personaId: persona?.id || "",
               thinkingLevel: "",

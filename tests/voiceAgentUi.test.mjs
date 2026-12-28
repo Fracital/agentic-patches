@@ -306,16 +306,22 @@ test("buildSettingsCard renders Hey Agent controls and posts partial config patc
   const card = ui.buildSettingsCard();
   assert.equal(card.getAttribute("data-agy-voice-card"), "1");
   const grid = card.children.find((c) => c.className === "agy-voice-controls");
-  assert.ok(grid && grid.children.length >= 10);
+  assert.ok(grid && grid.children.length === 6);
 
-  // Verify new sections render: live controls, wake phrases, aliases, and audio mixer
-  const sections = card.children
+  // Essentials stay top-level; power-user sections live inside collapsed .agy-voice-advanced.
+  const topSections = card.children
     .filter((c) => c.className === "agy-voice-section")
     .map((c) => c.getAttribute("data-voice-section"));
-  assert.ok(sections.includes("live-controls"));
-  assert.ok(sections.includes("wake-phrases"));
-  assert.ok(sections.includes("aliases"));
-  assert.ok(sections.includes("mixer"));
+  assert.ok(topSections.includes("live-controls"));
+  assert.ok(topSections.includes("mixer"));
+
+  const advDetails = card.children.find((c) => c.className === "agy-voice-advanced");
+  assert.ok(advDetails);
+  const advSections = advDetails.children
+    .filter((c) => c.className === "agy-voice-section")
+    .map((c) => c.getAttribute("data-voice-section"));
+  assert.ok(advSections.includes("wake-phrases"));
+  assert.ok(advSections.includes("aliases"));
 
   const wakeActionRow = grid.children.find((row) =>
     row.children.some((ch) => ch.getAttribute?.("data-voice-key") === "wakeAction")
@@ -328,10 +334,14 @@ test("buildSettingsCard renders Hey Agent controls and posts partial config patc
   assert.deepEqual(patches[0], { wakeAction: "draft" });
   assert.equal(ui.getState().config.wakeAction, "draft");
 
-  // Verify mixer slider posts ttsVolume patch
-  const mixerSection = card.children.find((c) => c.getAttribute?.("data-voice-section") === "mixer");
-  const mixerGrid = mixerSection.children.find((c) => c.className === "agy-voice-controls");
-  const volRow = mixerGrid.children.find((row) =>
+  // Verify mixer slider inside advanced details posts ttsVolume patch
+  const advGrids = advDetails.children.filter((c) => c.className === "agy-voice-controls");
+  const volGrid = advGrids.find((g) =>
+    g.children.some((row) =>
+      row.children.some((ch) => ch.children?.some?.((sub) => sub.getAttribute?.("data-voice-key") === "ttsVolume"))
+    )
+  );
+  const volRow = volGrid.children.find((row) =>
     row.children.some((ch) => ch.children?.some?.((sub) => sub.getAttribute?.("data-voice-key") === "ttsVolume"))
   );
   assert.ok(volRow, "mixer must include ttsVolume slider");

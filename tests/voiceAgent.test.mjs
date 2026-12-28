@@ -303,6 +303,10 @@ test("loadCompanionToken discovers tokens in priority order and ignores short fi
 
     fs.writeFileSync(primary, "p".repeat(40));
     assert.equal(voiceAgent.loadCompanionToken({ homeDir: tmpDir, modDir: tmpDir })?.token, "p".repeat(40));
+
+    const candidates = voiceAgent.getCandidateTokenPaths({ homeDir: tmpDir, modDir: tmpDir });
+    assert.ok(candidates.some((p) => p.endsWith(path.join("agy-voice", "state", "token"))));
+    assert.ok(candidates.some((p) => p.endsWith(path.join("agy-voice", "token"))));
   }));
 
 test("/_agy/voice/* endpoints enforce contract, persist config, and talk to companion", () =>
