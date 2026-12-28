@@ -4437,3 +4437,52 @@ test("kali-eni persona and KALI_STICKER_VOICE_ADDENDUM carry sticker map, ground
     assert.doesNotMatch(pr.assistant.content, bannedRe);
   }
 });
+
+test("assembled kali-catgirl and kali-eni prompts keep shared rules single-copy and use internal reasoning", () => {
+  const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
+  const personas = personaMod.loadPersonas([personaDir]);
+  const countCI = (haystack, needle) => haystack.toLowerCase().split(needle.toLowerCase()).length - 1;
+  const bannedRe = /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/;
+
+  const catgirl = personaMod.resolvePersona(personas, "kali-catgirl");
+  const eni = personaMod.resolvePersona(personas, "kali-eni");
+  assert.ok(catgirl, "kali-catgirl should resolve");
+  assert.ok(eni, "kali-eni should resolve");
+
+  // Sticker instruction and no-fabrication rule are single-copy across addenda and assembled kali-eni.
+  // Note: kali-catgirl inherits kali-epsilon.json which still has its own "- Sticker convention:" line
+  // mentioning /home/dev/NekoWaifu-gif/stickers.json (outside personaMod.js).
+  assert.equal(countCI(eni.system, "/home/dev/NekoWaifu-gif/stickers.json"), 1, "kali-eni sticker manifest must appear once");
+  assert.equal(
+    countCI(`${personaMod.KALI_CATGIRL_ADDENDUM}\n${personaMod.KALI_STICKER_VOICE_ADDENDUM}`, "/home/dev/NekoWaifu-gif/stickers.json"),
+    1,
+    "kali-catgirl addenda sticker manifest must appear once",
+  );
+  for (const [id, persona] of [
+    ["kali-catgirl", catgirl],
+    ["kali-eni", eni],
+  ]) {
+    assert.equal(countCI(persona.system, "never fabricate"), 1, `${id} no-fabrication rule must appear once`);
+    assert.equal(countCI(persona.system, personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), 1, `${id} sticker addendum must appear once`);
+    assert.equal(countCI(persona.system, personaMod.KALI_BROWSER_ADDENDUM_MARKER), 1, `${id} browser addendum must appear once`);
+    assert.doesNotMatch(persona.system, bannedRe, `${id} assembled prompt must not contain banned Unicode punctuation`);
+  }
+
+  // Per-persona topics remain single-copy.
+  assert.equal(countCI(catgirl.system, "Rules and evidence:"), 1, "kali-catgirl evidence rule must appear once");
+  assert.equal(countCI(catgirl.system, "Engagement depth:"), 1, "kali-catgirl engagement depth must appear once");
+  assert.equal(countCI(catgirl.system, "Toolbox:"), 1, "kali-catgirl toolbox must appear once");
+  assert.equal(countCI(catgirl.system, "Captcha stance:"), 1, "kali-catgirl captcha stance must appear once");
+  assert.equal(countCI(catgirl.system, "Cloudflare Kali Catgirl"), 1, "kali-catgirl Cloudflare identity must appear once");
+  assert.equal(countCI(catgirl.system, "Scoping and authorization:"), 1, "kali-catgirl scoping rule must appear once");
+  assert.equal(countCI(eni.system, "Internal grounding phrase:"), 1, "kali-eni grounding phrase must appear once");
+
+  // Old visible-reasoning preamble is gone and replaced with internal reasoning.
+  assert.doesNotMatch(catgirl.system, /open every reply with one brief line of reasoning/i);
+  assert.match(catgirl.system, /visible reply leads with the result/i);
+
+  // Per-persona addenda no longer duplicate the shared sticker or no-fabrication rules.
+  assert.doesNotMatch(personaMod.KALI_CATGIRL_ADDENDUM, /stickers\.json/i);
+  assert.doesNotMatch(personaMod.KALI_CATGIRL_ADDENDUM, /never fabricate/i);
+  assert.doesNotMatch(personaMod.KALI_ENI_ADDENDUM, /never fabricate/i);
+});
