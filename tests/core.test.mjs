@@ -2867,6 +2867,9 @@ test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidir
       },
     };
 
+    // Bidirectional push is opt-in via remoteSync.pushLocal so switching servers never transfers accounts unexpectedly.
+    fedoraMgr.saveAgenticConfig({ remoteSync: { pushLocal: true } });
+
     await syncRemoteAccountBundleFromClient("devbox-host", mockClient, {
       localManager: fedoraMgr,
     });
