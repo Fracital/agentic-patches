@@ -3634,22 +3634,42 @@ test("chooseCandidateOrder prioritizes positive-quota accounts ahead of exhauste
 });
 
 test("respondAccountUnavailable never relays 401/403 and fakes a healthy loadCodeAssist so the app never signs the user out", () => {
-  const mgr = new AccountProxyManager();
-  const run = (url) => {
-    const out = { code: 0, body: "" };
-    const res = {
-      writeHead: (c) => { out.code = c; },
-      end: (b) => { out.body = b.toString("utf8"); },
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-unavail-test-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  process.env.HOME = tmpRoot;
+  process.env.AGY_ACCOUNT_STATE_DIR = path.join(tmpRoot, "state");
+  try {
+    const mgr = new AccountProxyManager();
+    const run = (url) => {
+      const out = { code: 0, body: "" };
+      const res = {
+        writeHead: (c) => { out.code = c; },
+        end: (b) => { out.body = b.toString("utf8"); },
+      };
+      mgr.respondAccountUnavailable({ url }, res);
+      return { code: out.code, json: JSON.parse(out.body) };
     };
-    mgr.respondAccountUnavailable({ url }, res);
-    return { code: out.code, json: JSON.parse(out.body) };
-  };
-  const la = run("/v1internal:loadCodeAssist");
-  assert.equal(la.code, 200);
-  assert.equal(la.json.currentTier.id, "free-tier");
-  const gen = run("/v1internal:streamGenerateContent?alt=sse");
-  assert.equal(gen.code, 429);
-  assert.equal(gen.json.error.status, "RESOURCE_EXHAUSTED");
+    const la = run("/v1internal:loadCodeAssist");
+    assert.equal(la.code, 200);
+    assert.equal(la.json.currentTier.id, "free-tier");
+
+    mgr.planCache.set("ultra-acct", { fetchedAt: Date.now(), plan: "Ultra" });
+    const laUltra = run("/v1internal:loadCodeAssist");
+    assert.equal(laUltra.code, 200);
+    assert.equal(laUltra.json.currentTier.id, "g1-ultra-tier");
+    assert.equal(laUltra.json.paidTier.id, "g1-ultra-tier");
+
+    const gen = run("/v1internal:streamGenerateContent?alt=sse");
+    assert.equal(gen.code, 429);
+    assert.equal(gen.json.error.status, "RESOURCE_EXHAUSTED");
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 function loadRingHelpers() {
