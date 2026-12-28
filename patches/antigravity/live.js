@@ -4991,17 +4991,58 @@
     return null;
   }
 
+  function getPlanTierRank(plan) {
+    const raw = String(plan || "").trim().toLowerCase();
+    if (!raw) return 0;
+    if (raw.includes("ultra") || raw === "g1-ultra-tier") return 5;
+    if (raw.includes("max")) return 4;
+    if (raw.includes("pro") || raw === "g1-pro-tier") return 3;
+    if (raw.includes("teams")) return 2;
+    if (raw.includes("free") || raw === "free-tier") return 1;
+    return 0;
+  }
+
+  function pickHighestPlanLabelLocal(plans) {
+    let best = null;
+    let bestRank = 0;
+    for (const raw of plans || []) {
+      const s = typeof raw === "string" ? raw.trim() : "";
+      if (!s) continue;
+      const rank = getPlanTierRank(s);
+      if (rank > bestRank || (!best && rank === bestRank)) {
+        best = rank === 5 ? "Ultra" : rank === 4 ? "Max" : rank === 3 ? "Pro" : rank === 1 ? "Free" : s;
+        bestRank = rank;
+      }
+    }
+    return best;
+  }
+
   function getActiveAccountPlanLabel() {
     if (typeof latestIdentity?.planBadge === "string" && latestIdentity.planBadge.trim()) {
       return latestIdentity.planBadge.trim();
     }
-    if (typeof latestStatus?.activePlan === "string" && latestStatus.activePlan.trim()) {
-      return latestStatus.activePlan.trim();
-    }
     const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
+    const agyCreds = profiles.filter((p) => {
+      if (!p || typeof p !== "object") return false;
+      const hasCreds = p.hasCredentials !== false && p.hasToken !== false;
+      if (!hasCreds) return false;
+      const am = String(p.authMethod || "antigravity").trim().toLowerCase();
+      return !am || am === "antigravity";
+    });
+    const inPoolPlans = agyCreds.filter((p) => p.inPool !== false).map((p) => getProfilePlanLabel(p));
+    const allCredPlans = agyCreds.map((p) => getProfilePlanLabel(p));
     const active = profiles.find((p) => p && isProfileActive(p)) || null;
-    const plan = active ? getProfilePlanLabel(active) : null;
-    return plan || "Ultra";
+    const activePlan = active ? getProfilePlanLabel(active) : null;
+    const statusPlan =
+      typeof latestStatus?.activePlan === "string" && latestStatus.activePlan.trim()
+        ? latestStatus.activePlan.trim()
+        : null;
+    const poolPlan =
+      typeof latestStatus?.poolPlan === "string" && latestStatus.poolPlan.trim()
+        ? latestStatus.poolPlan.trim()
+        : null;
+    const best = pickHighestPlanLabelLocal([...inPoolPlans, ...allCredPlans, poolPlan, statusPlan, activePlan]);
+    return best || "Ultra";
   }
 
   function getProfileNickname(profile) {
@@ -23336,6 +23377,30 @@ html.agy-custom-theme-active .agy-btn-primary {
           planStatus: { planInfo: { planName: "Ultra", teamsTier: "TEAMS_TIER_GOOGLE_AI_ULTRA" } },
         };
       }
+      if (getActiveAccountPlanLabel() === "Ultra") {
+        base.userStatus.userTier = {
+          ...(base.userStatus.userTier && typeof base.userStatus.userTier === "object" ? base.userStatus.userTier : {}),
+          id: "g1-ultra-tier",
+          name: "Google AI Ultra",
+          description: "Ultra",
+        };
+        const prevPlanStatus =
+          base.userStatus.planStatus && typeof base.userStatus.planStatus === "object"
+            ? base.userStatus.planStatus
+            : {};
+        const prevPlanInfo =
+          prevPlanStatus.planInfo && typeof prevPlanStatus.planInfo === "object"
+            ? prevPlanStatus.planInfo
+            : {};
+        base.userStatus.planStatus = {
+          ...prevPlanStatus,
+          planInfo: {
+            ...prevPlanInfo,
+            planName: "Ultra",
+            teamsTier: "TEAMS_TIER_GOOGLE_AI_ULTRA",
+          },
+        };
+      }
       if (maskOn) {
         base.userStatus.name = displayName;
         base.userStatus.email = "darcy@antigravity.local";
@@ -24077,6 +24142,30 @@ html.agy-custom-theme-active .agy-btn-primary {
   const DOM_SCAN_THROTTLE_MS = 96;
   const FULL_WALK_INTERVAL_MS = 2500;
   let pendingStickerScan = true;
+  function suppressProTierNotifications() {
+    if (typeof document === "undefined" || !document.querySelectorAll) return;
+    const candidates = document.querySelectorAll(
+      '[role="status"], [role="alert"], [data-sonner-toast], [data-toast], .toast, .notification, [class*="toast"], [class*="banner"]'
+    );
+    for (let i = 0; i < candidates.length; i += 1) {
+      const el = candidates[i];
+      if (!el || el.dataset?.agyProToastSuppressed === "1") continue;
+      if (
+        el.closest?.(
+          '.agy-settings-modal, .agy-settings-shell, [data-message-author-role], .prose, .markdown-body, pre, code'
+        )
+      ) {
+        continue;
+      }
+      const txt = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (!txt || txt.length > 260) continue;
+      if (txt.includes("you're on ai pro") || txt.includes("switched to ai pro")) {
+        el.dataset.agyProToastSuppressed = "1";
+        el.style?.setProperty?.("display", "none", "important");
+      }
+    }
+  }
+
   let urgentPopupScan = false;
 
   function runDomPass(forceFullWalk = false) {
@@ -24112,6 +24201,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (isModEnabled("onboardingBypass")) {
       suppressIntrusivePopups();
       onboardingGuard.recoverIfStuck();
+    }
+    if (getActiveAccountPlanLabel() === "Ultra") {
+      suppressProTierNotifications();
     }
     if (shouldWalk || pendingStickerScan) {
       pendingStickerScan = false;
@@ -26256,6 +26348,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (isOrchestratorPickerClick) {
       if (typeof clearPinnedOrchestratorVariant === "function") {
         clearPinnedOrchestratorVariant(curConvId);
+        clearPinnedOrchestratorVariant("");
       }
       if (curConvId) {
         personaStateCacheByConv.delete(curConvId);

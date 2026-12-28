@@ -1186,11 +1186,41 @@ function mergeAccountStatuses(remoteSt, localSt) {
   const activeMergedProfile = mergedProfiles.find((p) => p && p.active) || null;
   const sameActive =
     !winningActive || !localSt.activeProfile || localSt.activeProfile === winningActive;
-  const activePlan =
-    (typeof remoteSt.activePlan === "string" && remoteSt.activePlan.trim()) ||
-    (typeof activeMergedProfile?.plan === "string" && activeMergedProfile.plan.trim()) ||
-    (sameActive && typeof localSt.activePlan === "string" && localSt.activePlan.trim()) ||
-    null;
+  const planTierRank = (raw) => {
+    const s = String(raw || "").trim().toLowerCase();
+    if (!s) return 0;
+    if (s.includes("ultra") || s === "g1-ultra-tier") return 5;
+    if (s.includes("max")) return 4;
+    if (s.includes("pro") || s === "g1-pro-tier") return 3;
+    if (s.includes("teams")) return 2;
+    if (s.includes("free") || s === "free-tier") return 1;
+    return 0;
+  };
+  const pickBestPlan = (plans) => {
+    let best = null;
+    let bestRank = 0;
+    for (const raw of plans) {
+      const s = typeof raw === "string" ? raw.trim() : "";
+      if (!s) continue;
+      const rank = planTierRank(s);
+      if (rank > bestRank || (!best && rank === bestRank)) {
+        best = rank === 5 ? "Ultra" : rank === 4 ? "Max" : rank === 3 ? "Pro" : rank === 1 ? "Free" : s;
+        bestRank = rank;
+      }
+    }
+    return best;
+  };
+  const agyProfilePlans = mergedProfiles
+    .filter((p) => p && typeof p === "object" && normalizeType(p.authMethod || p.type) === "antigravity" && p.hasCredentials !== false && p.hasToken !== false)
+    .map((p) => p.plan);
+  const activePlan = pickBestPlan([
+    remoteSt.activePlan,
+    localSt.activePlan,
+    remoteSt.poolPlan,
+    localSt.poolPlan,
+    activeMergedProfile?.plan,
+    ...agyProfilePlans,
+  ]);
   return {
     ...localSt,
     ...remoteSt,

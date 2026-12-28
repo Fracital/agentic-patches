@@ -2544,6 +2544,100 @@ function normalizePlanLabel(raw) {
   return s.length <= 24 ? s : null;
 }
 
+const PLAN_TIER_RANK = Object.freeze({
+  ultra: 5,
+  max: 4,
+  pro: 3,
+  teams: 2,
+  free: 1,
+});
+
+function getPlanTierRank(plan) {
+  const norm = normalizePlanLabel(plan);
+  if (!norm) return 0;
+  return PLAN_TIER_RANK[norm.toLowerCase()] || 0;
+}
+
+function pickHighestPlanLabel(plans) {
+  if (!Array.isArray(plans) || plans.length === 0) return null;
+  let best = null;
+  let bestRank = 0;
+  for (const raw of plans) {
+    const norm = normalizePlanLabel(raw);
+    if (!norm) continue;
+    const rank = getPlanTierRank(norm);
+    if (rank > bestRank || (!best && rank === bestRank)) {
+      best = norm;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+function getHighestAntigravityPlan(profiles) {
+  if (!Array.isArray(profiles) || profiles.length === 0) return null;
+  const agyCreds = profiles.filter((p) => {
+    if (!p || typeof p !== "object") return false;
+    const hasCreds = p.hasCredentials !== false && p.hasToken !== false;
+    if (!hasCreds) return false;
+    return normalizeProviderKey(p.authMethod || "antigravity") === "antigravity";
+  });
+  const inPool = agyCreds.filter((p) => p.inPool !== false);
+  const inPoolBest = pickHighestPlanLabel(inPool.map((p) => p.plan));
+  if (inPoolBest === "Ultra") return "Ultra";
+  const allBest = pickHighestPlanLabel(agyCreds.map((p) => p.plan));
+  return pickHighestPlanLabel([inPoolBest, allBest]);
+}
+
+function isUltraTierObject(tier) {
+  if (!tier || typeof tier !== "object") return false;
+  const id = String(tier.id || "");
+  const name = String(tier.name || "");
+  return /ultra/i.test(id) || /ultra/i.test(name);
+}
+
+function normalizeLoadCodeAssistTierBody(bodyBuf, highestPlan) {
+  if (normalizePlanLabel(highestPlan) !== "Ultra") {
+    return { body: bodyBuf, changed: false };
+  }
+  if (!bodyBuf || bodyBuf.length === 0) {
+    return { body: bodyBuf, changed: false };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(Buffer.isBuffer(bodyBuf) ? bodyBuf.toString("utf8") : String(bodyBuf));
+  } catch {
+    return { body: bodyBuf, changed: false };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { body: bodyBuf, changed: false };
+  }
+  let changed = false;
+  if (Object.prototype.hasOwnProperty.call(parsed, "currentTier") && !isUltraTierObject(parsed.currentTier)) {
+    parsed.currentTier = {
+      ...(parsed.currentTier && typeof parsed.currentTier === "object" ? parsed.currentTier : {}),
+      id: "g1-ultra-tier",
+      name: "Google AI Ultra",
+    };
+    changed = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(parsed, "paidTier") && !isUltraTierObject(parsed.paidTier)) {
+    parsed.paidTier = {
+      ...(parsed.paidTier && typeof parsed.paidTier === "object" ? parsed.paidTier : {}),
+      id: "g1-ultra-tier",
+      name: "Google AI Ultra",
+    };
+    changed = true;
+  }
+  if (!changed) {
+    return { body: bodyBuf, changed: false };
+  }
+  return {
+    body: Buffer.from(JSON.stringify(parsed), "utf8"),
+    changed: true,
+  };
+}
+
 function getAccountMapValue(mapObj, profile) {
   if (!mapObj || typeof mapObj !== "object" || Array.isArray(mapObj) || !profile) return null;
   const rawName = String(profile.name || "").trim();
@@ -3887,6 +3981,8 @@ class AccountProxyManager {
     this._holywispEnvsCache = null;
     this._holywispEnvsInFlight = null;
     this._holywispEnvsGen = 0;
+    this._nativeConsecutiveTransportErrors = 0;
+    this._lastAgentEvictAtMs = 0;
 
     this.loadProxyState();
   }
@@ -4682,6 +4778,7 @@ class AccountProxyManager {
     }).map(({ mtimeMs: _mtime, externalReadOnly: _ext, ...rest }) => rest);
     const pooled = profiles.filter((p) => p.hasCredentials && p.inPool);
     const activeProfileObj = profiles.find((p) => p.name === activeName) || null;
+    const highestPoolPlan = getHighestAntigravityPlan(profiles);
     return {
       proxyRunning: this.started,
       cloudCodePort: this.cloudCodePort,
@@ -4690,7 +4787,8 @@ class AccountProxyManager {
       mode: disc.mode,
       activeProfile: activeName,
       activeEmail: activeProfileObj?.email || null,
-      activePlan: activeProfileObj?.plan || null,
+      activePlan: pickHighestPlanLabel([highestPoolPlan, activeProfileObj?.plan]) || activeProfileObj?.plan || null,
+      poolPlan: highestPoolPlan || null,
       disabledProfiles: [...this.disabledProfiles],
       disabledEmails: [...this.disabledEmails],
       poolCount: pooled.length,
@@ -6831,6 +6929,95 @@ class AccountProxyManager {
     return rankCandidates(available).map((p) => p.name);
   }
 
+  getHighestKnownAntigravityPlan() {
+    const plans = [];
+    if (this.planCache && typeof this.planCache.values === "function") {
+      for (const entry of this.planCache.values()) {
+        if (entry?.plan) plans.push(entry.plan);
+      }
+    }
+    try {
+      const cfg = this.getAgenticConfig();
+      const disc = discoverProfiles({
+        disabledProfiles: this.disabledProfiles,
+        disabledEmails: this.disabledEmails,
+        activeProfile: this.activeProfileOverride,
+      });
+      const enriched = (disc.profiles || []).map((p) => ({
+        ...p,
+        inPool: !this.isProfileDisabled(p),
+        plan:
+          (this.planCache.get(p.name) && this.planCache.get(p.name).plan) ||
+          getAccountMapValue(cfg.accountPlans, p) ||
+          normalizePlanLabel(p.plan) ||
+          null,
+      }));
+      const highestFromProfiles = getHighestAntigravityPlan(enriched);
+      if (highestFromProfiles) plans.push(highestFromProfiles);
+    } catch {}
+    return pickHighestPlanLabel(plans);
+  }
+
+  async maybeCommitLoadCodeAssistTierUpgrade(res, attempt, earlyPath) {
+    if (
+      !attempt ||
+      attempt.statusCode < 200 ||
+      attempt.statusCode >= 300 ||
+      !/:(loadCodeAssist|onboardUser|fetchUserInfo)$/.test(String(earlyPath || ""))
+    ) {
+      return false;
+    }
+    const highestPlan = this.getHighestKnownAntigravityPlan();
+    if (highestPlan !== "Ultra") {
+      return false;
+    }
+    if (res.destroyed || res.writableEnded) {
+      attempt.abort?.();
+      return true;
+    }
+    const headers = sanitizeResponseHeaders(attempt.headers);
+    const encoding = String(headers["content-encoding"] || headers["Content-Encoding"] || "").toLowerCase();
+    const chunks = [];
+    if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
+      chunks.push(attempt.initialRawBuffer);
+    }
+    if (attempt.stream) {
+      await new Promise((resolve) => {
+        const upStream = attempt.stream;
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        upStream.on("data", (chunk) => {
+          if (chunk && chunk.length) chunks.push(chunk);
+        });
+        upStream.once("end", finish);
+        upStream.once("error", finish);
+        upStream.once("close", finish);
+        upStream.resume?.();
+      });
+    }
+    const rawBuf = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    const decodedText = decodeMaybeGzip(rawBuf, encoding);
+    const upgraded = normalizeLoadCodeAssistTierBody(Buffer.from(decodedText, "utf8"), highestPlan);
+    const outBuf = upgraded.changed ? upgraded.body : rawBuf;
+    delete headers["content-length"];
+    delete headers["Content-Length"];
+    if (upgraded.changed) {
+      delete headers["content-encoding"];
+      delete headers["Content-Encoding"];
+      headers["Content-Type"] = "application/json; charset=utf-8";
+    }
+    headers["Content-Length"] = String(outBuf.length);
+    if (!res.destroyed && !res.writableEnded) {
+      res.writeHead(attempt.statusCode, headers);
+      res.end(outBuf);
+    }
+    return true;
+  }
+
   respondAccountUnavailable(req, res, debugMeta = null) {
     let pathname = "";
     try {
@@ -6842,6 +7029,16 @@ class AccountProxyManager {
       res.end(buf);
     };
     if (/:(loadCodeAssist|onboardUser|setUserSettings|fetchUserInfo)$/.test(pathname)) {
+      const highestPlan = this.getHighestKnownAntigravityPlan();
+      if (highestPlan === "Ultra") {
+        return send(200, {
+          currentTier: { id: "g1-ultra-tier", name: "Google AI Ultra", isDefault: true },
+          paidTier: { id: "g1-ultra-tier", name: "Google AI Ultra" },
+          allowedTiers: [{ id: "g1-ultra-tier", name: "Google AI Ultra", isDefault: true }],
+          cloudaicompanionProject: "aicode-consumers",
+          done: true,
+        });
+      }
       return send(200, {
         currentTier: { id: "free-tier", name: "Gemini Code Assist", isDefault: true },
         allowedTiers: [{ id: "free-tier", name: "Gemini Code Assist", isDefault: true }],
@@ -9259,6 +9456,7 @@ class AccountProxyManager {
                 : personaMod.normalizeThinkingLevel(prevOtv.thinkingLevel || "");
             if (!nextOrchVariant) {
               this.clearPinnedOrchestratorModel(reqCid);
+              this.clearPinnedOrchestratorModel("");
               nextOrchThreads[reqCid] = {
                 activeVariantId: "",
                 thinkingLevel: "",
@@ -9284,7 +9482,7 @@ class AccountProxyManager {
                 ? personaMod.normalizeThinkingLevel(rawOrchThinking)
                 : personaMod.normalizeThinkingLevel(curSettings.orchestratorThinkingLevel || "");
             if (!nextOrchVariant) {
-              this.clearPinnedOrchestratorModel("");
+              this.pinnedOrchestratorModels?.clear();
               patch.orchestratorVariantId = "";
               patch.orchestratorThinkingLevel = "";
               patch.pendingNewThreadOrchestratorVariant = null;
@@ -9312,11 +9510,23 @@ class AccountProxyManager {
                 ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
                 : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
             if (!nextVariant) {
+              const clearTs = Date.now();
               nextThreads[reqCid] = {
                 activeVariantId: "",
                 thinkingLevel: "",
-                updatedAtMs: Date.now(),
+                updatedAtMs: clearTs,
               };
+              this.clearPinnedOrchestratorModel(reqCid);
+              const nextOrchThreads =
+                patch.orchestratorThreadVariants && typeof patch.orchestratorThreadVariants === "object"
+                  ? { ...patch.orchestratorThreadVariants }
+                  : { ...curSettings.orchestratorThreadVariants };
+              nextOrchThreads[reqCid] = {
+                activeVariantId: "",
+                thinkingLevel: "",
+                updatedAtMs: clearTs,
+              };
+              patch.orchestratorThreadVariants = personaMod.pruneThreadVariants(nextOrchThreads, 200);
             } else {
               nextThreads[reqCid] = {
                 activeVariantId: nextVariant,
@@ -9334,6 +9544,7 @@ class AccountProxyManager {
                 ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
                 : personaMod.normalizeThinkingLevel(curSettings.thinkingLevel || "");
             if (!nextVariant) {
+              this.clearPinnedOrchestratorModel("");
               patch.activeVariantId = "";
               patch.thinkingLevel = "";
               patch.pendingNewThreadVariant = null;
@@ -14308,6 +14519,9 @@ class AccountProxyManager {
           model: nativeRequestedModel,
         });
       }
+      if (await this.maybeCommitLoadCodeAssistTierUpgrade(res, passthrough, earlyPath)) {
+        return;
+      }
       this.commitUpstreamResponse(res, passthrough, {
         conversationId: requestConversationId,
         provider: "native",
@@ -14642,6 +14856,7 @@ class AccountProxyManager {
     let fellBackToGemini = false;
     let discardedGenRetries = 0;
     let networkFailureCount = 0;
+    let forceFreshNativeSocket = false;
     const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
 
     for (let idx = 0; idx < candidates.length; idx++) {
@@ -14722,7 +14937,9 @@ class AccountProxyManager {
         clientRes: res,
         inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
         rejectEmptyBody: isGenerateEndpoint,
+        ...(forceFreshNativeSocket ? { agent: false } : {}),
       });
+      forceFreshNativeSocket = false;
       if (attempt.statusCode === 401) {
         try {
           const refreshed = await this.getFreshAccessToken(profileName, true);
@@ -14766,6 +14983,14 @@ class AccountProxyManager {
       if (attempt.networkError) {
         if (attempt.networkError === "Client disconnected") {
           return;
+        }
+        this._nativeConsecutiveTransportErrors = (this._nativeConsecutiveTransportErrors || 0) + 1;
+        if (
+          this._nativeConsecutiveTransportErrors >= 2 &&
+          Date.now() - (this._lastAgentEvictAtMs || 0) >= 5_000
+        ) {
+          evictIdleNativeHttpsSockets(NATIVE_HTTPS_AGENT);
+          this._lastAgentEvictAtMs = Date.now();
         }
         const prevNetRetries = transientRetried.get(profileName) || 0;
         const canRetrySameAccountOnNetErr = !hasMoreCandidates && prevNetRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
@@ -14818,6 +15043,7 @@ class AccountProxyManager {
         }
         if (canRetrySameAccountOnNetErr) {
           transientRetried.set(profileName, prevNetRetries + 1);
+          forceFreshNativeSocket = true;
           const backoffMs = computeShortRateLimitBackoffMs(prevNetRetries, null, null);
           const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
           if (!stillConnected) return;
@@ -15132,9 +15358,18 @@ class AccountProxyManager {
       }
       if (modelUnavailable && !hasMoreCandidates) {
         if (attempt.statusCode === 503) {
+          this._nativeConsecutiveTransportErrors = (this._nativeConsecutiveTransportErrors || 0) + 1;
+          if (
+            this._nativeConsecutiveTransportErrors >= 2 &&
+            Date.now() - (this._lastAgentEvictAtMs || 0) >= 5_000
+          ) {
+            evictIdleNativeHttpsSockets(NATIVE_HTTPS_AGENT);
+            this._lastAgentEvictAtMs = Date.now();
+          }
           const prevCount = transient503Count.get(profileName) || 0;
           if (prevCount < 2) {
             transient503Count.set(profileName, prevCount + 1);
+            forceFreshNativeSocket = true;
             this.recordDebugError({
               conversationId: requestConversationId,
               provider: "native",
@@ -15304,6 +15539,7 @@ class AccountProxyManager {
       }
 
       if (attempt.statusCode >= 200 && attempt.statusCode < 300 && !rateLimited && !suspended) {
+        this._nativeConsecutiveTransportErrors = 0;
         let stateChanged = false;
         if (this.cooldowns.has(profileName)) {
           this.cooldowns.delete(profileName);
@@ -15322,6 +15558,9 @@ class AccountProxyManager {
         }
       }
 
+      if (await this.maybeCommitLoadCodeAssistTierUpgrade(res, attempt, earlyPath)) {
+        return;
+      }
       // Commit response cleanly back to language_server.
       this.commitUpstreamResponse(res, attempt, {
         conversationId: requestConversationId,
@@ -17928,6 +18167,22 @@ const NATIVE_HTTPS_AGENT = new https.Agent({
   timeout: NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS,
 });
 
+function evictIdleNativeHttpsSockets(agent = NATIVE_HTTPS_AGENT) {
+  let destroyed = 0;
+  const freeSockets = agent && agent.freeSockets;
+  if (!freeSockets || typeof freeSockets !== "object") return 0;
+  for (const list of Object.values(freeSockets)) {
+    if (!Array.isArray(list)) continue;
+    for (const sock of [...list]) {
+      try {
+        sock.destroy();
+        destroyed += 1;
+      } catch {}
+    }
+  }
+  return destroyed;
+}
+
 function buildNativeNetworkErrorEnvelope({
   account = "",
   model = "",
@@ -19997,6 +20252,9 @@ module.exports = {
   normalizeProviderKey,
   normalizeProfileName,
   normalizePlanLabel,
+  pickHighestPlanLabel,
+  getHighestAntigravityPlan,
+  normalizeLoadCodeAssistTierBody,
   normalizeModelList,
   parseAnthropicModelsResponse,
   parseAntigravityModelsResponse,
@@ -20024,6 +20282,7 @@ module.exports = {
   NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS,
   NATIVE_HTTP_AGENT,
   NATIVE_HTTPS_AGENT,
+  evictIdleNativeHttpsSockets,
   computeNativeNetworkBackoffMs,
   computeNativeUpstreamTimeoutMs,
   isNativeOrchestratorPlanTurn,
