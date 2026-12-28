@@ -5603,7 +5603,19 @@ class AccountProxyManager {
         } else {
           const prevTs = Number(prev.updatedAtMs || prev.expiresAtMs) || 0;
           const nextTs = Number(acct.updatedAtMs || acct.expiresAtMs) || 0;
-          byId.set(sk, nextTs > prevTs ? { ...prev, ...acct } : { ...acct, ...prev });
+          const merged = nextTs > prevTs ? { ...prev, ...acct } : { ...acct, ...prev };
+          const prevExp = Number(prev.expiresAtMs) || 0;
+          const nextExp = Number(acct.expiresAtMs) || 0;
+          if ((prev.refreshToken || acct.refreshToken) && (prevExp > 0 || nextExp > 0) && prevExp !== nextExp) {
+            const credSrc = nextExp > prevExp ? acct : prev;
+            merged.accessToken = credSrc.accessToken || "";
+            merged.refreshToken = credSrc.refreshToken || "";
+            merged.expiresAtMs = Number(credSrc.expiresAtMs) || 0;
+            merged.authExpired = Boolean(credSrc.authExpired);
+            merged.authExpiredAtMs = Number(credSrc.authExpiredAtMs) || 0;
+            merged.authExpiredReason = typeof credSrc.authExpiredReason === "string" ? credSrc.authExpiredReason : "";
+          }
+          byId.set(sk, merged);
         }
       }
       const mergedAccounts = Array.from(byId.values());
@@ -5639,7 +5651,6 @@ class AccountProxyManager {
     if (bundle.providerStores && typeof bundle.providerStores === "object") {
       const cfgDir = getAgenticConfigDir();
       const allowedStores = new Set([
-        "minimax-accounts.json",
         "minimax-auth.json",
         "claude-providers.json",
         "aistudio-accounts.json",
@@ -6070,6 +6081,17 @@ class AccountProxyManager {
       void this.syncRemoteProfiles().catch(() => {});
     }, intervalMs);
     this.remoteSyncTimer.unref?.();
+    if (this.isDaemon && !this.minimaxRefreshTimer) {
+      this.minimaxRefreshTimer = setInterval(() => {
+        try {
+          const mgr = this.getMinimaxLoginManager();
+          if (typeof mgr?.refreshExpiringAccounts === "function") {
+            void mgr.refreshExpiringAccounts(this.getPersonaSettings().region, 60 * 60_000).catch(() => {});
+          }
+        } catch {}
+      }, 10 * 60_000);
+      this.minimaxRefreshTimer.unref?.();
+    }
   }
 
   isPidAlive(pid) {
@@ -6253,6 +6275,10 @@ class AccountProxyManager {
     if (this.remoteSyncTimer) {
       clearInterval(this.remoteSyncTimer);
       this.remoteSyncTimer = null;
+    }
+    if (this.minimaxRefreshTimer) {
+      clearInterval(this.minimaxRefreshTimer);
+      this.minimaxRefreshTimer = null;
     }
     if (this.decoupledHealTimer) {
       clearInterval(this.decoupledHealTimer);
@@ -7503,6 +7529,14 @@ class AccountProxyManager {
     if (!this.minimaxLoginManager) {
       this.minimaxLoginManager = personaMod.createMinimaxLoginManager({
         authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
+        onTokensUpdated: () => {
+          try {
+            this.emitStateChange();
+            if (this.syncHub && typeof this.syncHub.broadcastAccount === "function") {
+              this.syncHub.broadcastAccount({ ...this.getStatus(), minimaxTokensUpdated: true });
+            }
+          } catch {}
+        },
       });
     }
     return this.minimaxLoginManager;
@@ -13244,13 +13278,17 @@ class AccountProxyManager {
                     attempt: 0,
                     retryable: false,
                   });
-                  res.writeHead(401, {
+                  res.writeHead(400, {
                     "Content-Type": "application/json",
                     ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
                   });
                   res.end(
                     JSON.stringify({
-                      error: errMsg,
+                      error: {
+                        code: 400,
+                        message: errMsg,
+                        status: "FAILED_PRECONDITION",
+                      },
                       errorKind: "auth_expired",
                       errorCode: "MINIMAX_AUTH_EXPIRED",
                       poolStatus,
@@ -13308,11 +13346,21 @@ class AccountProxyManager {
                 attempt: 1,
                 retryable: false,
               });
-              res.writeHead(401, {
+              res.writeHead(400, {
                 "Content-Type": "application/json",
                 ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
               });
-              res.end(JSON.stringify({ error: signInErr }));
+              res.end(
+                JSON.stringify({
+                  error: {
+                    code: 400,
+                    message: signInErr,
+                    status: "FAILED_PRECONDITION",
+                  },
+                  errorKind: "not_signed_in",
+                  errorCode: "MINIMAX_NOT_SIGNED_IN",
+                })
+              );
               return;
             }
             let authFailedCount = 0;
@@ -13502,13 +13550,17 @@ class AccountProxyManager {
                     attempt: i + 1,
                     retryable: false,
                   });
-                  res.writeHead(401, {
+                  res.writeHead(400, {
                     "Content-Type": "application/json",
                     ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
                   });
                   res.end(
                     JSON.stringify({
-                      error: errMsg,
+                      error: {
+                        code: 400,
+                        message: errMsg,
+                        status: "FAILED_PRECONDITION",
+                      },
                       errorKind: "auth_expired",
                       errorCode: "MINIMAX_AUTH_EXPIRED",
                       detail: result.detail || "",
@@ -19978,6 +20030,15 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
       try {
         const dest = path.join(cfgDir, fname);
         const existing = readJsonSafe(dest, null);
+        if (fname === "minimax-auth.json") {
+          const exExp = Number(existing?.expiresAtMs) || 0;
+          const inExp = Number(data?.expiresAtMs) || 0;
+          if (!existing || inExp > exExp) {
+            writeFileAtomic(dest, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf8"), 0o600);
+            filesWritten += 1;
+          }
+          continue;
+        }
         const existingCount = Array.isArray(existing?.accounts) ? existing.accounts.length : 0;
         const incomingCount = Array.isArray(data?.accounts) ? data.accounts.length : 0;
         if (!existing || incomingCount >= existingCount) {

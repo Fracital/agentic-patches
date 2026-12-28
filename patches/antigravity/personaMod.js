@@ -3532,6 +3532,8 @@ function createMinimaxLoginManager({
   fetchImpl = fetch,
   homeDir = process.env.HOME || os.homedir(),
   now = () => Date.now(),
+  onTokensUpdated = null,
+  refreshMarginMs = DEFAULT_REFRESH_MARGIN_MS,
 } = {}) {
   const resolvedAccountsPath = accountsPath || path.join(path.dirname(authPath), "minimax-accounts.json");
   let activeLogin = null;
@@ -3719,6 +3721,11 @@ function createMinimaxLoginManager({
       store.activeId = record.id;
     }
     writeAccountsStore(store);
+    if (typeof onTokensUpdated === "function" && (input.accessToken || input.refreshToken)) {
+      try {
+        onTokensUpdated({ id: record.id, email: record.email, expiresAtMs: record.expiresAtMs });
+      } catch {}
+    }
     return sanitizeAccountSummary(record, store.activeId);
   }
 
@@ -3869,8 +3876,33 @@ function createMinimaxLoginManager({
         const curFresh = Number(cur.updatedAtMs) || 0;
         const incExp = Number(incoming.expiresAtMs) || 0;
         const curExp = Number(cur.expiresAtMs) || 0;
-        if (incFresh > curFresh || incExp > curExp) {
-          store.accounts[existingIdx] = { ...cur, ...incoming, id: cur.id };
+        const takeIncomingCreds =
+          incExp > curExp ||
+          (incExp === curExp && incFresh > curFresh) ||
+          (Boolean(cur.authExpired) && !incoming.authExpired && Boolean(incoming.refreshToken));
+        const takeIncomingMeta = incFresh > curFresh || incExp > curExp;
+        if (takeIncomingCreds || takeIncomingMeta) {
+          const base = takeIncomingMeta ? { ...cur, ...incoming } : { ...incoming, ...cur };
+          const credSrc = takeIncomingCreds ? incoming : cur;
+          const merged = {
+            ...base,
+            id: cur.id,
+            accessToken: credSrc.accessToken || "",
+            refreshToken: credSrc.refreshToken || "",
+            expiresAtMs: Number(credSrc.expiresAtMs) || 0,
+            scopes: Array.isArray(credSrc.scopes) ? credSrc.scopes : cur.scopes || incoming.scopes,
+            audience: credSrc.audience || cur.audience || incoming.audience || "",
+            subject: credSrc.subject || cur.subject || incoming.subject || "",
+            accountId: credSrc.accountId || cur.accountId || incoming.accountId || "",
+            authExpired: Boolean(credSrc.authExpired),
+            authExpiredAtMs: Number(credSrc.authExpiredAtMs) || 0,
+            authExpiredReason: typeof credSrc.authExpiredReason === "string" ? credSrc.authExpiredReason : "",
+          };
+          if (!merged.authExpired && incExp > curExp && merged.cooldownReason === "auth_expired") {
+            merged.cooldownUntilMs = 0;
+            merged.cooldownReason = "";
+          }
+          store.accounts[existingIdx] = merged;
           changed = true;
         }
       }
@@ -3886,17 +3918,54 @@ function createMinimaxLoginManager({
     return listAccounts();
   }
 
-  async function refreshAccountIfNeeded(account, _store, force = false) {
+  async function acquireAccountRefreshLock(lockPath, timeoutMs = 8_000, staleMs = 20_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      try {
+        const fd = fs.openSync(lockPath, "wx");
+        try {
+          fs.writeFileSync(fd, String(process.pid), "utf8");
+        } catch {}
+        return fd;
+      } catch (err) {
+        if (err?.code !== "EEXIST") return null;
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > staleMs) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) return null;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+  }
+
+  function releaseAccountRefreshLock(lockPath, fd) {
+    if (fd !== null && fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    try { fs.unlinkSync(lockPath); } catch {}
+  }
+
+  async function refreshAccountIfNeeded(account, _store, force = false, marginOverrideMs = null) {
     if (!account) return null;
     if (account.authMode === "api-key") {
       return account.apiKey ? { ...account } : null;
     }
+    const effectiveMarginMs =
+      typeof marginOverrideMs === "number" && Number.isFinite(marginOverrideMs) && marginOverrideMs >= 0
+        ? marginOverrideMs
+        : refreshMarginMs;
     const expiresAtMs = Number(account.expiresAtMs) || 0;
     const needsRefresh =
       force ||
       !account.accessToken ||
       expiresAtMs <= 0 ||
-      expiresAtMs - now() < DEFAULT_REFRESH_MARGIN_MS;
+      expiresAtMs - now() < effectiveMarginMs;
     if (!needsRefresh && account.accessToken) {
       return { ...account };
     }
@@ -3905,11 +3974,34 @@ function createMinimaxLoginManager({
     const existingRefresh = refreshInFlightById.get(acctKey);
     if (existingRefresh) return existingRefresh;
 
+    const lockPath = path.join(
+      path.dirname(resolvedAccountsPath),
+      `.minimax-refresh-${String(account.id || "default").replace(/[^a-zA-Z0-9._-]/g, "_")}.lock`
+    );
+
     const refreshTask = (async () => {
+      let lockFd = null;
       try {
+        lockFd = await acquireAccountRefreshLock(lockPath);
+        const recheckStore = ensureMigrated(account.region || "en");
+        const freshTarget = recheckStore.accounts.find((a) => a.id === account.id) || null;
+        if (!force && freshTarget) {
+          const freshExp = Number(freshTarget.expiresAtMs) || 0;
+          const freshEnough = Boolean(freshTarget.accessToken) && freshExp - now() >= effectiveMarginMs;
+          const rotatedByOther =
+            Boolean(freshTarget.refreshToken) &&
+            Boolean(account.refreshToken) &&
+            freshTarget.refreshToken !== account.refreshToken &&
+            freshExp > (Number(account.expiresAtMs) || 0);
+          if (freshEnough || rotatedByOther) {
+            return { ...freshTarget };
+          }
+        }
+        const tokenToUse = freshTarget?.refreshToken || account.refreshToken;
+        if (!tokenToUse) return null;
         const refreshed = await refreshMinimaxOAuthToken({
-          region: account.region || "en",
-          refreshToken: account.refreshToken,
+          region: freshTarget?.region || account.region || "en",
+          refreshToken: tokenToUse,
           fetchImpl,
           now,
         });
@@ -3949,8 +4041,14 @@ function createMinimaxLoginManager({
           userName: target.userName,
           updatedAtMs: target.updatedAtMs,
         });
+        if (typeof onTokensUpdated === "function") {
+          try {
+            onTokensUpdated({ id: target.id, email: target.email, expiresAtMs: target.expiresAtMs });
+          } catch {}
+        }
         return { ...target };
       } finally {
+        releaseAccountRefreshLock(lockPath, lockFd);
         if (refreshInFlightById.get(acctKey) === refreshTask) {
           refreshInFlightById.delete(acctKey);
         }
@@ -3958,6 +4056,31 @@ function createMinimaxLoginManager({
     })();
     refreshInFlightById.set(acctKey, refreshTask);
     return refreshTask;
+  }
+
+  async function refreshExpiringAccounts(preferredRegion = "en", marginMs = 60 * 60_000) {
+    const store = ensureMigrated(preferredRegion);
+    const nowMs = now();
+    const candidates = store.accounts.filter(
+      (a) =>
+        a &&
+        a.inPool !== false &&
+        a.authMode === "oauth" &&
+        !a.authExpired &&
+        Boolean(a.refreshToken) &&
+        Number(a.expiresAtMs) > 0 &&
+        Number(a.expiresAtMs) - nowMs < marginMs
+    );
+    const results = [];
+    for (const acct of candidates) {
+      try {
+        const refreshed = await refreshAccountIfNeeded(acct, store, false, marginMs);
+        results.push({ id: acct.id, email: acct.email, ok: Boolean(refreshed) });
+      } catch (err) {
+        results.push({ id: acct.id, email: acct.email, ok: false, error: err?.code || err?.message || "refresh_failed" });
+      }
+    }
+    return results;
   }
 
   async function forceRefreshAccount(id) {
@@ -4068,7 +4191,47 @@ function createMinimaxLoginManager({
     } else if (opts.includeCooling === true) {
       baseList = ordered;
     } else {
-      return [];
+      // Recovery fallback: if no healthy pooled accounts remain, try refreshing
+      // authExpired accounts whose cooldown has elapsed and that still hold a refreshToken.
+      const recoverable = ordered.filter(
+        (a) =>
+          a.authExpired &&
+          a.authMode === "oauth" &&
+          Boolean(a.refreshToken) &&
+          (Number(a.cooldownUntilMs) || 0) <= nowMs &&
+          !isQuotaExhausted(a, nowMs)
+      );
+      if (recoverable.length === 0) return [];
+      const recovered = [];
+      for (const acct of recoverable) {
+        try {
+          const refreshed = await refreshAccountIfNeeded(acct, store, true);
+          if (refreshed) recovered.push(refreshed);
+        } catch (err) {
+          const isExplicitAuthReject =
+            err?.code === "invalid_grant" ||
+            err?.code === "unauthorized_client" ||
+            err?.code === "invalid_token" ||
+            err?.status === 400 ||
+            err?.statusCode === 400 ||
+            err?.status === 401 ||
+            err?.statusCode === 401;
+          if (isExplicitAuthReject) {
+            markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, {
+              reason: "auth_expired",
+              errorCode: err?.code || "HTTP_401",
+              detail: err?.message || "",
+            });
+          } else {
+            markAccountCooldown(acct.id, 15_000, {
+              reason: "rate_limit",
+              errorCode: err?.code || "oauth_refresh_transient",
+              detail: err?.message || "",
+            });
+          }
+        }
+      }
+      return recovered;
     }
     // Keep the active account sticky while its cached quota is healthy (>5%) to preserve prompt cache locality.
     // When it is nearly depleted (<=5%), promote healthier ready accounts ahead of it.
@@ -4096,16 +4259,34 @@ function createMinimaxLoginManager({
         if (refreshed) {
           out.push(refreshed);
         } else if (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs) {
-          markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, { reason: "auth_expired" });
+          markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, {
+            reason: "auth_expired",
+            errorCode: "missing_refresh_token",
+            detail: "OAuth access token expired and no refresh token is stored",
+          });
         }
       } catch (err) {
         const isInvalidGrant =
           err?.code === "invalid_grant" ||
+          err?.code === "unauthorized_client" ||
+          err?.code === "invalid_token" ||
+          err?.status === 400 ||
+          err?.statusCode === 400 ||
           err?.status === 401 ||
-          err?.statusCode === 401 ||
-          (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs);
+          err?.statusCode === 401;
         if (isInvalidGrant) {
-          markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, { reason: "auth_expired" });
+          markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, {
+            reason: "auth_expired",
+            errorCode: err?.code || "HTTP_401",
+            detail: err?.message || "",
+          });
+        } else {
+          // Do not permanently poison an account as auth_expired on transient network/timeout/5xx errors.
+          markAccountCooldown(acct.id, 15_000, {
+            reason: "rate_limit",
+            errorCode: err?.code || "oauth_refresh_transient",
+            detail: err?.message || "",
+          });
         }
       }
     }
@@ -4433,6 +4614,7 @@ function createMinimaxLoginManager({
     importAccountsBundle,
     getCandidateAccounts,
     forceRefreshAccount,
+    refreshExpiringAccounts,
     refreshAllQuotas,
     dispose: stopPolling,
   };

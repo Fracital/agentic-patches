@@ -2597,6 +2597,17 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
                 ? preserveNonEmptyFields(prev, acct)
                 : preserveNonEmptyFields(acct, prev);
         if (prev.id) merged.id = prev.id;
+        const prevExp = Number(prev.expiresAtMs) || 0;
+        const nextExp = Number(acct.expiresAtMs) || 0;
+        if ((prev.refreshToken || acct.refreshToken) && (prevExp > 0 || nextExp > 0) && prevExp !== nextExp) {
+          const credSrc = nextExp > prevExp ? acct : prev;
+          merged.accessToken = credSrc.accessToken || "";
+          merged.refreshToken = credSrc.refreshToken || "";
+          merged.expiresAtMs = Number(credSrc.expiresAtMs) || 0;
+          merged.authExpired = Boolean(credSrc.authExpired);
+          merged.authExpiredAtMs = Number(credSrc.authExpiredAtMs) || 0;
+          merged.authExpiredReason = typeof credSrc.authExpiredReason === "string" ? credSrc.authExpiredReason : "";
+        }
         byId.set(sk, merged);
       }
     }

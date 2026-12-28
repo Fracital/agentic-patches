@@ -2252,7 +2252,7 @@ test("AccountProxy keeps Go keep-alive sockets alive and hands off pendingNewThr
   );
   assert.equal(savedConfig.personaMod.threadVariants?.["new-conv-2"]?.activeVariantId, "raw@minimax:MiniMax-M4");
   assert.equal(savedConfig.personaMod.pendingNewThreadVariant, null);
-  assert.equal(newThreadRes.status, 401);
+  assert.equal(newThreadRes.status, 400);
 
   // 5. buildPersonaStatePayload exposes threadUpdatedAtMs & threadVariants; expanded 400 matcher catches model unavailable variants.
   const { isModelUnavailableResponse } = require("../patches/antigravity/accountProxy.js");
