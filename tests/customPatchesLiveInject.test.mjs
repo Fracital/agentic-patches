@@ -248,3 +248,67 @@ test("attachHubPatches skips unnavigated blank WebContents and recovers after a 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("loadLivePatchBundle prepends missing tabStrip.js and sibling deps for raw live.js without duplicating bundled deps", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-live-bundle-"));
+  const cpPath = path.join(repoRoot, "patches", "antigravity", "customPatches.js");
+
+  try {
+    fs.writeFileSync(path.join(tmpDir, "domBus.js"), "window.__agyDomBus = createDomBus();\n");
+    fs.writeFileSync(
+      path.join(tmpDir, "tabStrip.js"),
+      "window.__agyDomBus = bus;\nwindow.__agyTabStrip = createBrowserController();\n"
+    );
+    fs.writeFileSync(path.join(tmpDir, "backgrounds.js"), "window.__agyBackgrounds = {};\n");
+    fs.writeFileSync(path.join(tmpDir, "cosUi.js"), "window.__agyCosUi = {};\n");
+    fs.writeFileSync(path.join(tmpDir, "live.js"), "window.__agyRawLiveMarker = true;\n");
+
+    const script = `
+      const assert = require("node:assert/strict");
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const tmpDir = process.env.AGY_PATCH_DIR;
+      const customPatches = require(${JSON.stringify(cpPath)});
+      (async () => {
+        const rawBundle = await customPatches.__testLoadLivePatchBundle(true);
+        const domBusIdx = rawBundle.js.indexOf("window.__agyDomBus = createDomBus()");
+        const bgIdx = rawBundle.js.indexOf("window.__agyBackgrounds = {}");
+        const tabIdx = rawBundle.js.indexOf("window.__agyTabStrip = createBrowserController()");
+        const cosIdx = rawBundle.js.indexOf("window.__agyCosUi = {}");
+        const liveIdx = rawBundle.js.indexOf("window.__agyRawLiveMarker = true");
+        assert.ok(domBusIdx >= 0, "domBus.js must be prepended even with tabStrip fallback");
+        assert.ok(bgIdx > domBusIdx, "backgrounds.js must follow domBus.js");
+        assert.ok(tabIdx > bgIdx, "tabStrip.js must follow backgrounds.js");
+        assert.ok(cosIdx > tabIdx, "cosUi.js must follow tabStrip.js");
+        assert.ok(liveIdx > cosIdx, "live.js must run after prepended deps");
+
+        fs.writeFileSync(
+          path.join(tmpDir, "live.js"),
+          [
+            "window.__agyDomBus = createDomBus();",
+            "window.__agyConversationStore = {};",
+            "window.__agyThemePresets = {};",
+            "window.__agyBackgrounds = {};",
+            "window.__agyTabStrip = createBrowserController();",
+            "window.__agyTabAutocomplete = {};",
+            "window.__agyMultiMonitorUi = {};",
+            "window.__agyCosUi = {};",
+            "window.__agyVoiceAgentUi = {};",
+            "window.__agyBundledMarker = true;",
+          ].join("\\n")
+        );
+        const prebundled = await customPatches.__testLoadLivePatchBundle(true);
+        assert.equal(prebundled.js.match(/window\\.__agyTabStrip =/g)?.length, 1);
+        assert.equal(prebundled.js.match(/window\\.__agyDomBus = createDomBus\\(\\)/g)?.length, 1);
+        assert.equal(prebundled.js.match(/window\\.__agyBackgrounds =/g)?.length, 1);
+      })().catch((err) => { console.error(err); process.exit(1); });
+    `;
+    execFileSync(process.execPath, ["-e", script], {
+      env: { ...process.env, AGY_PATCH_DIR: tmpDir },
+      stdio: "inherit",
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

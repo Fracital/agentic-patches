@@ -24,6 +24,7 @@ exports.isPatchesDisabled = isPatchesDisabled;
 exports.__stripPersonaCustomModels = stripPersonaCustomModels;
 exports.__resetPatchesGateForTests = resetPatchesGateForTests;
 exports.__testIsPatchableHubUrl = isPatchableHubUrl;
+exports.__testLoadLivePatchBundle = loadLivePatchBundle;
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -3174,16 +3175,56 @@ async function readTextSafeAsync(filePath) {
   }
 }
 
+const LIVE_JS_DEPS = [
+  { file: "domBus.js", marker: "window.__agyDomBus = createDomBus()" },
+  { file: "conversationStore.js", marker: "window.__agyConversationStore =" },
+  { file: "themePresets.js", marker: "window.__agyThemePresets =" },
+  { file: "backgrounds.js", marker: "window.__agyBackgrounds =" },
+  { file: "tabStrip.js", marker: "window.__agyTabStrip =" },
+  { file: "tabAutocomplete.js", marker: "window.__agyTabAutocomplete =" },
+  { file: "multiMonitorUi.js", marker: "window.__agyMultiMonitorUi =" },
+  { file: "cosUi.js", marker: "window.__agyCosUi =" },
+  { file: "voiceAgentUi.js", marker: "window.__agyVoiceAgentUi =" },
+];
+
 async function loadLivePatchBundle(forceRefresh = false) {
   if (!forceRefresh && livePatchCache) {
     return livePatchCache;
   }
-  const [css, bgJs, cosUiJs, js] = await Promise.all([
+  const [css, bgJs, cosUiJs, rawJs] = await Promise.all([
     readTextSafeAsync(LIVE_CSS_PATH),
     readTextSafeAsync(BACKGROUNDS_JS_PATH),
     readTextSafeAsync(COS_UI_JS_PATH),
     readTextSafeAsync(LIVE_JS_PATH),
   ]);
+  let js = rawJs;
+  // Prepend missing sibling UI modules when raw live.js is copied without syncRuntimePatchDir().
+  if (rawJs) {
+    const missing = LIVE_JS_DEPS.filter((dep) => !rawJs.includes(dep.marker));
+    if (missing.length > 0) {
+      const preloaded = {
+        "backgrounds.js": bgJs,
+        "cosUi.js": cosUiJs,
+      };
+      const depTexts = await Promise.all(
+        missing.map((dep) =>
+          Object.prototype.hasOwnProperty.call(preloaded, dep.file)
+            ? Promise.resolve(preloaded[dep.file])
+            : readTextSafeAsync(path.join(PATCH_DIR, dep.file))
+        )
+      );
+      const parts = [];
+      for (const text of depTexts) {
+        if (text) {
+          parts.push(text, "\n;\n");
+        }
+      }
+      if (parts.length > 0) {
+        parts.push(rawJs);
+        js = parts.join("");
+      }
+    }
+  }
   livePatchRevision += 1;
   livePatchCache = { css, bgJs, cosUiJs, js, rev: livePatchRevision };
   return livePatchCache;
