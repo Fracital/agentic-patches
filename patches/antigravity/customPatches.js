@@ -72,6 +72,7 @@ const KNOWN_MODS = [
   "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
+  "thinkingTraces",
 ];
 exports.__KNOWN_MODS = KNOWN_MODS;
 

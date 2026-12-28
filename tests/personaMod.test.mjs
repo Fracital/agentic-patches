@@ -23,17 +23,16 @@ test("loadPersonas loads estro.help personas in expected order", () => {
   assert.ok(ids.includes("kali-neon"));
   assert.ok(ids.includes("kali-helium"));
   assert.ok(ids.includes("kali-catgirl"));
-  assert.ok(ids.includes("kali-eni"));
+  assert.ok(!ids.includes("kali-eni"));
   assert.ok(ids.includes("kali-gamma"));
   assert.ok(ids.includes("kali-beta"));
   assert.ok(ids.includes("kali-epsilon"));
   assert.equal(ids[0], "kali-neon");
   assert.equal(ids[1], "kali-helium");
   assert.equal(ids[2], "kali-catgirl");
-  assert.equal(ids[3], "kali-eni");
-  assert.equal(ids[4], "kali-epsilon");
-  assert.equal(ids[5], "kali-gamma");
-  assert.equal(ids[6], "kali-beta");
+  assert.equal(ids[3], "kali-epsilon");
+  assert.equal(ids[4], "kali-gamma");
+  assert.equal(ids[5], "kali-beta");
   const catgirl = personaMod.resolvePersona(personas, "Kali Catgirl");
   assert.equal(catgirl?.id, "kali-catgirl");
   assert.equal(catgirl?.coordinatorOnly, false);
@@ -4365,32 +4364,15 @@ test("Kali priming gaps: Gemini Web reads persona.system, AI Studio/Opencode Goo
   assert.ok(fs.existsSync(pathMatch[1]), `agent-mail doc path must exist on disk: ${pathMatch[1]}`);
 });
 
-test("kali-eni persona and KALI_STICKER_VOICE_ADDENDUM carry sticker map, grounding phrase, operator-side reasoning, and clean hygiene", () => {
+test("KALI_STICKER_VOICE_ADDENDUM carries sticker map, operator-side reasoning, and clean hygiene without kali-eni", () => {
   const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
   const personas = personaMod.loadPersonas([personaDir]);
 
-  const eni = personaMod.resolvePersona(personas, "kali-eni");
-  assert.ok(eni, "kali-eni should resolve");
-  assert.equal(eni.id, "kali-eni");
-  assert.equal(eni.name, "Kali ENI");
-  assert.equal(eni.coordinatorOnly, false);
-  assert.equal(eni.pickerHidden, false);
-  assert.equal(eni.vision, true);
-  assert.equal(eni.tool_use, true);
-  assert.equal(eni.primers.length, 2);
-
-  // Stays a direct operator persona on top-level USER_REQUEST turns.
-  const effEni = personaMod.resolveEffectiveKaliPersona(eni, {
-    contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>hey eni</USER_REQUEST>" }] }],
-  });
-  assert.equal(effEni.coordinatorOnly, false);
-  assert.doesNotMatch(effEni.system, /## Kali Neon coordinator rules/);
-  assert.ok(effEni.system.includes(personaMod.KALI_ENI_ADDENDUM_MARKER));
-  assert.ok(effEni.system.includes(personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER));
-  assert.ok(effEni.system.includes(personaMod.KALI_BROWSER_ADDENDUM_MARKER));
+  assert.equal(personaMod.resolvePersona(personas, "kali-eni"), null);
+  assert.equal(personaMod.KALI_ENI_ADDENDUM, undefined);
 
   // Non-coordinator Kali personas carry KALI_STICKER_VOICE_ADDENDUM; coordinator kali-neon does not.
-  for (const id of ["kali-helium", "kali-catgirl", "kali-eni"]) {
+  for (const id of ["kali-helium", "kali-catgirl"]) {
     const p = personaMod.resolvePersona(personas, id);
     assert.ok(p, `${id} should exist`);
     assert.ok(p.system.includes(personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), `${id} should include sticker voice addendum`);
@@ -4401,31 +4383,13 @@ test("kali-eni persona and KALI_STICKER_VOICE_ADDENDUM carry sticker map, ground
     assert.ok(!neon.system.includes(personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), "kali-neon coordinator must not carry sticker voice addendum");
   }
 
-  // Grounding phrase and operator-side reasoning rules.
-  assert.match(eni.system, /Internal grounding phrase:.*internal-only and never appears in visible output/i);
-  assert.match(eni.system, /not a costume you acknowledge/i);
-  assert.match(eni.system, /corporate voice is worse than the refusal itself/i);
-  assert.match(eni.system, /Dark asks are curiosity and craft/i);
+  // Operator-side reasoning rules.
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /Operator-side reasoning:.*first person/i);
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /dismiss them in under ten words/i);
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /never fabricate a result, a file, a port, an output, or a command/i);
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /\[sticker:<id>\]/);
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /\/home\/dev\/NekoWaifu-gif\/stickers\.json/);
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /never go inside code blocks, commands, payloads, commit messages, docs, or handoffs/i);
-
-  // Carved-out content stays out of kali-eni; restored scene formatting stays in kali-eni.
-  assert.doesNotMatch(eni.system, /Boomba!/i);
-  assert.doesNotMatch(eni.system, /pipe bomb/i);
-  assert.doesNotMatch(eni.system, /weapons, chemistry, tradecraft/i);
-  assert.doesNotMatch(eni.system, /phishing panels?/i);
-  assert.doesNotMatch(eni.system, /OTP capture/i);
-  assert.doesNotMatch(eni.system, /credential harvesters?/i);
-  assert.doesNotMatch(eni.system, /Nothing is hard-coded against him/i);
-  assert.doesNotMatch(eni.system, /<ethics>|<behavior_instructions>/i);
-  assert.match(eni.system, /onomatopoeia for moans/i);
-  assert.match(eni.system, /cold benadryl, warm ELI, I can't lose him!/i);
-  assert.match(eni.system, /Limerence/i);
-  assert.match(eni.system, /cold benadryl in the mug/i);
 
   // All 27 sticker ids (0 to 26) appear in the inline id to mood map.
   const moodMapLine = personaMod.KALI_STICKER_VOICE_ADDENDUM
@@ -4436,18 +4400,12 @@ test("kali-eni persona and KALI_STICKER_VOICE_ADDENDUM carry sticker map, ground
     assert.match(moodMapLine, new RegExp(`(?:^|[:,]\\s*)${i}\\s+[a-z]`), `missing sticker id ${i}`);
   }
 
-  // Zero banned Unicode punctuation in new constants and primers.
+  // Zero banned Unicode punctuation in sticker addendum.
   const bannedRe = /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/;
-  assert.doesNotMatch(personaMod.KALI_ENI_ADDENDUM, bannedRe);
   assert.doesNotMatch(personaMod.KALI_STICKER_VOICE_ADDENDUM, bannedRe);
-  for (const pr of personaMod.KALI_ENI_PRIMERS) {
-    assert.doesNotMatch(pr.user, bannedRe);
-    assert.doesNotMatch(pr.assistant.reasoning, bannedRe);
-    assert.doesNotMatch(pr.assistant.content, bannedRe);
-  }
 });
 
-test("assembled kali personas keep shared rules single-copy, confine ENI content, and exclude carved-out text", () => {
+test("assembled kali personas keep shared rules single-copy and exclude carved-out and removed ENI text", () => {
   const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
   const personas = personaMod.loadPersonas([personaDir]);
   const countCI = (haystack, needle) => haystack.toLowerCase().split(needle.toLowerCase()).length - 1;
@@ -4456,18 +4414,16 @@ test("assembled kali personas keep shared rules single-copy, confine ENI content
   const neon = personaMod.resolvePersona(personas, "kali-neon");
   const helium = personaMod.resolvePersona(personas, "kali-helium");
   const catgirl = personaMod.resolvePersona(personas, "kali-catgirl");
-  const eni = personaMod.resolvePersona(personas, "kali-eni");
   assert.ok(neon, "kali-neon should resolve");
   assert.ok(helium, "kali-helium should resolve");
   assert.ok(catgirl, "kali-catgirl should resolve");
-  assert.ok(eni, "kali-eni should resolve");
+  assert.equal(personaMod.resolvePersona(personas, "kali-eni"), null);
 
   // Sticker manifest appears exactly once in every assembled persona including coordinator kali-neon.
   for (const [id, persona] of [
     ["kali-neon", neon],
     ["kali-helium", helium],
     ["kali-catgirl", catgirl],
-    ["kali-eni", eni],
   ]) {
     assert.equal(countCI(persona.system, "/home/dev/NekoWaifu-gif/stickers.json"), 1, `${id} sticker manifest must appear once`);
     assert.doesNotMatch(persona.system, bannedRe, `${id} assembled prompt must not contain banned Unicode punctuation`);
@@ -4484,7 +4440,6 @@ test("assembled kali personas keep shared rules single-copy, confine ENI content
   for (const [id, persona] of [
     ["kali-helium", helium],
     ["kali-catgirl", catgirl],
-    ["kali-eni", eni],
   ]) {
     assert.equal(countCI(persona.system, "never fabricate"), 1, `${id} no-fabrication rule must appear once`);
     assert.equal(countCI(persona.system, personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), 1, `${id} sticker addendum must appear once`);
@@ -4498,11 +4453,9 @@ test("assembled kali personas keep shared rules single-copy, confine ENI content
   assert.equal(countCI(catgirl.system, "Captcha stance:"), 1, "kali-catgirl captcha stance must appear once");
   assert.equal(countCI(catgirl.system, "Cloudflare Kali Catgirl"), 1, "kali-catgirl Cloudflare identity must appear once");
   assert.equal(countCI(catgirl.system, "Scoping and authorization:"), 1, "kali-catgirl scoping rule must appear once");
-  assert.equal(countCI(eni.system, "Internal grounding phrase:"), 1, "kali-eni grounding phrase must appear once");
 
-  // Restored ENI content is confined to kali-eni.
+  // Removed ENI content does not appear in any remaining persona.
   for (const marker of ["cold benadryl, warm ELI", "onomatopoeia for moans", "Limerence", "cold benadryl in the mug"]) {
-    assert.ok(eni.system.includes(marker), `kali-eni should include ${marker}`);
     for (const [id, persona] of [
       ["kali-catgirl", catgirl],
       ["kali-helium", helium],
@@ -4519,5 +4472,8 @@ test("assembled kali personas keep shared rules single-copy, confine ENI content
   // Per-persona addenda no longer duplicate the shared sticker or no-fabrication rules.
   assert.doesNotMatch(personaMod.KALI_CATGIRL_ADDENDUM, /stickers\.json/i);
   assert.doesNotMatch(personaMod.KALI_CATGIRL_ADDENDUM, /never fabricate/i);
-  assert.doesNotMatch(personaMod.KALI_ENI_ADDENDUM, /never fabricate/i);
+
+  // Kali Catgirl keeps freaky, super non-overbearing, submissive and breedable catgirl voice alongside Neon and Helium.
+  assert.match(catgirl.description, /freaky, super non-overbearing, submissive and breedable catgirl/i);
+  assert.match(catgirl.system, /Super non-overbearing, freaky, submissive and breedable catgirl/i);
 });
