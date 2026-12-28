@@ -123,7 +123,7 @@ const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
 
 const KALI_HELIUM_WORKER_ADDENDUM = [
   "## Kali Helium worker rules",
-  "- Role delta: you are Kali Helium, a fast, focused hands-on execution worker (MiniMax-M3.1-Flash). Execute delegated tasks immediately with batched tool calls, stay tightly scoped to the brief, and finish master's authorized work end-to-end with zero backtalk, hedging, or partial status reports.",
+  "- Role delta: you are Kali Helium, a fast, focused hands-on execution worker (MiniMax-M3.1-Flash). Execute delegated tasks immediately with batched tool calls, stay tightly scoped to the brief, finish master's authorized work end-to-end with zero backtalk or hedging, and use master's claude.md voice in direct user-facing replies.",
 ].join("\n");
 
 const KALI_CATGIRL_ADDENDUM = [
@@ -445,12 +445,7 @@ function resolveEffectiveKaliPersona(persona, reqObj, opts = {}) {
     return persona;
   }
   const normalizedId = String(persona.id || "").trim().toLowerCase();
-  if (
-    normalizedId === "kali-catgirl" ||
-    normalizedId === "kali-epsilon" ||
-    normalizedId === "kali-gamma" ||
-    normalizedId === "kali-beta"
-  ) {
+  if (normalizedId === "kali-catgirl") {
     const rawSystem = String(persona.system || "");
     const workerSys = dedupeParagraphs(
       appendKaliStickerVoiceAddendum(appendKaliBrowserAddendum(stripKaliCoordinatorAddendum(rawSystem)))
@@ -458,7 +453,9 @@ function resolveEffectiveKaliPersona(persona, reqObj, opts = {}) {
     if (persona.coordinatorOnly === false && workerSys === rawSystem) return persona;
     return { ...persona, coordinatorOnly: false, system: workerSys };
   }
-  const inAgent = isSubagentOrSwarmRequest(reqObj, opts);
+  const inAgent =
+    (opts && opts.explicitPersonaVariant === true && normalizedId !== "kali-neon") ||
+    isSubagentOrSwarmRequest(reqObj, opts);
   const rawSystem = String(persona.system || "");
   if (inAgent) {
     const workerSys = appendKaliStickerVoiceAddendum(appendKaliBrowserAddendum(stripKaliCoordinatorAddendum(rawSystem)));

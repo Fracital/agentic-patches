@@ -14865,11 +14865,11 @@ const OPENCODE_LOGO_SVG =
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
-        const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
+        const rawBaseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
         const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
         const personaEffortLabel = personaLevel && THINKING_LEVEL_LABELS[personaLevel] ? THINKING_LEVEL_LABELS[personaLevel] : "";
-        const cleanBaseLabel = personaEffortLabel ? stripRedundantThinkingSuffix(baseLabel) : baseLabel;
-        const inlineBase = [cleanBaseLabel, personaEffortLabel].filter(Boolean).join(" ");
+        const baseLabel = personaEffortLabel ? stripRedundantThinkingSuffix(rawBaseLabel) : rawBaseLabel;
+        const inlineBase = [baseLabel, personaEffortLabel].filter(Boolean).join(" ");
         const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, inlineBase, true);
         pRow.setAttribute("aria-haspopup", "menu");
         const pChev = pRow.querySelector?.('[data-agy-effort-chevron="1"]');
