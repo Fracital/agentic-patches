@@ -5352,7 +5352,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 }
 
 .agy-tab-group-name {
-  max-width: 110px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: 1.2;
@@ -5394,7 +5394,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
   gap: 4px;
   height: 24px;
   min-width: 0;
-  max-width: 132px;
+  max-width: 260px;
   padding: 0 22px 0 8px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -5405,7 +5405,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   overflow: hidden;
   -webkit-user-drag: none;
   touch-action: none;
