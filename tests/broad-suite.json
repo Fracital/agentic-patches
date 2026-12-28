@@ -21,5 +21,6 @@
   "tests/transcriptScope.test.mjs",
   "tests/mistakeLearningLoop.test.mjs",
   "tests/askUserSseResume.test.mjs",
-  "tests/askUserHoverTooltip.test.mjs"
+  "tests/askUserHoverTooltip.test.mjs",
+  "tests/askUserCustomAnswer.test.mjs"
 ]
