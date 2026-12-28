@@ -5638,13 +5638,6 @@
     addBadge("agy-acct-badge--muted", getProfileTypeLabel(profile));
     if (suspended) addBadge("agy-acct-badge--suspended", "Suspended");
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
-    if (profile.inCooldown && !suspended) {
-      const cdUntilMs = profile.cooldownUntil
-        ? Date.parse(profile.cooldownUntil)
-        : Date.now() + (Number(profile.cooldownRemainingSec) || 0) * 1000;
-      const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`);
-      stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
-    }
     meta.appendChild(badges);
     row.appendChild(meta);
 
@@ -5801,11 +5794,6 @@
       expEl.title = acct?.authExpiredReason
         ? `MiniMax token expired (${acct.authExpiredReason}). Re-authenticate this account.`
         : "MiniMax token expired (HTTP 401). Re-authenticate this account.";
-    } else if (inCooldown) {
-      const cdUntilMs = Number(acct.cooldownUntilMs);
-      const remSec = Math.max(1, Math.ceil((cdUntilMs - Date.now()) / 1000));
-      const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
-      stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -6341,12 +6329,6 @@
     };
     addBadge("agy-acct-badge--muted", providerName);
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
-    if (inCooldown) {
-      const cdUntilMs = Number(acct.cooldownUntilMs);
-      const remSec = Math.max(1, Math.ceil((cdUntilMs - Date.now()) / 1000));
-      const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
-      stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
-    }
     if (providerId === "freebuff") {
       const fbAcctUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
       if (fbAcctUsage?.accountSuspended) {

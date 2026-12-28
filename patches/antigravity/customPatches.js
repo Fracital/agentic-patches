@@ -1090,29 +1090,38 @@ function mergeAccountStatuses(remoteSt, localSt) {
     if (s === "claude" || s === "opencode") return s;
     return "antigravity";
   };
-  const disabledProfiles = new Set([
-    ...(Array.isArray(remoteSt.disabledProfiles) ? remoteSt.disabledProfiles : []),
-    ...(Array.isArray(localSt.disabledProfiles) ? localSt.disabledProfiles : []),
-  ]);
-  const disabledEmails = new Set(
-    [
-      ...(Array.isArray(remoteSt.disabledEmails) ? remoteSt.disabledEmails : []),
-      ...(Array.isArray(localSt.disabledEmails) ? localSt.disabledEmails : []),
-    ].map((e) => String(e || "").trim().toLowerCase())
+  const remoteDisabledProfiles = new Set(
+    Array.isArray(remoteSt.disabledProfiles) ? remoteSt.disabledProfiles : []
   );
+  const localDisabledProfiles = new Set(
+    Array.isArray(localSt.disabledProfiles) ? localSt.disabledProfiles : []
+  );
+  const remoteDisabledEmails = new Set(
+    (Array.isArray(remoteSt.disabledEmails) ? remoteSt.disabledEmails : []).map((e) =>
+      String(e || "").trim().toLowerCase()
+    )
+  );
+  const localDisabledEmails = new Set(
+    (Array.isArray(localSt.disabledEmails) ? localSt.disabledEmails : []).map((e) =>
+      String(e || "").trim().toLowerCase()
+    )
+  );
+  const remoteKeys = new Set();
   const keyOf = (p) => {
     const type = normalizeType(p?.authMethod || p?.type);
     const email = String(p?.email || "").trim().toLowerCase();
     const name = String(p?.name || "").trim().toLowerCase();
     return `${type}:${email || name}`;
   };
-  const isExplicitlyDisabled = (p) => {
+  const isExplicitlyDisabled = (p, isRemote) => {
     if (!p) return false;
     if (p.inPool === false) return true;
-    if (p.name && disabledProfiles.has(p.name)) return true;
+    const dProfiles = isRemote ? remoteDisabledProfiles : localDisabledProfiles;
+    const dEmails = isRemote ? remoteDisabledEmails : localDisabledEmails;
+    if (p.name && dProfiles.has(p.name)) return true;
     const type = normalizeType(p?.authMethod || p?.type);
     const email = String(p?.email || "").trim().toLowerCase();
-    if (email && email.includes("@") && disabledEmails.has(`${type}:${email}`)) return true;
+    if (email && email.includes("@") && dEmails.has(`${type}:${email}`)) return true;
     return false;
   };
   const addList = (list, isRemote) => {
@@ -1120,7 +1129,8 @@ function mergeAccountStatuses(remoteSt, localSt) {
     for (const p of list) {
       if (!p || typeof p !== "object") continue;
       const k = keyOf(p);
-      const disabled = isExplicitlyDisabled(p);
+      if (isRemote) remoteKeys.add(k);
+      const disabled = isExplicitlyDisabled(p, isRemote);
       const normalized = disabled ? { ...p, inPool: false } : { ...p };
       const prev = byKey.get(k);
       if (!prev) {
@@ -1149,9 +1159,11 @@ function mergeAccountStatuses(remoteSt, localSt) {
           (typeof prev.plan === "string" && prev.plan.trim()) ||
           (typeof normalized.plan === "string" && normalized.plan.trim()) ||
           null;
-        // Remote disabled state is authoritative so a stale local copy never resurrects a removed account.
-        if (!isRemote && prev.inPool === false) {
-          const merged = { ...normalized, ...prev, inPool: false };
+        // Remote pool state is authoritative so stale local copies neither resurrect removed accounts nor keep re-enabled ones disabled.
+        if (!isRemote && remoteKeys.has(k)) {
+          const pickNew = Boolean(pHasCreds && !prevHasCreds);
+          const merged = pickNew ? { ...prev, ...normalized } : { ...normalized, ...prev };
+          merged.inPool = prev.inPool === false ? false : (prev.inPool !== undefined ? prev.inPool : true);
           merged.nickname = mergedNickname;
           merged.plan = mergedPlan;
           byKey.set(k, merged);
@@ -1180,6 +1192,29 @@ function mergeAccountStatuses(remoteSt, localSt) {
         (!winningActive && winningEmail && String(p.email || "").trim().toLowerCase() === winningEmail));
     return { ...p, active: Boolean(matchesActive) };
   });
+  const outDisabledProfiles = new Set();
+  const outDisabledEmails = new Set();
+  const enabledProfileNames = new Set();
+  const enabledEmailKeys = new Set();
+  for (const p of mergedProfiles) {
+    if (!p || typeof p !== "object") continue;
+    const type = normalizeType(p.authMethod || p.type);
+    const email = String(p.email || "").trim().toLowerCase();
+    const ek = email && email.includes("@") ? `${type}:${email}` : null;
+    if (p.inPool === false) {
+      if (p.name) outDisabledProfiles.add(p.name);
+      if (ek) outDisabledEmails.add(ek);
+    } else {
+      if (p.name) enabledProfileNames.add(p.name);
+      if (ek) enabledEmailKeys.add(ek);
+    }
+  }
+  for (const name of remoteDisabledProfiles) {
+    if (!enabledProfileNames.has(name)) outDisabledProfiles.add(name);
+  }
+  for (const ek of remoteDisabledEmails) {
+    if (!enabledEmailKeys.has(ek)) outDisabledEmails.add(ek);
+  }
   const mergedPoolCount = mergedProfiles.filter(
     (p) => p && (p.hasCredentials || p.hasToken) && p.inPool !== false
   ).length;
@@ -1226,8 +1261,8 @@ function mergeAccountStatuses(remoteSt, localSt) {
     ...remoteSt,
     localCloudCodePort: localSt.cloudCodePort || null,
     activePlan,
-    disabledProfiles: Array.from(disabledProfiles),
-    disabledEmails: Array.from(disabledEmails),
+    disabledProfiles: Array.from(outDisabledProfiles),
+    disabledEmails: Array.from(outDisabledEmails),
     profiles: mergedProfiles,
     poolCount: mergedPoolCount,
     claudeUsage: remoteSt.claudeUsage || localSt.claudeUsage || null,

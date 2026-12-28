@@ -5760,13 +5760,47 @@ class AccountProxyManager {
     }
 
     if (Array.isArray(bundle?.disabledProfiles)) {
-      for (const name of bundle.disabledProfiles) {
-        if (typeof name === "string" && PROFILE_NAME_RE.test(name)) {
-          this.disabledProfiles.add(name);
+      const remoteDisabledProfiles = new Set(
+        bundle.disabledProfiles.filter((name) => typeof name === "string" && PROFILE_NAME_RE.test(name))
+      );
+      const hasRemoteDisabledEmails = Array.isArray(bundle?.disabledEmails);
+      const remoteDisabledEmails = hasRemoteDisabledEmails
+        ? new Set(
+            bundle.disabledEmails
+              .filter((ek) => typeof ek === "string" && ek.includes(":"))
+              .map((ek) => ek.trim().toLowerCase())
+          )
+        : null;
+      const syncedSet = new Set(extracted.syncedProfiles);
+      // Replace disabled state for profiles synced in this bundle so remote re-enables clear stale local disables.
+      for (const name of syncedSet) {
+        if (!remoteDisabledProfiles.has(name)) {
+          this.disabledProfiles.delete(name);
         }
       }
-    }
-    if (Array.isArray(bundle?.disabledEmails)) {
+      for (const name of remoteDisabledProfiles) {
+        this.disabledProfiles.add(name);
+      }
+      if (hasRemoteDisabledEmails && syncedSet.size > 0) {
+        const preDisc = discoverProfiles({
+          disabledProfiles: new Set(),
+          disabledEmails: new Set(),
+          activeProfile: this.activeProfileOverride,
+        });
+        for (const p of preDisc.profiles) {
+          if (!syncedSet.has(p.name)) continue;
+          const ek = getProfileEmailDisableKey(p);
+          if (ek && !remoteDisabledEmails.has(ek)) {
+            this.disabledEmails.delete(ek);
+          }
+        }
+      }
+      if (remoteDisabledEmails) {
+        for (const ek of remoteDisabledEmails) {
+          this.disabledEmails.add(ek);
+        }
+      }
+    } else if (Array.isArray(bundle?.disabledEmails)) {
       for (const ek of bundle.disabledEmails) {
         if (typeof ek === "string" && ek.includes(":")) {
           this.disabledEmails.add(ek.trim().toLowerCase());
