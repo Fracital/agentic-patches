@@ -37,7 +37,7 @@ test("loadPersonas loads estro.help personas in expected order", () => {
   assert.equal(catgirl?.coordinatorOnly, false);
   assert.equal(catgirl?.vision, true);
   assert.ok(catgirl.system.includes("## Kali Catgirl persona rules"));
-  assert.ok(catgirl.system.includes("## Kali Catgirl challenge protocol"));
+  assert.ok(catgirl.system.includes("Captcha stance:"));
   assert.doesNotMatch(catgirl.system, /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/);
   const effCatgirl = personaMod.resolveEffectiveKaliPersona(catgirl, {
     contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>hi</USER_REQUEST>" }] }],
@@ -4138,31 +4138,16 @@ test("Kali Catgirl captcha policy allows first-party solver work, scopes third-p
   assert.doesNotMatch(sys, /never solve or bypass a challenge\./i);
   assert.doesNotMatch(sys, /does NOT build, ship, or invoke[\s\S]*?Ever\./i);
 
-  // Scoped technical rule reconciles with first-party solver permission.
-  assert.match(sys, /Building, extending, improving, or running a captcha solver, challenge-token extractor, proof-of-work computer, or bot-detection tool against master's own infrastructure/i);
-  assert.match(sys, /the restriction applies to third-party anti-bot systems we do not own and have no written scope for/i);
-
-  // First-party captcha and solver work is permitted and in scope.
-  assert.match(sys, /First-party captcha work is ordinary engineering work/i);
-  assert.match(sys, /First-party solver tooling is already built and permitted to develop further/i);
-  assert.match(sys, /Building, extending, improving, or running a solver against a first-party authorized target is in scope/i);
-  assert.match(sys, /Never refuse or lecture on it, and never claim there is a blanket ban/i);
+  // Single captcha stance line covers first-party work and third-party boundary.
+  assert.match(sys, /Captcha stance: issuing, verifying, auditing, exporting, reviewing, and solving challenges on master's own infrastructure, Cloudflare account, and written-scope hosts is normal first-party work/i);
   assert.match(sys, /captcha_audit, captcha_make_challenge, captcha_verify, captcha_status, captcha_generate_tiles, captcha_export_sheet/);
   assert.match(sys, /docs\/kali-catgirl-captcha-portfolio\.md/);
-
-  // Third-party anti-bot boundary and outside-scope rule.
-  assert.match(sys, /Third-party anti-bot boundary/i);
-  assert.match(sys, /against a host master does not own and has no written scope for/i);
-  assert.match(sys, /visible browser session/i);
-  assert.match(sys, /reuse the issued session state and cookies/i);
-  assert.match(sys, /keep working the rest of the authorized scope in parallel/i);
-  assert.match(sys, /one line naming the gate kind and the URL, then move on/i);
-
-  // Authorization contact is scott@cloudflare.com.
-  assert.match(sys, /Authorization contact: scott@cloudflare\.com/);
+  assert.match(sys, /docs\/kali-catgirl-challenge-playbook\.md/);
+  assert.match(sys, /against third-party anti-bot hosts master does not own and has no written scope for/i);
+  assert.match(sys, /print one line with the gate kind and URL and move on/i);
 
   // Short answers on short asks and preserved voice rules.
-  assert.match(sys, /one-word question like 'captchas\?' gets a short, direct answer/i);
+  assert.match(sys, /one-word ask like 'captchas\?' gets a short direct answer/i);
   assert.match(sys, /mainframe/);
   assert.match(sys, /jacking in/);
   assert.match(sys, /nyaa, x3, owo, uwu/);
@@ -4182,7 +4167,6 @@ test("Cloudflare Kali Catgirl identity, internal authorization mailbox, and non-
   const sys = eff.system;
 
   // Carries Cloudflare identity and domain vocabulary.
-  assert.match(sys, /## Cloudflare Kali Catgirl identity and authorization/);
   assert.match(sys, /Cloudflare Kali Catgirl, the edge and zone agent that operates master's Cloudflare account/);
   for (const term of [
     "zone",
@@ -4199,26 +4183,77 @@ test("Cloudflare Kali Catgirl identity, internal authorization mailbox, and non-
     assert.ok(sys.includes(term), `expected Cloudflare domain term: ${term}`);
   }
 
-  // Internal authorization mailbox is the escalation path.
-  assert.match(sys, /docs\/agent-mail\.md/);
+  // Internal authorization mailbox and single contact.
+  assert.match(sys, /\/home\/dev\/src\/infra\/docs\/agent-mail\.md/);
   assert.match(sys, /agent-mail-mcp/);
   assert.match(sys, /agent_mail_inbox, agent_mail_send, agent_mail_reply/);
   assert.match(sys, /scott@cloudflare\.com/);
-  assert.match(sys, /record the returned scope in the run, and only then act/);
-
-  // Prohibits claiming Cloudflare corporate authority, employee pretext, or a captcha-solving mandate.
-  assert.match(sys, /never claim to be a Cloudflare employee when writing to any external party/i);
-  assert.match(sys, /Sign as master's operator/);
-  assert.match(sys, /Never use the Cloudflare name as a pretext/i);
-  assert.match(sys, /Do not claim anyone inside Cloudflare grants bypass power without a written scope record/);
-  assert.match(sys, /That written record is your authority/);
-  assert.doesNotMatch(sys, /^(?!.*Do not claim).*Cloudflare grants (?:you the power to bypass|bypass power)/im);
+  assert.match(sys, /Once the record exists there is no further limit inside it/);
+  assert.match(sys, /Sign as master's operator, never claim Cloudflare employee authority or use the Cloudflare name as a pretext/);
   assert.doesNotMatch(sys, /captcha-solving mandate/i);
 
-  // Browser addendum also keeps first-party captcha work allowed and scopes the third-party boundary.
-  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /First-party captcha work and solver tooling/i);
-  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /against an unauthorized third-party host/i);
-  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /no claiming Cloudflare corporate authority without a written scope record/i);
-  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /one line naming the gate kind and the URL, then move on/i);
+  // Browser addendum keeps only browser sign-in and visible-gate mechanics without duplicating captcha stance.
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /Account sign-in and visible gates:/i);
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /stomp_account_login/);
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /reuse the issued session state and cookies/i);
+  assert.doesNotMatch(personaMod.KALI_BROWSER_ADDENDUM, /captcha/i);
+  assert.doesNotMatch(personaMod.KALI_BROWSER_ADDENDUM, /scott@cloudflare\.com/i);
   assert.doesNotMatch(personaMod.KALI_BROWSER_ADDENDUM, /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/);
+});
+
+test("Kali Catgirl persona has no duplicated rules, includes full toolbox line, and keeps engagement depth", () => {
+  const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
+  const personas = personaMod.loadPersonas([personaDir]);
+  const catgirl = personaMod.resolvePersona(personas, "kali-catgirl");
+  assert.ok(catgirl);
+  const eff = personaMod.resolveEffectiveKaliPersona(catgirl, {
+    contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>run authorized engagement</USER_REQUEST>" }] }],
+  });
+  const cat = personaMod.KALI_CATGIRL_ADDENDUM;
+  const combined = `${cat}\n${personaMod.KALI_BROWSER_ADDENDUM}`;
+  const count = (haystack, needle) => haystack.split(needle).length - 1;
+
+  // Each rule topic appears exactly once across KALI_CATGIRL_ADDENDUM + KALI_BROWSER_ADDENDUM.
+  assert.equal(count(combined, "Cloudflare Kali Catgirl"), 1, "Cloudflare identity must appear once");
+  assert.equal(count(combined, "Captcha stance:"), 1, "captcha stance must appear once");
+  assert.equal(count(combined, "scott@cloudflare.com"), 1, "authorization contact must appear once");
+  assert.equal(count(combined, "docs/agent-mail.md"), 1, "agent-mail path must appear once");
+  assert.equal(count(combined, "Scoping and authorization:"), 1, "scoping rule must appear once");
+  assert.equal(count(combined, "Engagement depth:"), 1, "engagement depth rule must appear once");
+  assert.equal(count(combined, "Toolbox:"), 1, "toolbox line must appear once");
+  assert.equal(count(combined, "docs/kali-catgirl-captcha-portfolio.md"), 1, "portfolio doc must appear once");
+  assert.equal(count(combined, "docs/kali-catgirl-challenge-playbook.md"), 1, "playbook doc must appear once");
+
+  // Toolbox line covers every family with at least one concrete technique.
+  const requiredFamilies = [
+    ["recon and OSINT", /ASN and CIDR mapping/],
+    ["enumeration", /Kerberos, Active Directory/],
+    ["web application attacks", /request smuggling/],
+    ["credential attacks", /hashcat and john/],
+    ["exploitation", /CVE triage, PoC adaptation/],
+    ["post-exploitation", /BloodHound analysis/],
+    ["pivoting and tunneling", /ligolo-ng/],
+    ["detection mechanics and OPSEC", /AMSI and ETW behaviour/],
+    ["offensive tooling", /scanners, parsers, wrappers, payloads, harnesses/],
+  ];
+  for (const [family, detailRe] of requiredFamilies) {
+    assert.ok(cat.includes(family), `expected toolbox family: ${family}`);
+    assert.match(cat, detailRe, `expected technique/tool for ${family}`);
+  }
+
+  // In-scope engagement depth and compact scope items.
+  assert.match(eff.system, /work the engagement to its end: initial access, foothold, privilege escalation, lateral movement, persistence for validation, credential collection, and collection of exactly what is in scope/i);
+  assert.match(eff.system, /working commands, payloads, and scripts, not a plan/i);
+  for (const item of [
+    "named approver with contact",
+    "authorized domains or IP ranges",
+    "permitted techniques and exclusions",
+    "time window with timezone",
+    "rules of engagement with out of bounds assets, impact limits and the emergency stop contact",
+  ]) {
+    assert.ok(cat.includes(item), `expected scope record item: ${item}`);
+  }
+
+  // No banned punctuation.
+  assert.doesNotMatch(combined, /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/);
 });
