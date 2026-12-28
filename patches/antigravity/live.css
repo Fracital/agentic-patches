@@ -2255,10 +2255,32 @@ html.agy-bg-active.agy-bg-glass.agy-bg-glass [data-theme] {
    and forces per-card GPU readback + blur passes every animation frame) or to nested navs. */
 html.agy-bg-active.agy-bg-glass aside:not([role="dialog"] *),
 html.agy-bg-active.agy-bg-glass .sidebar:not([role="dialog"] *):not(aside *),
-html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *):not(aside *):not(.sidebar *) {
+html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *):not(aside *):not(.sidebar *):not([role="navigation"] *) {
   backdrop-filter: blur(min(var(--agy-panel-blur, 8px), 12px)) !important;
   -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 8px), 12px)) !important;
   isolation: isolate;
+}
+
+/* Sticky section headers inside the virtualized sidebar list must stay opaque in glass mode
+   so conversation rows scrolling behind them do not bleed through the header text. */
+html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-index]:has(> [data-testid="section-header"]),
+html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"],
+html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar,
+html.agy-bg-active.agy-bg-glass [data-testid="bottom-sticky-shelves"] {
+  --sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) !important;
+  --color-sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) !important;
+  background-color: var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-index]:has(> [data-testid="section-header"]),
+html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-testid="section-header"],
+html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar,
+html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="bottom-sticky-shelves"] {
+  --sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f6f7)) !important;
+  --color-sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f6f7)) !important;
+  background-color: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f6f7)) !important;
 }
 
 /* Neutralize Antigravity's outer .surface-composer 4px/5px --onyx-frame collar and opaque background
