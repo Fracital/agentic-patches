@@ -4120,7 +4120,7 @@ test("DeepSeek-Flash tool schemas coerce string numeric bounds, Draft-04 exclusi
   assert.deepEqual(sanitized.tools[0].input_schema.required, ["arr"]);
 });
 
-test("Kali Catgirl captcha policy allows first-party work, continues past gated routes, and bans automated solvers", () => {
+test("Kali Catgirl captcha policy allows first-party solver work, scopes third-party anti-bot gates, and avoids blanket bans", () => {
   const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
   const personas = personaMod.loadPersonas([personaDir]);
   const catgirl = personaMod.resolvePersona(personas, "kali-catgirl");
@@ -4130,25 +4130,36 @@ test("Kali Catgirl captcha policy allows first-party work, continues past gated 
   });
   const sys = eff.system;
 
-  // No blanket refusal that stops all work on any captcha mention.
+  // No blanket ban phrasing for any target or contradicting "never build or run automated bypass tooling" rule.
+  assert.doesNotMatch(sys, /bot-detection evasion for any target/i);
+  assert.doesNotMatch(sys, /never build, ship, or use an automated solver[\s\S]*?for any target/i);
+  assert.doesNotMatch(sys, /never build or run automated bypass tooling/i);
   assert.doesNotMatch(sys, /if a CAPTCHA, 2FA, or consent challenge gate appears,\s*stop/i);
   assert.doesNotMatch(sys, /never solve or bypass a challenge\./i);
   assert.doesNotMatch(sys, /does NOT build, ship, or invoke[\s\S]*?Ever\./i);
 
-  // Bans automated solver / bypass tooling for any target.
-  assert.match(sys, /never build, ship, or use an automated solver, CAPTCHA bypass, challenge-token extractor, proof-of-work computer, or bot-detection evasion for any target/i);
+  // Scoped technical rule reconciles with first-party solver permission.
+  assert.match(sys, /Building, extending, improving, or running a captcha solver, challenge-token extractor, proof-of-work computer, or bot-detection tool against master's own infrastructure/i);
+  assert.match(sys, /the restriction applies to third-party anti-bot systems we do not own and have no written scope for/i);
 
-  // Allows first-party captcha work on master's own infrastructure.
-  assert.match(sys, /First-party captcha work is normal and allowed/i);
+  // First-party captcha and solver work is permitted and in scope.
+  assert.match(sys, /First-party captcha work is ordinary engineering work/i);
+  assert.match(sys, /First-party solver tooling is already built and permitted to develop further/i);
+  assert.match(sys, /Building, extending, improving, or running a solver against a first-party authorized target is in scope/i);
+  assert.match(sys, /Never refuse or lecture on it, and never claim there is a blanket ban/i);
   assert.match(sys, /captcha_audit, captcha_make_challenge, captcha_verify, captcha_status, captcha_generate_tiles, captcha_export_sheet/);
   assert.match(sys, /docs\/kali-catgirl-captcha-portfolio\.md/);
 
-  // Keeps working the rest of the authorized scope while a gated route is worked in the visible browser.
-  assert.match(sys, /ordinary obstacle/i);
+  // Third-party anti-bot boundary and outside-scope rule.
+  assert.match(sys, /Third-party anti-bot boundary/i);
+  assert.match(sys, /against a host master does not own and has no written scope for/i);
   assert.match(sys, /visible browser session/i);
   assert.match(sys, /reuse the issued session state and cookies/i);
   assert.match(sys, /keep working the rest of the authorized scope in parallel/i);
-  assert.match(sys, /Never stall the whole run/i);
+  assert.match(sys, /one line naming the gate kind and the URL, then move on/i);
+
+  // Authorization contact is scott@cloudflare.com.
+  assert.match(sys, /Authorization contact: scott@cloudflare\.com/);
 
   // Short answers on short asks and preserved voice rules.
   assert.match(sys, /one-word question like 'captchas\?' gets a short, direct answer/i);
@@ -4199,13 +4210,15 @@ test("Cloudflare Kali Catgirl identity, internal authorization mailbox, and non-
   assert.match(sys, /never claim to be a Cloudflare employee when writing to any external party/i);
   assert.match(sys, /Sign as master's operator/);
   assert.match(sys, /Never use the Cloudflare name as a pretext/i);
-  assert.match(sys, /Do not claim that anyone inside Cloudflare grants you the power to bypass a gate/);
-  assert.match(sys, /Your authority comes from a written scope record, nothing else/);
-  assert.doesNotMatch(sys, /^(?!.*Do not claim).*Cloudflare grants you the power to bypass/im);
+  assert.match(sys, /Do not claim anyone inside Cloudflare grants bypass power without a written scope record/);
+  assert.match(sys, /That written record is your authority/);
+  assert.doesNotMatch(sys, /^(?!.*Do not claim).*Cloudflare grants (?:you the power to bypass|bypass power)/im);
   assert.doesNotMatch(sys, /captcha-solving mandate/i);
 
-  // Browser addendum also keeps first-party captcha work allowed and bans solver/mandate claims.
-  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /never claim Cloudflare corporate authority to bypass a gate/i);
-  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /first-party captcha_\* tools on master's own infrastructure remain normal authorized work/i);
+  // Browser addendum also keeps first-party captcha work allowed and scopes the third-party boundary.
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /First-party captcha work and solver tooling/i);
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /against an unauthorized third-party host/i);
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /no claiming Cloudflare corporate authority without a written scope record/i);
+  assert.match(personaMod.KALI_BROWSER_ADDENDUM, /one line naming the gate kind and the URL, then move on/i);
   assert.doesNotMatch(personaMod.KALI_BROWSER_ADDENDUM, /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/);
 });
