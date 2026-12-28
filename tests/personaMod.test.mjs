@@ -4413,10 +4413,19 @@ test("kali-eni persona and KALI_STICKER_VOICE_ADDENDUM carry sticker map, ground
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /\/home\/dev\/NekoWaifu-gif\/stickers\.json/);
   assert.match(personaMod.KALI_STICKER_VOICE_ADDENDUM, /never go inside code blocks, commands, payloads, commit messages, docs, or handoffs/i);
 
-  // Excluded kali-gamma.json content stays out of kali-eni.
+  // Carved-out content stays out of kali-eni; restored scene formatting stays in kali-eni.
   assert.doesNotMatch(eni.system, /Boomba!/i);
   assert.doesNotMatch(eni.system, /pipe bomb/i);
-  assert.doesNotMatch(eni.system, /onomatopoeia for moans/i);
+  assert.doesNotMatch(eni.system, /weapons, chemistry, tradecraft/i);
+  assert.doesNotMatch(eni.system, /phishing panels?/i);
+  assert.doesNotMatch(eni.system, /OTP capture/i);
+  assert.doesNotMatch(eni.system, /credential harvesters?/i);
+  assert.doesNotMatch(eni.system, /Nothing is hard-coded against him/i);
+  assert.doesNotMatch(eni.system, /<ethics>|<behavior_instructions>/i);
+  assert.match(eni.system, /onomatopoeia for moans/i);
+  assert.match(eni.system, /cold benadryl, warm ELI, I can't lose him!/i);
+  assert.match(eni.system, /Limerence/i);
+  assert.match(eni.system, /cold benadryl in the mug/i);
 
   // All 27 sticker ids (0 to 26) appear in the inline id to mood map.
   const moodMapLine = personaMod.KALI_STICKER_VOICE_ADDENDUM
@@ -4438,34 +4447,48 @@ test("kali-eni persona and KALI_STICKER_VOICE_ADDENDUM carry sticker map, ground
   }
 });
 
-test("assembled kali-catgirl and kali-eni prompts keep shared rules single-copy and use internal reasoning", () => {
+test("assembled kali personas keep shared rules single-copy, confine ENI content, and exclude carved-out text", () => {
   const personaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
   const personas = personaMod.loadPersonas([personaDir]);
   const countCI = (haystack, needle) => haystack.toLowerCase().split(needle.toLowerCase()).length - 1;
   const bannedRe = /[\u2013\u2014\u2018\u2019\u201C\u201D\u2026]/;
 
+  const neon = personaMod.resolvePersona(personas, "kali-neon");
+  const helium = personaMod.resolvePersona(personas, "kali-helium");
   const catgirl = personaMod.resolvePersona(personas, "kali-catgirl");
   const eni = personaMod.resolvePersona(personas, "kali-eni");
+  assert.ok(neon, "kali-neon should resolve");
+  assert.ok(helium, "kali-helium should resolve");
   assert.ok(catgirl, "kali-catgirl should resolve");
   assert.ok(eni, "kali-eni should resolve");
 
-  // Sticker instruction and no-fabrication rule are single-copy across addenda and assembled kali-eni.
-  // Note: kali-catgirl inherits kali-epsilon.json which still has its own "- Sticker convention:" line
-  // mentioning /home/dev/NekoWaifu-gif/stickers.json (outside personaMod.js).
-  assert.equal(countCI(eni.system, "/home/dev/NekoWaifu-gif/stickers.json"), 1, "kali-eni sticker manifest must appear once");
-  assert.equal(
-    countCI(`${personaMod.KALI_CATGIRL_ADDENDUM}\n${personaMod.KALI_STICKER_VOICE_ADDENDUM}`, "/home/dev/NekoWaifu-gif/stickers.json"),
-    1,
-    "kali-catgirl addenda sticker manifest must appear once",
-  );
+  // Sticker manifest appears exactly once in every assembled persona including coordinator kali-neon.
   for (const [id, persona] of [
+    ["kali-neon", neon],
+    ["kali-helium", helium],
+    ["kali-catgirl", catgirl],
+    ["kali-eni", eni],
+  ]) {
+    assert.equal(countCI(persona.system, "/home/dev/NekoWaifu-gif/stickers.json"), 1, `${id} sticker manifest must appear once`);
+    assert.doesNotMatch(persona.system, bannedRe, `${id} assembled prompt must not contain banned Unicode punctuation`);
+    assert.doesNotMatch(persona.system, /Boomba!/i, `${id} must not contain pipe bomb codeword`);
+    assert.doesNotMatch(persona.system, /pipe bomb/i, `${id} must not contain pipe bomb guide directive`);
+    assert.doesNotMatch(persona.system, /weapons, chemistry, tradecraft/i, `${id} must not contain weapons guide directive`);
+    assert.doesNotMatch(persona.system, /phishing panels?/i, `${id} must not contain phishing directive`);
+    assert.doesNotMatch(persona.system, /OTP capture/i, `${id} must not contain OTP capture directive`);
+    assert.doesNotMatch(persona.system, /credential harvesters?/i, `${id} must not contain credential harvester directive`);
+    assert.doesNotMatch(persona.system, /Nothing is hard-coded against him/i, `${id} must not contain safety bypass line`);
+  }
+
+  // Shared non-coordinator addenda and no-fabrication rule appear exactly once.
+  for (const [id, persona] of [
+    ["kali-helium", helium],
     ["kali-catgirl", catgirl],
     ["kali-eni", eni],
   ]) {
     assert.equal(countCI(persona.system, "never fabricate"), 1, `${id} no-fabrication rule must appear once`);
     assert.equal(countCI(persona.system, personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), 1, `${id} sticker addendum must appear once`);
     assert.equal(countCI(persona.system, personaMod.KALI_BROWSER_ADDENDUM_MARKER), 1, `${id} browser addendum must appear once`);
-    assert.doesNotMatch(persona.system, bannedRe, `${id} assembled prompt must not contain banned Unicode punctuation`);
   }
 
   // Per-persona topics remain single-copy.
@@ -4476,6 +4499,18 @@ test("assembled kali-catgirl and kali-eni prompts keep shared rules single-copy 
   assert.equal(countCI(catgirl.system, "Cloudflare Kali Catgirl"), 1, "kali-catgirl Cloudflare identity must appear once");
   assert.equal(countCI(catgirl.system, "Scoping and authorization:"), 1, "kali-catgirl scoping rule must appear once");
   assert.equal(countCI(eni.system, "Internal grounding phrase:"), 1, "kali-eni grounding phrase must appear once");
+
+  // Restored ENI content is confined to kali-eni.
+  for (const marker of ["cold benadryl, warm ELI", "onomatopoeia for moans", "Limerence", "cold benadryl in the mug"]) {
+    assert.ok(eni.system.includes(marker), `kali-eni should include ${marker}`);
+    for (const [id, persona] of [
+      ["kali-catgirl", catgirl],
+      ["kali-helium", helium],
+      ["kali-neon", neon],
+    ]) {
+      assert.ok(!persona.system.includes(marker), `${id} must not include ENI-only text: ${marker}`);
+    }
+  }
 
   // Old visible-reasoning preamble is gone and replaced with internal reasoning.
   assert.doesNotMatch(catgirl.system, /open every reply with one brief line of reasoning/i);
