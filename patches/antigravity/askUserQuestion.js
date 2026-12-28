@@ -1799,10 +1799,22 @@
         const currentCid = getActiveCid();
         if (myGen !== pollGeneration || !pollTimer || !currentCid || currentCid !== activeCid || activePickerEl) return;
         const list = Array.isArray(data?.pending) ? data.pending : [];
+        let persistedEntries = null;
+        const hasPersistedAnswer = (cid, qid) => {
+          if (!cid || !qid) return false;
+          if (persistedEntries === null) {
+            try { persistedEntries = loadTranscriptEntries(cid); } catch { persistedEntries = []; }
+          }
+          return Array.isArray(persistedEntries) && persistedEntries.some((e) => e && e.id === qid && e.kind === ANSWER_ENTRY_KIND);
+        };
         const next = list.find((item) => {
           if (!item || !item.id || completedQuestionIds.has(item.id)) return false;
           const itemCid = normPickerConvId(item.conversationId);
           if (!itemCid || itemCid !== currentCid) return false;
+          if (hasPersistedAnswer(currentCid, item.id)) {
+            markCompletedQuestionId(item.id);
+            return false;
+          }
           return true;
         });
         if (!next) return;
@@ -1892,7 +1904,6 @@
   function stopAskUserPolling() {
     pollGeneration += 1;
     pollInFlight = false;
-    completedQuestionIds.clear();
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

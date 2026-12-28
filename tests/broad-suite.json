@@ -22,5 +22,6 @@
   "tests/mistakeLearningLoop.test.mjs",
   "tests/askUserSseResume.test.mjs",
   "tests/askUserHoverTooltip.test.mjs",
-  "tests/askUserCustomAnswer.test.mjs"
+  "tests/askUserCustomAnswer.test.mjs",
+  "tests/askUserNoReask.test.mjs"
 ]
