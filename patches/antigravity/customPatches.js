@@ -2868,7 +2868,9 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
       if (dest && remoteBundleMissingProviders(remoteBundle)) {
         triggerHeadlessSshBundleFallback(hostId, dest);
       }
-      if (pushLocal && typeof localMgr.exportCredentialBundle === "function") {
+      const allowPushLocal =
+        pushLocal && localMgr.getAgenticConfig?.()?.remoteSync?.pushLocal === true;
+      if (allowPushLocal && typeof localMgr.exportCredentialBundle === "function") {
         try {
           const localBundle = localMgr.exportCredentialBundle();
           const mergedBundle = mergeCredentialBundles(remoteBundle, localBundle);

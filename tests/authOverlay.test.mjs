@@ -536,3 +536,38 @@ test("accountProxy handleTabComplete falls back to connected fast provider when 
     personaMod.handleMinimaxProxyRequest = origHandleMinimax;
   }
 });
+
+test("live.css and live.js hide and unblur modal-backdrop when suppressing auth overlays", () => {
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+  const js = fs.readFileSync(LIVE_JS_PATH, "utf8");
+
+  assert.match(
+    css,
+    /\[data-agy-nonblocking-auth="1"\]\s*\{[^}]*backdrop-filter:\s*none\s*!important/s
+  );
+  assert.match(
+    css,
+    /\[data-agy-nonblocking-auth="1"\]\s*\{[^}]*-webkit-backdrop-filter:\s*none\s*!important/s
+  );
+  assert.match(css, /\[data-testid="modal-backdrop"\]:has\(~\s*\[data-agy-hidden-auth-overlay="1"\]\)/);
+  assert.match(css, /\[data-agy-hidden-auth-backdrop="1"\]/);
+
+  assert.match(js, /data-agy-hidden-auth-backdrop/);
+  assert.match(js, /hasVisibleModalDialog/);
+  assert.match(js, /isBlurModalBackdrop/);
+});
+
+test("live.js prevents duplicate Darcy Reed rows on Settings search and exposes Account Sync Server without cross-server push", () => {
+  const js = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const cpSrc = fs.readFileSync(path.join(ROOT, "patches", "antigravity", "customPatches.js"), "utf8");
+
+  assert.match(js, /btn\.dataset\?\.agyDecoupledCornerAccount === "1"/);
+  assert.match(js, /btn\.querySelector\?\.\("\.agy-darcy-inline-avatar"\)/);
+  assert.match(js, /function applyClonedNavLabelAndIcon\([\s\S]*?\.agy-darcy-inline-avatar/);
+  assert.match(js, /function syncInjectedSettingsTabsSearchFilter\(/);
+  assert.match(js, /Account Sync Server/);
+  assert.match(js, /Switch server \(save only\)/);
+  assert.match(js, /Switch to local only/);
+  assert.doesNotMatch(js, /if\s*\(isSetupModal\)\s*\{\s*container\.appendChild\(srcCard\);/);
+  assert.match(cpSrc, /localMgr\.getAgenticConfig\?\.\(\)\?\.remoteSync\?\.pushLocal === true/);
+});

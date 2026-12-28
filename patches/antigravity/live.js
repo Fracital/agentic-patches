@@ -2857,6 +2857,8 @@
           } else if (
             (btnTxt === "account" || btnTxt === "? account") &&
             !btn.closest("[data-agy-accounts-nav]") &&
+            btn.getAttribute?.("data-agy-injected-tab") !== "1" &&
+            !btn.closest?.(`#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}`) &&
             !btn.querySelector(".agy-darcy-inline-avatar")
           ) {
             // Only rewrite the bottom-left Settings sidebar Account button, not section headings.
@@ -9256,6 +9258,19 @@
     const srcCard = document.createElement("div");
     srcCard.className = "agy-card";
 
+    const srcHeader = document.createElement("div");
+    srcHeader.style.cssText = "display:flex;flex-direction:column;gap:2px;margin-bottom:8px;";
+    const srcTitle = document.createElement("div");
+    srcTitle.className = "agy-card-title";
+    srcTitle.textContent = "Account Sync Server";
+    const srcSub = document.createElement("div");
+    srcSub.className = "agy-card-sub";
+    srcSub.textContent =
+      "Switch which server this instance syncs with, or run locally to add accounts to this instance without transferring them between servers.";
+    srcHeader.appendChild(srcTitle);
+    srcHeader.appendChild(srcSub);
+    srcCard.appendChild(srcHeader);
+
     const seg = document.createElement("div");
     seg.className = "agy-seg-tabs";
     const remoteBtn = document.createElement("button");
@@ -9331,6 +9346,18 @@
         grid.appendChild(fPort);
         bodyArea.appendChild(grid);
 
+        const pushRow = document.createElement("label");
+        pushRow.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12px;opacity:0.9;cursor:pointer;";
+        const pushLocalCb = document.createElement("input");
+        pushLocalCb.type = "checkbox";
+        pushLocalCb.checked = cfg.remoteSync?.pushLocal === true;
+        const pushLocalTxt = document.createElement("span");
+        pushLocalTxt.textContent =
+          "Allow pushing local accounts to this server (off by default so accounts do not transfer between servers)";
+        pushRow.appendChild(pushLocalCb);
+        pushRow.appendChild(pushLocalTxt);
+        bodyArea.appendChild(pushRow);
+
         if (cfg.remoteSync?.lastSyncAt) {
           statusLine.textContent = `Last synced: ${new Date(cfg.remoteSync.lastSyncAt).toLocaleString()}`;
         } else if (cfg.remoteSync?.lastError) {
@@ -9341,6 +9368,45 @@
 
         const btnRow = document.createElement("div");
         btnRow.className = "agy-btn-row";
+
+        const saveServerBtn = document.createElement("button");
+        saveServerBtn.type = "button";
+        saveServerBtn.className = "agy-btn-secondary";
+        saveServerBtn.textContent = "Switch server (save only)";
+        saveServerBtn.addEventListener("click", async () => {
+          const nextHost = iHost.value.trim();
+          if (!nextHost) {
+            statusLine.textContent = "Enter an SSH host first.";
+            return;
+          }
+          if (typeof window.agyAccountBridge?.saveConfig !== "function") {
+            statusLine.textContent = "Restart Antigravity once to switch sync server.";
+            return;
+          }
+          saveServerBtn.disabled = true;
+          try {
+            await window.agyAccountBridge.saveConfig({
+              accountMode: "remote",
+              remoteSync: {
+                ...cfg.remoteSync,
+                enabled: true,
+                host: nextHost,
+                user: iUser.value.trim(),
+                sshPort: Number(iPort.value) || 22,
+                pushLocal: Boolean(pushLocalCb.checked),
+              },
+            });
+            await refreshConfigAndIdentity();
+            statusLine.textContent = `Switched sync server to ${nextHost} (no accounts transferred).`;
+            if (onDone) onDone();
+          } catch (err) {
+            statusLine.textContent = `Failed to switch server: ${err?.message || err}`;
+          } finally {
+            saveServerBtn.disabled = false;
+          }
+        });
+        btnRow.appendChild(saveServerBtn);
+
         const syncBtn = document.createElement("button");
         syncBtn.type = "button";
         syncBtn.className = "agy-btn-primary";
@@ -9359,6 +9425,7 @@
               sshPort: Number(iPort.value) || 22,
               enabled: true,
               syncClaude: true,
+              pushLocal: Boolean(pushLocalCb.checked),
             });
             latestStatus = res.status;
             usageFetchedAt = 0;
@@ -9394,7 +9461,7 @@
       } else {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
-        desc.textContent = "Snapshot your current Antigravity login as a switchable local profile without overwriting chats.";
+        desc.textContent = "Keep this instance local so you can add accounts directly without syncing or transferring from another server.";
         bodyArea.appendChild(desc);
 
         const fName = document.createElement("div");
@@ -9437,42 +9504,37 @@
         });
         btnRow.appendChild(saveBtn);
 
-        const signInBtn = document.createElement("button");
-        signInBtn.type = "button";
-        signInBtn.className = "agy-btn-secondary";
-        signInBtn.textContent = "Sync from devbox";
-        signInBtn.addEventListener("click", async () => {
-          signInBtn.disabled = true;
+        const localOnlyBtn = document.createElement("button");
+        localOnlyBtn.type = "button";
+        localOnlyBtn.className = "agy-btn-secondary";
+        localOnlyBtn.textContent = "Switch to local only";
+        localOnlyBtn.addEventListener("click", async () => {
+          localOnlyBtn.disabled = true;
           try {
-            if (typeof window.agyAccountBridge?.syncRemote === "function") {
-              latestStatus = await window.agyAccountBridge.syncRemote();
-              usageFetchedAt = 0;
-              void refreshUsage(true);
-              if (isSetupModal) closeSetupModal();
+            if (typeof window.agyAccountBridge?.saveConfig === "function") {
+              await window.agyAccountBridge.saveConfig({
+                accountMode: "local",
+                remoteSync: {
+                  ...cfg.remoteSync,
+                  enabled: false,
+                  pushLocal: false,
+                },
+              });
+              await refreshConfigAndIdentity();
+              statusLine.textContent = "Switched to local only (server sync disabled).";
             }
+            if (isSetupModal) {
+              setupDismissed = true;
+              closeSetupModal();
+            }
+            if (onDone) onDone();
           } catch (err) {
-            statusLine.textContent = err?.message || "Sync failed";
+            statusLine.textContent = err?.message || "Failed to switch to local mode";
           } finally {
-            signInBtn.disabled = false;
+            localOnlyBtn.disabled = false;
           }
         });
-        btnRow.appendChild(signInBtn);
-
-        if (isSetupModal) {
-          const localOnlyBtn = document.createElement("button");
-          localOnlyBtn.type = "button";
-          localOnlyBtn.className = "agy-btn-secondary";
-          localOnlyBtn.textContent = "Use local mode";
-          localOnlyBtn.addEventListener("click", async () => {
-            if (typeof window.agyAccountBridge?.saveConfig === "function") {
-              await window.agyAccountBridge.saveConfig({ accountMode: "local" });
-              await refreshConfigAndIdentity();
-            }
-            setupDismissed = true;
-            closeSetupModal();
-          });
-          btnRow.appendChild(localOnlyBtn);
-        }
+        btnRow.appendChild(localOnlyBtn);
 
         bodyArea.appendChild(btnRow);
         bodyArea.appendChild(statusLine);
@@ -9489,9 +9551,7 @@
     });
     renderModeForm();
 
-    if (isSetupModal) {
-      container.appendChild(srcCard);
-    }
+    container.appendChild(srcCard);
     return container;
   }
 
@@ -9567,6 +9627,23 @@
   function applyClonedNavLabelAndIcon(btn, labelText, svgInnerHtml) {
     if (!btn) return;
     btn.removeAttribute?.("data-testid");
+    for (const av of btn.querySelectorAll?.(".agy-darcy-inline-avatar") || []) {
+      av.remove();
+    }
+    for (const attr of [
+      "data-agy-decoupled-corner-account",
+      "data-agy-masked-name",
+      "data-agy-masked-email",
+      "data-agy-orig-name",
+      "data-agy-orig-text",
+      "data-agy-name-el",
+      "data-agy-text-col",
+    ]) {
+      btn.removeAttribute?.(attr);
+      for (const child of btn.querySelectorAll?.(`[${attr}]`) || []) {
+        child.removeAttribute?.(attr);
+      }
+    }
     let replacedText = false;
     const spans = btn.querySelectorAll ? btn.querySelectorAll("span") : [];
     for (const span of spans) {
@@ -9622,6 +9699,7 @@
 
     const existingSvg = btn.querySelector?.("svg");
     if (existingSvg) {
+      existingSvg.style?.removeProperty?.("display");
       existingSvg.setAttribute("viewBox", "0 0 24 24");
       existingSvg.setAttribute("fill", "none");
       existingSvg.setAttribute("stroke", "currentColor");
@@ -9655,6 +9733,10 @@
         btn.id === SETTINGS_TAB_ID ||
         btn.id === SETTINGS_MODS_TAB_ID ||
         btn.id === SETTINGS_MM_TAB_ID ||
+        btn.id === SETTINGS_COS_TAB_ID ||
+        btn.dataset?.agyDecoupledCornerAccount === "1" ||
+        btn.getAttribute?.("data-agy-injected-tab") === "1" ||
+        btn.querySelector?.(".agy-darcy-inline-avatar") ||
         btn.closest(
           `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`
         )
@@ -19242,13 +19324,21 @@ html.agy-custom-theme-active .agy-btn-primary {
               modsSearchQuery = nextQ;
               if (!nextQ) applyModsSearchFilter("", { fromSidebar: true });
             }
+            if (typeof syncInjectedSettingsTabsSearchFilter === "function") {
+              syncInjectedSettingsTabsSearchFilter(nextQ);
+            }
           };
           inp.addEventListener("input", syncSidebarModsSearch);
           inp.addEventListener("search", syncSidebarModsSearch);
           inp.addEventListener("keydown", (ev) => {
-            if (ev.key === "Escape" && modsTabActive) {
-              modsSearchQuery = "";
-              applyModsSearchFilter("", { fromSidebar: true });
+            if (ev.key === "Escape") {
+              if (modsTabActive) {
+                modsSearchQuery = "";
+                applyModsSearchFilter("", { fromSidebar: true });
+              }
+              if (typeof syncInjectedSettingsTabsSearchFilter === "function") {
+                syncInjectedSettingsTabsSearchFilter("");
+              }
             }
           });
         }
@@ -21454,6 +21544,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     tabBtn.removeAttribute("data-active");
     tabBtn.removeAttribute("data-agy-bound-tab-reset");
     tabBtn.setAttribute("data-agy-tab-active", accountsTabActive ? "true" : "false");
+    tabBtn.setAttribute("data-agy-injected-tab", "1");
+    tabBtn.setAttribute("data-agy-tab-keywords", "accounts sync server ssh remote login oauth");
 
     // Replace the cloned label text and icon in-place so exact typography/padding/alignment is preserved.
     applyClonedNavLabelAndIcon(
@@ -21466,6 +21558,27 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
 
     return { itemNode: clonedItem, tabBtn };
+  }
+
+  function syncInjectedSettingsTabsSearchFilter(explicitQuery) {
+    let rawQ = typeof explicitQuery === "string" ? explicitQuery : "";
+    if (typeof explicitQuery !== "string") {
+      const inp = document.querySelector?.(
+        "input[data-settings-search='true'], input[data-testid='settings-search-input'], [data-agy-role='settings-search'] > input"
+      );
+      rawQ = inp && "value" in inp ? String(inp.value || "") : "";
+    }
+    const q = rawQ.trim().toLowerCase();
+    for (const tabId of [SETTINGS_TAB_ID, SETTINGS_MODS_TAB_ID, SETTINGS_MM_TAB_ID, SETTINGS_COS_TAB_ID]) {
+      const btn = document.getElementById(tabId);
+      if (!(btn instanceof HTMLElement)) continue;
+      const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "").toLowerCase();
+      const matched = !q || keywords.includes(q);
+      const wrap = btn.closest("[data-agy-tab-wrapper='1']") || btn;
+      if (wrap instanceof HTMLElement) {
+        wrap.style.display = matched ? "" : "none";
+      }
+    }
   }
 
   function ensureSettingsAccountsTab(allowFullDocScan = true) {
@@ -21540,6 +21653,8 @@ html.agy-custom-theme-active .agy-btn-primary {
           : modsItemNode.querySelector("button, [role='tab'], a, [role='button']") || modsItemNode;
       modsBtn.id = SETTINGS_MODS_TAB_ID;
       modsBtn.setAttribute("data-agy-tab-active", modsTabActive ? "true" : "false");
+      modsBtn.setAttribute("data-agy-injected-tab", "1");
+      modsBtn.setAttribute("data-agy-tab-keywords", "mods patches themes");
       modsBtn.removeAttribute("aria-current");
       modsBtn.setAttribute("aria-selected", "false");
       modsBtn.classList.remove("is-active");
@@ -21595,6 +21710,8 @@ html.agy-custom-theme-active .agy-btn-primary {
           : mmItemNode.querySelector("button, [role='tab'], a, [role='button']") || mmItemNode;
       mmBtn.id = SETTINGS_MM_TAB_ID;
       mmBtn.setAttribute("data-agy-tab-active", mmTabActive ? "true" : "false");
+      mmBtn.setAttribute("data-agy-injected-tab", "1");
+      mmBtn.setAttribute("data-agy-tab-keywords", "multi-monitor monitors display");
       mmBtn.removeAttribute("aria-current");
       mmBtn.setAttribute("aria-selected", "false");
       mmBtn.classList.remove("is-active");
@@ -21641,6 +21758,8 @@ html.agy-custom-theme-active .agy-btn-primary {
           : cosItemNode.querySelector("button, [role='tab'], a, [role='button']") || cosItemNode;
       cosBtn.id = SETTINGS_COS_TAB_ID;
       cosBtn.setAttribute("data-agy-tab-active", cosTabActive ? "true" : "false");
+      cosBtn.setAttribute("data-agy-injected-tab", "1");
+      cosBtn.setAttribute("data-agy-tab-keywords", "cos chatgpt");
       cosBtn.removeAttribute("aria-current");
       cosBtn.setAttribute("aria-selected", "false");
       cosBtn.classList.remove("is-active");
@@ -21691,6 +21810,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (mountedAccountsTab) {
       mountedAccountsTab.setAttribute("data-agy-tab-active", accountsTabActive ? "true" : "false");
     }
+    syncInjectedSettingsTabsSearchFilter();
 
     const handleNativeSettingsTabClick = (clickedBtn) => {
       lastClickedSettingsTab = (clickedBtn.textContent || "").trim().toLowerCase();
@@ -23098,6 +23218,48 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
     }
+    function isElementVisibleForModal(node) {
+      if (!(node instanceof HTMLElement)) return false;
+      if (node.getAttribute("data-agy-hidden-auth-overlay") === "1") return false;
+      try {
+        const cs = window.getComputedStyle(node);
+        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) {
+          return false;
+        }
+      } catch {}
+      return true;
+    }
+
+    function hasVisibleModalDialog(container) {
+      if (!(container instanceof HTMLElement)) return false;
+      const dialogs = container.querySelectorAll('[data-modal-shell], [role="dialog"], [role="alertdialog"]');
+      for (const dlg of dialogs) {
+        if (isOwnPatchElement(dlg)) continue;
+        if (isElementVisibleForModal(dlg)) return true;
+      }
+      return false;
+    }
+
+    function isBlurModalBackdrop(node) {
+      if (!(node instanceof HTMLElement) || isOwnPatchElement(node)) return false;
+      if (node.querySelector?.(PROTECTED_UI_SEL)) return false;
+      if (node.getAttribute("data-testid") === "modal-backdrop") return true;
+      try {
+        const cs = window.getComputedStyle(node);
+        if (!cs || cs.position !== "fixed") return false;
+        const bf = String(cs.backdropFilter || cs.webkitBackdropFilter || "");
+        if (bf && bf !== "none") return true;
+      } catch {}
+      return false;
+    }
+
+    function hideAuthBackdrop(node) {
+      if (!(node instanceof HTMLElement)) return;
+      node.removeAttribute("data-agy-nonblocking-auth");
+      node.style.setProperty("display", "none", "important");
+      node.setAttribute("data-agy-hidden-auth-backdrop", "1");
+    }
+
     for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-auth-overlay="1"]')) {
       if (!(hiddenEl instanceof HTMLElement)) continue;
       if (
@@ -23109,9 +23271,19 @@ html.agy-custom-theme-active .agy-btn-primary {
         hiddenEl.removeAttribute("data-agy-hidden-auth-overlay");
       }
     }
+    for (const hiddenBd of document.querySelectorAll('[data-agy-hidden-auth-backdrop="1"]')) {
+      if (!(hiddenBd instanceof HTMLElement)) continue;
+      if (!shouldSuppressAuthOverlay || hasVisibleModalDialog(hiddenBd.parentElement)) {
+        hiddenBd.style.removeProperty("display");
+        hiddenBd.removeAttribute("data-agy-hidden-auth-backdrop");
+      }
+    }
     for (const nbEl of document.querySelectorAll('[data-agy-nonblocking-auth="1"]')) {
       if (!(nbEl instanceof HTMLElement)) continue;
-      if (shouldSuppressAuthOverlay || !isAuthInterstitialText(nbEl.textContent)) {
+      if (
+        shouldSuppressAuthOverlay ||
+        (nbEl.getAttribute("data-testid") !== "modal-backdrop" && !isAuthInterstitialText(nbEl.textContent))
+      ) {
         nbEl.removeAttribute("data-agy-nonblocking-auth");
       }
     }
@@ -23128,23 +23300,28 @@ html.agy-custom-theme-active .agy-btn-primary {
         el.style.setProperty("display", "none", "important");
         el.setAttribute("data-agy-hidden-auth-overlay", "1");
         const parent = el.parentElement;
-        if (
-          parent instanceof HTMLElement &&
-          parent !== document.body &&
-          parent !== document.documentElement &&
-          parent.getAttribute("data-agy-hidden-auth-overlay") !== "1" &&
-          !isOwnPatchElement(parent) &&
-          !parent.querySelector?.(PROTECTED_UI_SEL) &&
-          parent.children.length <= 2
-        ) {
-          try {
-            const ps = window.getComputedStyle(parent);
-            if (ps && ps.position === "fixed") {
-              parent.removeAttribute("data-agy-nonblocking-auth");
-              parent.style.setProperty("display", "none", "important");
-              parent.setAttribute("data-agy-hidden-auth-overlay", "1");
+        if (parent instanceof HTMLElement && parent !== document.body && parent !== document.documentElement) {
+          for (const sibling of parent.children) {
+            if (sibling === el || !(sibling instanceof HTMLElement)) continue;
+            if (isBlurModalBackdrop(sibling)) {
+              hideAuthBackdrop(sibling);
             }
-          } catch {}
+          }
+          if (
+            parent.getAttribute("data-agy-hidden-auth-overlay") !== "1" &&
+            !isOwnPatchElement(parent) &&
+            !parent.querySelector?.(PROTECTED_UI_SEL) &&
+            parent.children.length <= 2
+          ) {
+            try {
+              const ps = window.getComputedStyle(parent);
+              if (ps && ps.position === "fixed") {
+                parent.removeAttribute("data-agy-nonblocking-auth");
+                parent.style.setProperty("display", "none", "important");
+                parent.setAttribute("data-agy-hidden-auth-overlay", "1");
+              }
+            } catch {}
+          }
         }
       } else {
         // Legitimate sign-in prompt: keep its backdrop non-blocking so the IDE remains usable behind it.
@@ -23159,6 +23336,23 @@ html.agy-custom-theme-active .agy-btn-primary {
         ) {
           backdrop.setAttribute("data-agy-nonblocking-auth", "1");
         }
+        const siblingParent = backdrop instanceof HTMLElement ? backdrop.parentElement : el.parentElement;
+        if (siblingParent instanceof HTMLElement) {
+          for (const sibling of siblingParent.children) {
+            if (!(sibling instanceof HTMLElement) || isOwnPatchElement(sibling)) continue;
+            if (sibling.getAttribute("data-testid") === "modal-backdrop") {
+              sibling.setAttribute("data-agy-nonblocking-auth", "1");
+            }
+          }
+        }
+      }
+    }
+    for (const modalBackdrop of document.querySelectorAll('[data-testid="modal-backdrop"]')) {
+      if (!(modalBackdrop instanceof HTMLElement) || isOwnPatchElement(modalBackdrop)) continue;
+      if (modalBackdrop.getAttribute("data-agy-hidden-auth-backdrop") === "1") continue;
+      if (!isElementVisibleForModal(modalBackdrop)) continue;
+      if (!hasVisibleModalDialog(modalBackdrop.parentElement)) {
+        hideAuthBackdrop(modalBackdrop);
       }
     }
   }

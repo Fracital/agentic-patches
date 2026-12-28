@@ -2307,6 +2307,7 @@ const DEFAULT_AGENTIC_CONFIG = {
     sshPort: 22,
     intervalSec: 300,
     syncClaude: true,
+    pushLocal: false,
     lastSyncAt: null,
     lastError: null,
   },

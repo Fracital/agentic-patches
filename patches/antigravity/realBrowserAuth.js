@@ -467,6 +467,32 @@ function terminateChildProcess(child, graceMs = DEFAULT_KILL_GRACE_MS) {
 }
 
 /**
+ * Open a URL in the OS default browser as a non-blocking handoff fallback
+ * when an isolated Chrome launch fails or no Chrome binary is installed.
+ */
+function openUrlInSystemDefaultBrowser(url) {
+  let child;
+  if (process.platform === "darwin") {
+    child = spawn("open", [url], { stdio: "ignore", detached: true });
+  } else if (process.platform === "win32") {
+    child = spawn("cmd.exe", ["/c", "start", "", url], {
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+    });
+  } else {
+    child = spawn("xdg-open", [url], { stdio: "ignore", detached: true });
+  }
+  child.on("error", () => {});
+  if (typeof child.unref === "function") child.unref();
+  return {
+    child,
+    fallback: true,
+    close: async () => {},
+  };
+}
+
+/**
  * Open a URL in a real Chrome/Chromium or Patchright browser with an isolated
  * profile and without automation flags.
  */
@@ -871,19 +897,76 @@ async function runGoogleOAuthLoopback(opts = {}) {
           if (typeof opts.openUrl === "function") {
             opts.openUrl(fullAuthUrl, redirectUri);
           } else {
-            browserHandle = openUrlInRealBrowser(fullAuthUrl, {
-              browserPath: opts.browserPath,
-              profileDir: opts.profileDir,
-              provider: opts.provider || "antigravity",
-              enableCdp: false,
-            });
-            browserHandle.child.once("exit", () => {
-              if (!settled) {
+            const launchReal =
+              typeof opts.openInRealBrowser === "function" ? opts.openInRealBrowser : openUrlInRealBrowser;
+            const launchSystem =
+              typeof opts.openSystemBrowser === "function" ? opts.openSystemBrowser : openUrlInSystemDefaultBrowser;
+            const handoffGraceMs = Number.isFinite(Number(opts.handoffGraceMs)) ? Number(opts.handoffGraceMs) : 4000;
+            const exitGraceMs = Number.isFinite(Number(opts.exitGraceMs)) ? Number(opts.exitGraceMs) : 1500;
+            let fellBackToSystem = false;
+
+            const trySystemFallback = (reasonErr) => {
+              if (fellBackToSystem || opts.browserPath) return false;
+              fellBackToSystem = true;
+              try {
+                launchSystem(fullAuthUrl);
+                return true;
+              } catch (fallbackErr) {
+                const detail = reasonErr ? ` (${reasonErr.message})` : "";
+                finish(new Error(`Failed to open browser for Google OAuth${detail}: ${fallbackErr.message}`));
+                return false;
+              }
+            };
+
+            try {
+              browserHandle = launchReal(fullAuthUrl, {
+                browserPath: opts.browserPath,
+                profileDir: opts.profileDir,
+                provider: opts.provider || "antigravity",
+                enableCdp: false,
+              });
+            } catch (launchErr) {
+              if (!trySystemFallback(launchErr)) {
+                if (fellBackToSystem) return;
+                finish(launchErr);
+              }
+              return;
+            }
+
+            const launchedAt = Date.now();
+            let stderrBuf = "";
+            if (browserHandle?.child?.stderr && typeof browserHandle.child.stderr.on === "function") {
+              browserHandle.child.stderr.on("data", (chunk) => {
+                const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+                stderrBuf = (stderrBuf + text).slice(-2048);
+              });
+            }
+
+            if (browserHandle?.child && typeof browserHandle.child.once === "function") {
+              browserHandle.child.once("exit", (code, signal) => {
+                if (settled) return;
+                const elapsedMs = Date.now() - launchedAt;
+                if (code === 0 && !signal && elapsedMs < handoffGraceMs) {
+                  // On macOS (or when a browser already owns the profile), the launcher hands off the URL and exits 0 immediately.
+                  browserHandle = null;
+                  return;
+                }
+                if ((code !== 0 || signal) && elapsedMs < handoffGraceMs) {
+                  browserHandle = null;
+                  const stderrNote = stderrBuf.trim() ? `: ${stderrBuf.trim().slice(0, 300)}` : "";
+                  const exitErr = new Error(
+                    `Browser exited immediately (${signal || `code ${code}`})${stderrNote}`
+                  );
+                  if (!trySystemFallback(exitErr) && !fellBackToSystem) {
+                    finish(exitErr);
+                  }
+                  return;
+                }
                 exitGraceTimer = setTimeout(() => {
                   finish(new Error("Browser closed before Google OAuth completed"));
-                }, 1500);
-              }
-            });
+                }, exitGraceMs);
+              });
+            }
           }
         } catch (err) {
           finish(err);
@@ -2063,6 +2146,7 @@ module.exports = {
   resolveBrowserAuthProfileDir,
   buildChromeLaunchArgs,
   buildChromeCdpArgs,
+  openUrlInSystemDefaultBrowser,
   openUrlInRealBrowser,
   probeCdpEndpoint,
   ensureProviderBrowserSession,

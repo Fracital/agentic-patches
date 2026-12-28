@@ -545,3 +545,156 @@ test("detectBrowserBinary and buildChromeCdpArgs configure real browser launch s
   const detected = detectBrowserBinary();
   assert.ok(detected === null || (typeof detected === "string" && detected.length > 0));
 });
+
+async function startMockOAuthServer(httpMod) {
+  const server = httpMod.createServer((req, res) => {
+    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (reqUrl.pathname === "/token") {
+      res.end(
+        JSON.stringify({
+          access_token: "mock-access-token",
+          refresh_token: "mock-refresh-token",
+          expires_in: 3600,
+        })
+      );
+      return;
+    }
+    if (reqUrl.pathname === "/userinfo") {
+      res.end(JSON.stringify({ email: "snoot@example.com" }));
+      return;
+    }
+    res.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test("runGoogleOAuthLoopback waits for callback after immediate exit code 0 handoff", async () => {
+  const { EventEmitter } = await import("node:events");
+  const httpMod = await import("node:http");
+  const mock = await startMockOAuthServer(httpMod);
+  let callbackStatus = 0;
+  try {
+    await assert.rejects(
+      () =>
+        browserAuth.runGoogleOAuthLoopback({
+          clientId: "test-client",
+          clientSecret: "test-secret",
+          tokenUrl: `${mock.baseUrl}/token`,
+          userInfoUrl: `${mock.baseUrl}/userinfo`,
+          timeoutMs: 3000,
+          handoffGraceMs: 4000,
+          exitGraceMs: 50,
+          openInRealBrowser: (authUrl) => {
+            const u = new URL(authUrl);
+            const redirectUri = u.searchParams.get("redirect_uri");
+            const state = u.searchParams.get("state");
+            const child = new EventEmitter();
+            child.stderr = new EventEmitter();
+            setTimeout(() => child.emit("exit", 0, null), 10);
+            setTimeout(() => {
+              httpMod.get(`${redirectUri}?code=ok-code&state=${encodeURIComponent(state)}`, (r) => {
+                callbackStatus = r.statusCode || 0;
+                r.resume();
+              });
+            }, 120);
+            return { child, close: async () => {} };
+          },
+          openSystemBrowser: () => {
+            throw new Error("should not fall back on exit code 0 handoff");
+          },
+        }),
+      (err) => {
+        // Reaching the HTTPS token exchange (instead of aborting on browser exit) confirms handoff succeeded.
+        assert.doesNotMatch(err.message, /Browser closed before Google OAuth completed/);
+        assert.match(err.message, /EPROTO|wrong version number/);
+        return true;
+      }
+    );
+    assert.equal(callbackStatus, 200);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("runGoogleOAuthLoopback falls back to system browser on immediate non-zero exit", async () => {
+  const { EventEmitter } = await import("node:events");
+  const httpMod = await import("node:http");
+  const mock = await startMockOAuthServer(httpMod);
+  let fallbackCalls = 0;
+  let callbackStatus = 0;
+  try {
+    await assert.rejects(
+      () =>
+        browserAuth.runGoogleOAuthLoopback({
+          clientId: "test-client",
+          clientSecret: "test-secret",
+          tokenUrl: `${mock.baseUrl}/token`,
+          userInfoUrl: `${mock.baseUrl}/userinfo`,
+          timeoutMs: 3000,
+          handoffGraceMs: 4000,
+          exitGraceMs: 50,
+          openInRealBrowser: () => {
+            const child = new EventEmitter();
+            child.stderr = new EventEmitter();
+            setTimeout(() => {
+              child.stderr.emit("data", Buffer.from("profile locked"));
+              child.emit("exit", 1, null);
+            }, 10);
+            return { child, close: async () => {} };
+          },
+          openSystemBrowser: (authUrl) => {
+            fallbackCalls += 1;
+            const u = new URL(authUrl);
+            const redirectUri = u.searchParams.get("redirect_uri");
+            const state = u.searchParams.get("state");
+            setTimeout(() => {
+              httpMod.get(`${redirectUri}?code=fb-code&state=${encodeURIComponent(state)}`, (r) => {
+                callbackStatus = r.statusCode || 0;
+                r.resume();
+              });
+            }, 60);
+            return { fallback: true, close: async () => {} };
+          },
+        }),
+      (err) => {
+        assert.doesNotMatch(err.message, /Browser closed before Google OAuth completed/);
+        assert.match(err.message, /EPROTO|wrong version number/);
+        return true;
+      }
+    );
+    assert.equal(fallbackCalls, 1);
+    assert.equal(callbackStatus, 200);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("runGoogleOAuthLoopback still rejects when user closes browser after handoff grace period", async () => {
+  const { EventEmitter } = await import("node:events");
+  await assert.rejects(
+    () =>
+      browserAuth.runGoogleOAuthLoopback({
+        clientId: "test-client",
+        clientSecret: "test-secret",
+        timeoutMs: 3000,
+        handoffGraceMs: 25,
+        exitGraceMs: 40,
+        openInRealBrowser: () => {
+          const child = new EventEmitter();
+          child.stderr = new EventEmitter();
+          setTimeout(() => child.emit("exit", 0, null), 60);
+          return { child, close: async () => {} };
+        },
+        openSystemBrowser: () => {
+          throw new Error("should not fall back after handoff grace period");
+        },
+      }),
+    /Browser closed before Google OAuth completed/
+  );
+});
