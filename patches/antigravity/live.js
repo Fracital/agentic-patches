@@ -11400,6 +11400,11 @@
         out.activeVariantId = rawPending.activeVariantId.trim();
         out.thinkingLevel = typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "";
         out.threadUpdatedAtMs = hostPendingTs;
+        out.pendingNewThreadVariant = {
+          activeVariantId: rawPending.activeVariantId.trim(),
+          thinkingLevel: out.thinkingLevel,
+          updatedAtMs: hostPendingTs,
+        };
       } else if (!String(st.activeVariantId || "").trim() && !Object.prototype.hasOwnProperty.call(st, "threadUpdatedAtMs") && typeof pm.activeVariantId === "string") {
         out.activeVariantId = pm.activeVariantId.trim();
         if (typeof pm.thinkingLevel === "string") {
@@ -11427,6 +11432,11 @@
         out.orchestratorThinkingLevel =
           typeof rawOrchPending.thinkingLevel === "string" ? rawOrchPending.thinkingLevel.trim() : "";
         out.orchestratorThreadUpdatedAtMs = hostOrchPendingTs;
+        out.pendingNewThreadOrchestratorVariant = {
+          activeVariantId: rawOrchPending.activeVariantId.trim(),
+          thinkingLevel: out.orchestratorThinkingLevel,
+          updatedAtMs: hostOrchPendingTs,
+        };
       } else if (
         !String(st.orchestratorVariantId || "").trim() &&
         !Object.prototype.hasOwnProperty.call(st, "orchestratorThreadUpdatedAtMs") &&
@@ -11458,6 +11468,15 @@
       out.activeVariantId = localSwitch.activeVariantId;
       out.thinkingLevel = localSwitch.thinkingLevel;
       out.threadUpdatedAtMs = Math.max(Number(out.threadUpdatedAtMs || 0), localSwitch.at);
+      if (!cid) {
+        out.pendingNewThreadVariant = localSwitch.activeVariantId
+          ? {
+              activeVariantId: localSwitch.activeVariantId,
+              thinkingLevel: localSwitch.thinkingLevel,
+              updatedAtMs: localSwitch.at,
+            }
+          : null;
+      }
     }
     return out;
   }
@@ -11468,11 +11487,90 @@
     try {
       const convId =
         typeof convIdOverride === "string" ? convIdOverride.trim().toLowerCase() : getActiveConversationId();
-      const prevConvKey = String(cachedPersonaState?.conversationId || "").trim().toLowerCase();
+      const prevActiveId = lastActiveConversationId;
+      const prevCached = cachedPersonaState;
+      const prevConvKey = String(prevCached?.conversationId || "").trim().toLowerCase();
+      let pendingDirectPromo = null;
+      let pendingOrchPromo = null;
+      if (convId && prevActiveId === "") {
+        const nowPromo = Date.now();
+        const isFreshEntry = (src) => {
+          if (!src || typeof src.activeVariantId !== "string" || !src.activeVariantId.trim()) return false;
+          const ts = Number(src.updatedAtMs || src.at || 0);
+          if (!ts) return false;
+          const age = nowPromo - ts;
+          return age >= 0 && age < 10 * 60_000;
+        };
+        const localNewSwitch = typeof getFreshLocalModelSwitch === "function" ? getFreshLocalModelSwitch("") : null;
+        const directCandidates = [
+          prevCached?.pendingNewThreadVariant,
+          latestConfig?.personaMod?.pendingNewThreadVariant,
+          localNewSwitch && localNewSwitch.activeVariantId
+            ? {
+                activeVariantId: localNewSwitch.activeVariantId,
+                thinkingLevel: localNewSwitch.thinkingLevel,
+                updatedAtMs: localNewSwitch.at,
+              }
+            : null,
+          prevCached &&
+          prevCached.conversationId === "" &&
+          typeof prevCached.activeVariantId === "string" &&
+          prevCached.activeVariantId.trim()
+            ? {
+                activeVariantId: prevCached.activeVariantId.trim(),
+                thinkingLevel: typeof prevCached.thinkingLevel === "string" ? prevCached.thinkingLevel.trim() : "",
+                updatedAtMs: Number(prevCached.threadUpdatedAtMs || nowPromo),
+              }
+            : null,
+        ];
+        for (const cand of directCandidates) {
+          if (isFreshEntry(cand)) {
+            pendingDirectPromo = {
+              activeVariantId: cand.activeVariantId.trim(),
+              thinkingLevel: typeof cand.thinkingLevel === "string" ? cand.thinkingLevel.trim() : "",
+            };
+            break;
+          }
+        }
+        const pinNew = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
+        const orchCandidates = [
+          prevCached?.pendingNewThreadOrchestratorVariant,
+          latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant,
+          pinNew,
+          prevCached &&
+          prevCached.conversationId === "" &&
+          typeof prevCached.orchestratorVariantId === "string" &&
+          prevCached.orchestratorVariantId.trim()
+            ? {
+                activeVariantId: prevCached.orchestratorVariantId.trim(),
+                thinkingLevel:
+                  typeof prevCached.orchestratorThinkingLevel === "string"
+                    ? prevCached.orchestratorThinkingLevel.trim()
+                    : "",
+                updatedAtMs: Number(prevCached.orchestratorThreadUpdatedAtMs || nowPromo),
+              }
+            : null,
+        ];
+        for (const cand of orchCandidates) {
+          if (isFreshEntry(cand)) {
+            pendingOrchPromo = {
+              activeVariantId: cand.activeVariantId.trim(),
+              thinkingLevel: typeof cand.thinkingLevel === "string" ? cand.thinkingLevel.trim() : "",
+            };
+            break;
+          }
+        }
+      }
       lastActiveConversationId = convId;
       if (!cachedPersonaState || prevConvKey !== convId) {
         const hit = getCachedPersonaStateForConv(convId);
-        if (hit) {
+        const hitIsEmpty =
+          hit &&
+          !String(hit.activeVariantId || "").trim() &&
+          !String(hit.orchestratorVariantId || "").trim() &&
+          !hit.threadVariants?.[convId] &&
+          !hit.orchestratorThreadVariants?.[convId];
+        if (hit && !(hitIsEmpty && (pendingDirectPromo || pendingOrchPromo))) {
           cachedPersonaState = hit;
           syncComposerModelTriggerLabel(
             typeof composerTriggerWriteGen === "number" ? { generation: ++composerTriggerWriteGen } : null
@@ -11499,6 +11597,98 @@
         latestConfig = hostCfg;
       }
       const merged = overlayHostPersonaConfig(st, convId, hostCfg);
+      if (convId && merged && typeof merged === "object") {
+        const promoTs = Date.now();
+        if (
+          pendingDirectPromo &&
+          !String(merged.activeVariantId || "").trim() &&
+          !merged.threadVariants?.[convId]
+        ) {
+          merged.activeVariantId = pendingDirectPromo.activeVariantId;
+          merged.thinkingLevel = pendingDirectPromo.thinkingLevel;
+          merged.threadUpdatedAtMs = promoTs;
+          merged.pendingNewThreadVariant = null;
+          merged.threadVariants = {
+            ...(merged.threadVariants && typeof merged.threadVariants === "object" ? merged.threadVariants : {}),
+            [convId]: {
+              activeVariantId: pendingDirectPromo.activeVariantId,
+              thinkingLevel: pendingDirectPromo.thinkingLevel,
+              updatedAtMs: promoTs,
+            },
+          };
+          if (latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+            const nextCfgTv =
+              latestConfig.personaMod.threadVariants && typeof latestConfig.personaMod.threadVariants === "object"
+                ? { ...latestConfig.personaMod.threadVariants }
+                : {};
+            nextCfgTv[convId] = merged.threadVariants[convId];
+            latestConfig = {
+              ...latestConfig,
+              personaMod: { ...latestConfig.personaMod, threadVariants: nextCfgTv, pendingNewThreadVariant: null },
+            };
+          }
+          if (typeof recordLocalModelSwitch === "function") {
+            recordLocalModelSwitch(convId, pendingDirectPromo.activeVariantId, pendingDirectPromo.thinkingLevel);
+          }
+          if (typeof lastLocalModelSwitchByConv !== "undefined" && typeof lastLocalModelSwitchByConv.delete === "function") {
+            lastLocalModelSwitchByConv.delete("__new__");
+          }
+          void savePersonaConfigPatch({
+            scope: "direct",
+            conversationId: convId,
+            activeVariantId: pendingDirectPromo.activeVariantId,
+            thinkingLevel: pendingDirectPromo.thinkingLevel,
+          }).catch(() => {});
+        }
+        if (
+          pendingOrchPromo &&
+          !String(merged.orchestratorVariantId || "").trim() &&
+          !merged.orchestratorThreadVariants?.[convId]
+        ) {
+          merged.orchestratorVariantId = pendingOrchPromo.activeVariantId;
+          merged.orchestratorThinkingLevel = pendingOrchPromo.thinkingLevel;
+          merged.orchestratorThreadUpdatedAtMs = promoTs;
+          merged.pendingNewThreadOrchestratorVariant = null;
+          merged.orchestratorThreadVariants = {
+            ...(merged.orchestratorThreadVariants && typeof merged.orchestratorThreadVariants === "object"
+              ? merged.orchestratorThreadVariants
+              : {}),
+            [convId]: {
+              activeVariantId: pendingOrchPromo.activeVariantId,
+              thinkingLevel: pendingOrchPromo.thinkingLevel,
+              updatedAtMs: promoTs,
+            },
+          };
+          if (latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+            const nextCfgOrchTv =
+              latestConfig.personaMod.orchestratorThreadVariants &&
+              typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+                ? { ...latestConfig.personaMod.orchestratorThreadVariants }
+                : {};
+            nextCfgOrchTv[convId] = merged.orchestratorThreadVariants[convId];
+            latestConfig = {
+              ...latestConfig,
+              personaMod: {
+                ...latestConfig.personaMod,
+                orchestratorThreadVariants: nextCfgOrchTv,
+                pendingNewThreadOrchestratorVariant: null,
+              },
+            };
+          }
+          if (typeof setPinnedOrchestratorVariant === "function") {
+            setPinnedOrchestratorVariant(convId, pendingOrchPromo.activeVariantId, pendingOrchPromo.thinkingLevel);
+          }
+          if (typeof clearPinnedOrchestratorVariant === "function") {
+            clearPinnedOrchestratorVariant("");
+          }
+          void savePersonaConfigPatch({
+            scope: "orchestrator",
+            conversationId: convId,
+            orchestratorVariantId: pendingOrchPromo.activeVariantId,
+            orchestratorThinkingLevel: pendingOrchPromo.thinkingLevel,
+          }).catch(() => {});
+        }
+      }
       setCachedPersonaStateForConv(convId, merged);
       const liveConvId = getActiveConversationId();
       if (liveConvId === convId || (!liveConvId && convId === lastActiveConversationId)) {
@@ -11680,6 +11870,18 @@
             personaMod: { ...latestConfig.personaMod, orchestratorThreadVariants: cfgOrchTv },
           };
         }
+        const pendingOrchObj =
+          !optimisticConvId && hasVariantOrThinking
+            ? nextOrchAv
+              ? { activeVariantId: nextOrchAv, thinkingLevel: nextOrchTl, updatedAtMs: switchAt }
+              : null
+            : undefined;
+        if (pendingOrchObj !== undefined && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+          latestConfig = {
+            ...latestConfig,
+            personaMod: { ...latestConfig.personaMod, pendingNewThreadOrchestratorVariant: pendingOrchObj },
+          };
+        }
         nextOpt = {
           ...cachedPersonaState,
           conversationId: optimisticConvId,
@@ -11687,6 +11889,7 @@
           orchestratorThinkingLevel: nextOrchTl,
           orchestratorThreadUpdatedAtMs: switchAt,
           orchestratorThreadVariants: nextOrchTvMap,
+          ...(pendingOrchObj !== undefined ? { pendingNewThreadOrchestratorVariant: pendingOrchObj } : {}),
           ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
         };
       } else {
@@ -11696,17 +11899,17 @@
         const nextTl = Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
           ? String(body.thinkingLevel || "").trim()
           : cachedPersonaState.thinkingLevel || "";
-        if (
+        const hasDirectField =
           Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
-          Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
-        ) {
+          Object.prototype.hasOwnProperty.call(body, "thinkingLevel");
+        if (hasDirectField && typeof recordLocalModelSwitch === "function") {
           recordLocalModelSwitch(optimisticConvId, nextAv, nextTl);
         }
         const nextTvMap =
           cachedPersonaState.threadVariants && typeof cachedPersonaState.threadVariants === "object"
             ? { ...cachedPersonaState.threadVariants }
             : {};
-        if (optimisticConvId && (Object.prototype.hasOwnProperty.call(body, "activeVariantId") || Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))) {
+        if (optimisticConvId && hasDirectField) {
           nextTvMap[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
         }
         if (optimisticConvId && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
@@ -11720,6 +11923,18 @@
             personaMod: { ...latestConfig.personaMod, threadVariants: cfgTv },
           };
         }
+        const pendingDirectObj =
+          !optimisticConvId && hasDirectField
+            ? nextAv
+              ? { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt }
+              : null
+            : undefined;
+        if (pendingDirectObj !== undefined && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+          latestConfig = {
+            ...latestConfig,
+            personaMod: { ...latestConfig.personaMod, pendingNewThreadVariant: pendingDirectObj },
+          };
+        }
         nextOpt = {
           ...cachedPersonaState,
           conversationId: optimisticConvId,
@@ -11727,6 +11942,7 @@
           thinkingLevel: nextTl,
           threadUpdatedAtMs: switchAt,
           threadVariants: nextTvMap,
+          ...(pendingDirectObj !== undefined ? { pendingNewThreadVariant: pendingDirectObj } : {}),
           ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
         };
       }
@@ -11905,7 +12121,82 @@
       }
     }
     if (mySeq !== personaMutationSeq || getActiveConversationId() !== savedConvId) {
+      if (mySeq === personaMutationSeq && !savedConvId && hasVariantOrThinking) {
+        const liveCid = getActiveConversationId();
+        if (liveCid) {
+          if (isOrchScope) {
+            const savedOrchAv = String(
+              finalState?.orchestratorVariantId || body.orchestratorVariantId || body.activeVariantId || ""
+            ).trim();
+            const savedOrchTl = String(
+              finalState?.orchestratorThinkingLevel || body.orchestratorThinkingLevel || body.thinkingLevel || ""
+            ).trim();
+            if (savedOrchAv && !cachedPersonaState?.orchestratorThreadVariants?.[liveCid]) {
+              if (typeof setPinnedOrchestratorVariant === "function") {
+                setPinnedOrchestratorVariant(liveCid, savedOrchAv, savedOrchTl);
+              }
+              if (typeof clearPinnedOrchestratorVariant === "function") {
+                clearPinnedOrchestratorVariant("");
+              }
+              void savePersonaConfigPatch({
+                scope: "orchestrator",
+                conversationId: liveCid,
+                orchestratorVariantId: savedOrchAv,
+                orchestratorThinkingLevel: savedOrchTl,
+              }).catch(() => {});
+            }
+          } else {
+            const savedDirectAv = String(finalState?.activeVariantId || body.activeVariantId || "").trim();
+            const savedDirectTl = String(finalState?.thinkingLevel || body.thinkingLevel || "").trim();
+            if (savedDirectAv && !cachedPersonaState?.threadVariants?.[liveCid]) {
+              if (typeof recordLocalModelSwitch === "function") {
+                recordLocalModelSwitch(liveCid, savedDirectAv, savedDirectTl);
+              }
+              void savePersonaConfigPatch({
+                scope: "direct",
+                conversationId: liveCid,
+                activeVariantId: savedDirectAv,
+                thinkingLevel: savedDirectTl,
+              }).catch(() => {});
+            }
+          }
+        }
+      }
       return cachedPersonaState;
+    }
+    if (!savedConvId && finalState && typeof finalState === "object") {
+      if (
+        isOrchScope &&
+        hasVariantOrThinking &&
+        !Object.prototype.hasOwnProperty.call(finalState, "pendingNewThreadOrchestratorVariant")
+      ) {
+        const nextOrchV = String(
+          finalState.orchestratorVariantId || body.orchestratorVariantId || body.activeVariantId || ""
+        ).trim();
+        const nextOrchT = String(
+          finalState.orchestratorThinkingLevel || body.orchestratorThinkingLevel || body.thinkingLevel || ""
+        ).trim();
+        finalState = {
+          ...finalState,
+          pendingNewThreadOrchestratorVariant: nextOrchV
+            ? { activeVariantId: nextOrchV, thinkingLevel: nextOrchT, updatedAtMs: Date.now() }
+            : null,
+        };
+      } else if (
+        !isOrchScope &&
+        (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+          Object.prototype.hasOwnProperty.call(body, "thinkingLevel")) &&
+        !Object.prototype.hasOwnProperty.call(finalState, "pendingNewThreadVariant")
+      ) {
+        const nextDirectV = String(finalState.activeVariantId || body.activeVariantId || "").trim();
+        const nextDirectT = String(finalState.thinkingLevel || body.thinkingLevel || "").trim();
+        finalState = {
+          ...finalState,
+          pendingNewThreadVariant: nextDirectV
+            ? { activeVariantId: nextDirectV, thinkingLevel: nextDirectT, updatedAtMs: Date.now() }
+            : null,
+        };
+      }
     }
     cachedPersonaState = finalState;
     personaStateCacheByConv.delete(savedConvId);
@@ -12969,8 +13260,39 @@ const OPENCODE_LOGO_SVG =
       const prevConvId = lastActiveConversationId;
       lastActiveConversationId = curConvId;
       const hit = getCachedPersonaStateForConv(curConvId);
+      const hitIsEmpty =
+        hit &&
+        !String(hit.activeVariantId || "").trim() &&
+        !String(hit.orchestratorVariantId || "").trim() &&
+        !hit.threadVariants?.[curConvId] &&
+        !hit.orchestratorThreadVariants?.[curConvId];
+      const hasFreshNewThreadPromo =
+        prevConvId === "" &&
+        Boolean(curConvId) &&
+        Boolean(cachedPersonaState && typeof cachedPersonaState === "object") &&
+        (() => {
+          const nowChk = Date.now();
+          const chkFresh = (src) => {
+            if (!src || typeof src.activeVariantId !== "string" || !src.activeVariantId.trim()) return false;
+            const ts = Number(src.updatedAtMs || src.at || 0);
+            return ts > 0 && nowChk - ts >= 0 && nowChk - ts < 10 * 60_000;
+          };
+          const lsNew = typeof getFreshLocalModelSwitch === "function" ? getFreshLocalModelSwitch("") : null;
+          const pinNew = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
+          return (
+            chkFresh(cachedPersonaState.pendingNewThreadVariant) ||
+            chkFresh(latestConfig?.personaMod?.pendingNewThreadVariant) ||
+            Boolean(lsNew && lsNew.activeVariantId) ||
+            (cachedPersonaState.conversationId === "" && Boolean(String(cachedPersonaState.activeVariantId || "").trim())) ||
+            chkFresh(cachedPersonaState.pendingNewThreadOrchestratorVariant) ||
+            chkFresh(latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant) ||
+            chkFresh(pinNew) ||
+            (cachedPersonaState.conversationId === "" &&
+              Boolean(String(cachedPersonaState.orchestratorVariantId || "").trim()))
+          );
+        })();
       let promotedNewThread = false;
-      if (hit) {
+      if (hit && !(hitIsEmpty && hasFreshNewThreadPromo)) {
         cachedPersonaState = hit;
       } else if (cachedPersonaState && typeof cachedPersonaState === "object") {
         const tvMap =
@@ -12996,8 +13318,34 @@ const OPENCODE_LOGO_SVG =
           let promotedDirect = false;
           let promotedOrch = false;
           if (prevConvId === "" && !tv) {
+            const localNewSwitch = typeof getFreshLocalModelSwitch === "function" ? getFreshLocalModelSwitch("") : null;
             const rawPending =
-              cachedPersonaState.pendingNewThreadVariant || latestConfig?.personaMod?.pendingNewThreadVariant || null;
+              cachedPersonaState.pendingNewThreadVariant &&
+              typeof cachedPersonaState.pendingNewThreadVariant.activeVariantId === "string" &&
+              cachedPersonaState.pendingNewThreadVariant.activeVariantId.trim()
+                ? cachedPersonaState.pendingNewThreadVariant
+                : latestConfig?.personaMod?.pendingNewThreadVariant &&
+                    typeof latestConfig.personaMod.pendingNewThreadVariant.activeVariantId === "string" &&
+                    latestConfig.personaMod.pendingNewThreadVariant.activeVariantId.trim()
+                  ? latestConfig.personaMod.pendingNewThreadVariant
+                  : localNewSwitch && localNewSwitch.activeVariantId
+                    ? {
+                        activeVariantId: localNewSwitch.activeVariantId,
+                        thinkingLevel: localNewSwitch.thinkingLevel,
+                        updatedAtMs: localNewSwitch.at,
+                      }
+                    : cachedPersonaState.conversationId === "" &&
+                        typeof cachedPersonaState.activeVariantId === "string" &&
+                        cachedPersonaState.activeVariantId.trim()
+                      ? {
+                          activeVariantId: cachedPersonaState.activeVariantId.trim(),
+                          thinkingLevel:
+                            typeof cachedPersonaState.thinkingLevel === "string"
+                              ? cachedPersonaState.thinkingLevel.trim()
+                              : "",
+                          updatedAtMs: Number(cachedPersonaState.threadUpdatedAtMs || Date.now()),
+                        }
+                      : null;
             const age = rawPending ? Date.now() - Number(rawPending.updatedAtMs || 0) : Infinity;
             const freshPending =
               rawPending &&
@@ -13011,14 +13359,32 @@ const OPENCODE_LOGO_SVG =
             if (promotedVariant) {
               promotedDirect = true;
               promotedNewThread = true;
+              const promoTs = Date.now();
+              if (typeof recordLocalModelSwitch === "function") {
+                recordLocalModelSwitch(curConvId, promotedVariant, promotedThinking);
+              }
+              if (typeof lastLocalModelSwitchByConv !== "undefined" && typeof lastLocalModelSwitchByConv.delete === "function") {
+                lastLocalModelSwitchByConv.delete("__new__");
+              }
               const nextTvMap = {
                 ...tvMap,
                 [curConvId]: {
                   activeVariantId: promotedVariant,
                   thinkingLevel: promotedThinking,
-                  updatedAtMs: Date.now(),
+                  updatedAtMs: promoTs,
                 },
               };
+              if (latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+                const nextCfgTv =
+                  latestConfig.personaMod.threadVariants && typeof latestConfig.personaMod.threadVariants === "object"
+                    ? { ...latestConfig.personaMod.threadVariants }
+                    : {};
+                nextCfgTv[curConvId] = nextTvMap[curConvId];
+                latestConfig = {
+                  ...latestConfig,
+                  personaMod: { ...latestConfig.personaMod, threadVariants: nextCfgTv, pendingNewThreadVariant: null },
+                };
+              }
               cachedPersonaState = {
                 ...cachedPersonaState,
                 conversationId: curConvId,
@@ -13028,6 +13394,7 @@ const OPENCODE_LOGO_SVG =
                 threadVariants: nextTvMap,
                 lastRoute: null,
               };
+              setCachedPersonaStateForConv(curConvId, cachedPersonaState);
               void savePersonaConfigPatch({
                 scope: "direct",
                 conversationId: curConvId,
@@ -13048,7 +13415,20 @@ const OPENCODE_LOGO_SVG =
             const orchSource =
               rawOrchPending && typeof rawOrchPending.activeVariantId === "string" && rawOrchPending.activeVariantId.trim()
                 ? rawOrchPending
-                : pinForNew;
+                : pinForNew && typeof pinForNew.activeVariantId === "string" && pinForNew.activeVariantId.trim()
+                  ? pinForNew
+                  : cachedPersonaState.conversationId === "" &&
+                      typeof cachedPersonaState.orchestratorVariantId === "string" &&
+                      cachedPersonaState.orchestratorVariantId.trim()
+                    ? {
+                        activeVariantId: cachedPersonaState.orchestratorVariantId.trim(),
+                        thinkingLevel:
+                          typeof cachedPersonaState.orchestratorThinkingLevel === "string"
+                            ? cachedPersonaState.orchestratorThinkingLevel.trim()
+                            : "",
+                        updatedAtMs: Number(cachedPersonaState.orchestratorThreadUpdatedAtMs || Date.now()),
+                      }
+                    : null;
             const orchAge = orchSource ? Date.now() - Number(orchSource.updatedAtMs || 0) : Infinity;
             const freshOrchPending =
               orchSource &&
@@ -13064,6 +13444,7 @@ const OPENCODE_LOGO_SVG =
             if (promotedOrchVariant) {
               promotedOrch = true;
               promotedNewThread = true;
+              const promoOrchTs = Date.now();
               if (typeof setPinnedOrchestratorVariant === "function") {
                 setPinnedOrchestratorVariant(curConvId, promotedOrchVariant, promotedOrchThinking);
               }
@@ -13075,9 +13456,25 @@ const OPENCODE_LOGO_SVG =
                 [curConvId]: {
                   activeVariantId: promotedOrchVariant,
                   thinkingLevel: promotedOrchThinking,
-                  updatedAtMs: Date.now(),
+                  updatedAtMs: promoOrchTs,
                 },
               };
+              if (latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+                const nextCfgOrchTv =
+                  latestConfig.personaMod.orchestratorThreadVariants &&
+                  typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+                    ? { ...latestConfig.personaMod.orchestratorThreadVariants }
+                    : {};
+                nextCfgOrchTv[curConvId] = nextOrchTvMap[curConvId];
+                latestConfig = {
+                  ...latestConfig,
+                  personaMod: {
+                    ...latestConfig.personaMod,
+                    orchestratorThreadVariants: nextCfgOrchTv,
+                    pendingNewThreadOrchestratorVariant: null,
+                  },
+                };
+              }
               cachedPersonaState = {
                 ...cachedPersonaState,
                 conversationId: curConvId,
@@ -13087,6 +13484,7 @@ const OPENCODE_LOGO_SVG =
                 orchestratorThreadVariants: nextOrchTvMap,
                 lastRoute: null,
               };
+              setCachedPersonaStateForConv(curConvId, cachedPersonaState);
               void savePersonaConfigPatch({
                 scope: "orchestrator",
                 conversationId: curConvId,
@@ -13936,8 +14334,16 @@ const OPENCODE_LOGO_SVG =
           // Update the cached level first so the trigger label and checkmark are right
           // the moment the flyout closes, before the save round trip finishes.
           try {
-            const p = isOrchestratorSubmenu && !getActiveConversationId() ? { pendingNewThreadOrchestratorVariant: { activeVariantId: targetId, thinkingLevel: lvl, updatedAtMs: Date.now() } } : {};
-            cachedPersonaState = { ...(cachedPersonaState || {}), ...(isOrchestratorSubmenu ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl, ...p } : { activeVariantId: targetId, thinkingLevel: lvl }) };
+            const selConvId = getActiveConversationId();
+            if (!isOrchestratorSubmenu && typeof recordLocalModelSwitch === "function") {
+              recordLocalModelSwitch(selConvId, targetId, lvl);
+            }
+            const p = !selConvId
+              ? isOrchestratorSubmenu
+                ? { pendingNewThreadOrchestratorVariant: { activeVariantId: targetId, thinkingLevel: lvl, updatedAtMs: Date.now() } }
+                : { pendingNewThreadVariant: { activeVariantId: targetId, thinkingLevel: lvl, updatedAtMs: Date.now() } }
+              : {};
+            cachedPersonaState = { ...(cachedPersonaState || {}), ...(isOrchestratorSubmenu ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl, ...p } : { activeVariantId: targetId, thinkingLevel: lvl, ...p }) };
           } catch {}
           suppressNativePersonaClearUntil = Date.now() + 1200;
           if (isOrchestratorSubmenu) {
@@ -14205,6 +14611,15 @@ const OPENCODE_LOGO_SVG =
               conversationId: optConvId,
               ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
               activeVariantId: targetId,
+              ...(!optConvId
+                ? {
+                    pendingNewThreadVariant: {
+                      activeVariantId: targetId,
+                      thinkingLevel: optThinking,
+                      updatedAtMs: Date.now(),
+                    },
+                  }
+                : {}),
             };
           }
           lastActiveConversationId = optConvId;

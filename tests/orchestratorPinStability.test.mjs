@@ -67,7 +67,7 @@ function extractFunctionSource(src, name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
-function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator Gemini Neon" } = {}) {
+function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator Gemini Neon", orchPinned = true, personaApiFetchImpl = null } = {}) {
   let activeConvId = initialConvId;
   let nodeValue = initialLabel;
   let connected = true;
@@ -112,7 +112,7 @@ function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator G
     get isConnected() {
       return connected;
     },
-    dataset: { agyOrchPinned: "1" },
+    dataset: orchPinned ? { agyOrchPinned: "1" } : {},
     style: {},
     get textContent() {
       return nodeValue;
@@ -185,7 +185,7 @@ function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator G
     Boolean,
     Promise,
     encodeURIComponent,
-    personaApiFetch: async () => ({}),
+    personaApiFetch: personaApiFetchImpl || (async () => ({})),
     getActiveConversationId: () => activeConvId,
     getCachedModelSelectorTrigger: () => modelBtn,
     isModEnabled: () => true,
@@ -198,6 +198,7 @@ function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator G
         "raw@minimax:MiniMax-M4": { label: "MiniMax M4", baseLabel: "MiniMax M4", effortLabel: "", kind: "minimax", logoSvg: "", logoDataUri: "" },
         "orchestrator@minimax:MiniMax-M4": { label: "Orchestrator (MiniMax M4)", baseLabel: "MiniMax M4", effortLabel: "", kind: "minimax", logoSvg: "", logoDataUri: "" },
         "raw@claude:claude-sonnet-4-6": { label: "Claude Sonnet 4.6", baseLabel: "Claude Sonnet 4.6", effortLabel: "", kind: "claude", logoSvg: "", logoDataUri: "" },
+        "kali-neon@minimax:MiniMax-M4": { label: "Kali Neon", baseLabel: "Kali Neon", effortLabel: "", kind: "kali", logoSvg: "", logoDataUri: "" },
       };
       return map[id] || { label: id, baseLabel: id, effortLabel: "", kind: "minimax", logoSvg: "", logoDataUri: "" };
     },
@@ -205,6 +206,8 @@ function createPinUiHarness({ initialConvId = "", initialLabel = "Orchestrator G
     getFamilyLogoAssets: () => null,
     GEMINI_LOGO_DATA_URI: "",
     AISTUDIO_LOGO_DATA_URI: "",
+    getActiveThinkingLevel: () => "",
+    THINKING_LEVEL_LABELS: {},
   });
 
   const api = vm.runInContext(
@@ -410,5 +413,133 @@ test("onNativeModelOptionClick ignores non-model-selector menuitem clicks so unr
     LIVE_SRC,
     /clearPinnedOrchestratorVariant\(curConvId\)/,
     "explicit native model option click must clear per-conversation orchestrator pin"
+  );
+});
+
+test("selecting Kali Neon on a new chat promotes pendingNewThreadVariant onto the new conversation UUID instead of reverting to Gemini Neon", async () => {
+  const newConvId = "11111111-2222-4333-8444-555555555555";
+  const savedCalls = [];
+  const { api, getLabel, setActiveConvId } = createPinUiHarness({
+    initialConvId: "",
+    initialLabel: "Gemini Neon",
+    orchPinned: false,
+    personaApiFetchImpl: async (url, opts) => {
+      if (opts?.method === "POST") {
+        savedCalls.push(opts.body);
+        return {
+          conversationId: opts.body.conversationId || "",
+          activeVariantId: opts.body.activeVariantId || "",
+          thinkingLevel: opts.body.thinkingLevel || "",
+          threadVariants: {},
+          orchestratorThreadVariants: {},
+        };
+      }
+      return {
+        conversationId: newConvId,
+        activeVariantId: "",
+        thinkingLevel: "",
+        threadVariants: {},
+        orchestratorThreadVariants: {},
+      };
+    },
+  });
+
+  api.setCachedPersonaState({
+    conversationId: "",
+    activeVariantId: "",
+    thinkingLevel: "",
+    threadVariants: {},
+    orchestratorThreadVariants: {},
+  });
+  api.setLatestConfig({
+    personaMod: {
+      threadVariants: {},
+      orchestratorThreadVariants: {},
+    },
+  });
+
+  await api.savePersonaConfigPatch({
+    scope: "direct",
+    activeVariantId: "kali-neon@minimax:MiniMax-M4",
+    thinkingLevel: "",
+  });
+
+  assert.equal(
+    api.getCachedPersonaState().pendingNewThreadVariant?.activeVariantId,
+    "kali-neon@minimax:MiniMax-M4",
+    "savePersonaConfigPatch must populate pendingNewThreadVariant optimistically on new chat"
+  );
+  assert.equal(getLabel(), "Kali Neon");
+
+  setActiveConvId(newConvId);
+  api.syncComposerModelTriggerLabel();
+
+  assert.equal(api.getCachedPersonaState().activeVariantId, "kali-neon@minimax:MiniMax-M4");
+  assert.equal(api.getCachedPersonaState().conversationId, newConvId);
+  assert.equal(getLabel(), "Kali Neon");
+  assert.ok(
+    savedCalls.some((b) => b.conversationId === newConvId && b.activeVariantId === "kali-neon@minimax:MiniMax-M4"),
+    "promotion must persist Kali Neon onto the new conversation UUID"
+  );
+});
+
+test("refreshPersonaStateCache promotes pending Kali Neon onto a new conversation UUID even when the server returns empty state", async () => {
+  const newConvId = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+  const savedCalls = [];
+  const { api, getLabel, setActiveConvId } = createPinUiHarness({
+    initialConvId: "",
+    initialLabel: "Gemini Neon",
+    orchPinned: false,
+    personaApiFetchImpl: async (url, opts) => {
+      if (opts?.method === "POST") {
+        savedCalls.push(opts.body);
+        return {
+          conversationId: opts.body.conversationId || "",
+          activeVariantId: opts.body.activeVariantId || "",
+          thinkingLevel: opts.body.thinkingLevel || "",
+          threadVariants: {},
+          orchestratorThreadVariants: {},
+        };
+      }
+      return {
+        conversationId: newConvId,
+        activeVariantId: "",
+        thinkingLevel: "",
+        threadVariants: {},
+        orchestratorThreadVariants: {},
+      };
+    },
+  });
+
+  api.setCachedPersonaState({
+    conversationId: "",
+    activeVariantId: "kali-neon@minimax:MiniMax-M4",
+    thinkingLevel: "",
+    threadUpdatedAtMs: Date.now(),
+    pendingNewThreadVariant: {
+      activeVariantId: "kali-neon@minimax:MiniMax-M4",
+      thinkingLevel: "",
+      updatedAtMs: Date.now(),
+    },
+    threadVariants: {},
+    orchestratorThreadVariants: {},
+  });
+  api.setLatestConfig({
+    personaMod: {
+      threadVariants: {},
+      orchestratorThreadVariants: {},
+    },
+  });
+
+  setActiveConvId(newConvId);
+  const refreshed = await api.refreshPersonaStateCache(newConvId);
+
+  assert.equal(refreshed.activeVariantId, "kali-neon@minimax:MiniMax-M4");
+  assert.equal(refreshed.conversationId, newConvId);
+  assert.equal(refreshed.threadVariants[newConvId]?.activeVariantId, "kali-neon@minimax:MiniMax-M4");
+  assert.equal(getLabel(), "Kali Neon");
+  assert.ok(
+    savedCalls.some((b) => b.conversationId === newConvId && b.activeVariantId === "kali-neon@minimax:MiniMax-M4"),
+    "refreshPersonaStateCache must persist promoted Kali Neon onto the new conversation UUID"
   );
 });
