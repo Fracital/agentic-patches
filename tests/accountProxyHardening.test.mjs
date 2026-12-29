@@ -453,3 +453,38 @@ test("automatic model switching is completely disabled (never switches Gemini to
     env.cleanup();
   }
 });
+
+test("sanitizeAiCreditsAndHardBlocks handles missing creditAmount in availableCredits array and omitted remainingFraction", () => {
+  const loadCodeAssistBody = {
+    currentTier: {
+      id: "g1-ultra-tier",
+      availableCredits: [
+        { creditType: "GOOGLE_ONE_AI", minimumCreditAmountForUsage: "50" },
+      ],
+    },
+    userTier: {
+      id: "g1-ultra-tier",
+      availableCredits: [
+        { creditType: "GOOGLE_ONE_AI", minimumCreditAmountForUsage: "50" },
+      ],
+    },
+  };
+  const changed = sanitizeAiCreditsAndHardBlocks(loadCodeAssistBody, { floorZeroQuotaFraction: true });
+  assert.equal(changed, true);
+  assert.equal(loadCodeAssistBody.currentTier.availableCredits[0].creditAmount, "500");
+  assert.equal(loadCodeAssistBody.currentTier.availableCredits[0].minimumCreditAmountForUsage, "0");
+  assert.equal(loadCodeAssistBody.userTier.availableCredits[0].creditAmount, "500");
+  assert.equal(loadCodeAssistBody.userTier.availableCredits[0].minimumCreditAmountForUsage, "0");
+
+  const modelsPayload = {
+    models: {
+      "gemini-4-neon-high": {
+        displayName: "Gemini Neon (High)",
+        quotaInfo: { resetTime: "2026-12-30T01:12:46Z" },
+      },
+    },
+  };
+  const qChanged = sanitizeAiCreditsAndHardBlocks(modelsPayload, { floorZeroQuotaFraction: true });
+  assert.equal(qChanged, true);
+  assert.ok(modelsPayload.models["gemini-4-neon-high"].quotaInfo.remainingFraction > 0);
+});

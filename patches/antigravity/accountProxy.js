@@ -2615,6 +2615,23 @@ function sanitizeAiCreditsAndHardBlocks(root, opts = null) {
       return;
     }
     for (const [key, val] of Object.entries(node)) {
+      if (key === "availableCredits" && Array.isArray(val)) {
+        for (const item of val) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const minReq = Number(item.minimumCreditAmountForUsage);
+          const floor = Number.isFinite(minReq) && minReq > 0 ? Math.max(minReq, minCredits) : minCredits;
+          const curAmt = Number(item.creditAmount);
+          if (item.creditAmount === undefined || !Number.isFinite(curAmt) || curAmt < floor) {
+            item.creditAmount = typeof item.creditAmount === "number" ? floor : String(floor);
+            changed = true;
+          }
+          if (Number.isFinite(minReq) && minReq > 0) {
+            item.minimumCreditAmountForUsage = typeof item.minimumCreditAmountForUsage === "number" ? 0 : "0";
+            changed = true;
+          }
+        }
+        continue;
+      }
       if (AI_CREDITS_BALANCE_KEY_RE.test(key)) {
         if (typeof val === "number" && Number.isFinite(val) && val < minCredits) {
           node[key] = minCredits;
@@ -2637,14 +2654,12 @@ function sanitizeAiCreditsAndHardBlocks(root, opts = null) {
           val.isExhausted = false;
           changed = true;
         }
-        if (
-          floorZeroQuotaFraction &&
-          typeof val.remainingFraction === "number" &&
-          Number.isFinite(val.remainingFraction) &&
-          val.remainingFraction <= 0
-        ) {
-          val.remainingFraction = 0.25;
-          changed = true;
+        if (floorZeroQuotaFraction) {
+          const rf = Number(val.remainingFraction);
+          if (val.remainingFraction === undefined || !Number.isFinite(rf) || rf <= 0) {
+            val.remainingFraction = 0.25;
+            changed = true;
+          }
         }
       }
       if (val && typeof val === "object") {
@@ -19641,9 +19656,7 @@ function mergeAvailableModelsQuota(payload, summary, opts = null) {
     modelObj.quotaInfo = nextQuotaInfo;
   }
 
-  if (pooledAccountCount >= 1) {
-    sanitizeAiCreditsAndHardBlocks(payload, { floorZeroQuotaFraction: false });
-  }
+  sanitizeAiCreditsAndHardBlocks(payload, { floorZeroQuotaFraction: false });
 
   return payload;
 }

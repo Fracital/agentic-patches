@@ -24039,6 +24039,27 @@ html.agy-custom-theme-active .agy-btn-primary {
       el.style.setProperty("display", "none", "important");
       el.setAttribute("data-agy-hidden-credit-block", "1");
     }
+    const CREDIT_BTN_RE = /^(?:enable overages|add ai credits|purchase ai credits|see plans)$/i;
+    for (const btn of document.querySelectorAll("button")) {
+      if (!(btn instanceof HTMLElement) || isOwnPatchElement(btn)) continue;
+      if (btn.closest?.('[role="dialog"], .prose, .markdown, pre, code')) continue;
+      const btxt = String(btn.textContent || "").replace(/\s+/g, " ").trim();
+      if (!CREDIT_BTN_RE.test(btxt)) continue;
+      let cur = btn.parentElement;
+      for (let depth = 0; depth < 4 && cur; depth++, cur = cur.parentElement) {
+        if (!(cur instanceof HTMLElement) || isOwnPatchElement(cur)) break;
+        const tag = cur.tagName;
+        if (tag !== "DIV" && tag !== "SECTION") continue;
+        if (cur.querySelector?.(CONFLICT_COMPOSER_SEL)) break;
+        const ctxt = String(cur.textContent || "").replace(/\s+/g, " ").trim();
+        if (ctxt.length > 520) break;
+        if (CREDIT_BLOCK_RE.test(ctxt)) {
+          cur.style.setProperty("display", "none", "important");
+          cur.setAttribute("data-agy-hidden-credit-block", "1");
+          break;
+        }
+      }
+    }
   }
 
   function initOnboardingRouteGuard() {
@@ -24194,19 +24215,22 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (us.cascadeModelConfigData && typeof us.cascadeModelConfigData === "object") {
           sanitizeModelConfigs(us.cascadeModelConfigData.clientModelConfigs);
         }
-        if (us.userTier && typeof us.userTier === "object" && Array.isArray(us.userTier.availableCredits)) {
-          for (const credit of us.userTier.availableCredits) {
-            if (!credit || typeof credit !== "object") continue;
-            const minReq = Number(credit.minimumCreditAmountForUsage);
-            const curAmt = Number(credit.creditAmount);
-            const floor = Number.isFinite(minReq) && minReq > 0 ? Math.max(minReq, 100) : 100;
-            if (!Number.isFinite(curAmt) || curAmt < floor) {
-              credit.creditAmount = String(floor);
-              changed = true;
-            }
-            if (Number.isFinite(minReq) && minReq > 0) {
-              credit.minimumCreditAmountForUsage = 0;
-              changed = true;
+        for (const tierKey of ["userTier", "paidTier", "currentTier"]) {
+          const tierObj = us[tierKey];
+          if (tierObj && typeof tierObj === "object" && Array.isArray(tierObj.availableCredits)) {
+            for (const credit of tierObj.availableCredits) {
+              if (!credit || typeof credit !== "object") continue;
+              const minReq = Number(credit.minimumCreditAmountForUsage);
+              const curAmt = Number(credit.creditAmount);
+              const floor = Number.isFinite(minReq) && minReq > 0 ? Math.max(minReq, 500) : 500;
+              if (credit.creditAmount === undefined || !Number.isFinite(curAmt) || curAmt < floor) {
+                credit.creditAmount = String(floor);
+                changed = true;
+              }
+              if (Number.isFinite(minReq) && minReq > 0) {
+                credit.minimumCreditAmountForUsage = 0;
+                changed = true;
+              }
             }
           }
         }
