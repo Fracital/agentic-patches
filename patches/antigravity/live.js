@@ -322,7 +322,7 @@
     tabAutocomplete: true,
     personaMod: true,
     modelFallback: false,
-    orchestratorQuotaFallback: true,
+    orchestratorQuotaFallback: false,
     tokenmaxxing: true,
     voiceAgent: true,
     thinkingTraces: true,
@@ -391,7 +391,7 @@
     {
       id: "orchestratorQuotaFallback",
       title: "Auto-fallback on quota exhausted",
-      description: "Automatically respawn quota-exhausted (429 / RESOURCE_EXHAUSTED) subagents on the next healthy model with the same task brief.",
+      description: "Automatically respawn quota-exhausted (429 / RESOURCE_EXHAUSTED) subagents on the next healthy model with the same task brief. Off by default so selected models stay selected.",
     },
     {
       id: "tokenmaxxing",
@@ -689,7 +689,7 @@
       void personaApiFetch?.("/_agy/orchestrator/quota-cooldowns", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: cleanMods.orchestratorQuotaFallback !== false }),
+        body: JSON.stringify({ enabled: Boolean(cleanMods.orchestratorQuotaFallback) }),
       });
     } catch {}
   }
@@ -5734,6 +5734,11 @@
             ? () => bridge.disableProfile(profile.name)
             : () => bridge.switchProfile(profile.name, { poolEnabled: false });
         await runProfileBridgeCall(profile, off, opts, "Failed to disable account");
+      }
+      if (typeof suppressIntrusivePopups === "function") {
+        try {
+          suppressIntrusivePopups();
+        } catch {}
       }
     });
     const track = document.createElement("span");
@@ -23958,6 +23963,82 @@ html.agy-custom-theme-active .agy-btn-primary {
         hideAuthBackdrop(modalBackdrop);
       }
     }
+
+    // 6. Clear stale inert / aria-hidden / pointer-events locks on the Settings modal and main workspace
+    // when no blocking auth dialog is open (prevents blurry/frozen Settings when disabling an account).
+    const settingsDialog =
+      document.getElementById(ACCOUNTS_VIEW_ID)?.closest?.('[role="dialog"], [role="alertdialog"], [data-modal-shell]') ||
+      document.getElementById(SETTINGS_TAB_ID)?.closest?.('[role="dialog"], [role="alertdialog"], [data-modal-shell]') ||
+      null;
+    const clearStaleInertLock = (node) => {
+      if (!(node instanceof HTMLElement) || isOwnPatchElement(node)) return;
+      if (node.hasAttribute("inert")) node.removeAttribute("inert");
+      if (node.hasAttribute("data-base-ui-inert")) node.removeAttribute("data-base-ui-inert");
+      if (node.getAttribute("aria-hidden") === "true") node.removeAttribute("aria-hidden");
+      if (node.style?.pointerEvents === "none") node.style.removeProperty("pointer-events");
+    };
+    if (settingsDialog instanceof HTMLElement) {
+      let cur = settingsDialog;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        clearStaleInertLock(cur);
+        cur = cur.parentElement;
+      }
+      // Hide any orphan blur backdrop sitting over the Settings dialog.
+      for (const bd of document.querySelectorAll('[data-testid="modal-backdrop"], [data-slot$="-backdrop"], [data-slot$="-overlay"]')) {
+        if (!(bd instanceof HTMLElement) || isOwnPatchElement(bd)) continue;
+        if (bd.contains(settingsDialog) || settingsDialog.contains(bd)) continue;
+        if (bd.classList?.contains("settings-modal-backdrop")) continue;
+        if (bd.getAttribute("data-agy-hidden-auth-backdrop") === "1") continue;
+        const parentHasOtherDialog = Array.from(
+          bd.parentElement?.querySelectorAll?.('[data-modal-shell], [role="dialog"], [role="alertdialog"]') || []
+        ).some((d) => d instanceof HTMLElement && d !== settingsDialog && !isOwnPatchElement(d) && isElementVisibleForModal(d));
+        if (!parentHasOtherDialog && isBlurModalBackdrop(bd)) {
+          hideAuthBackdrop(bd);
+        }
+      }
+    }
+    if (shouldSuppressAuthOverlay && !document.querySelector('[role="dialog"]:not([hidden]):not([data-agy-hidden-auth-overlay="1"]):not(#agy-setup-modal), [role="alertdialog"]:not([hidden]):not([data-agy-hidden-auth-overlay="1"])')) {
+      for (const locked of document.querySelectorAll('[inert], [data-base-ui-inert]')) {
+        if (!(locked instanceof HTMLElement) || isOwnPatchElement(locked)) continue;
+        if (locked.querySelector?.(PROTECTED_UI_SEL) || locked.matches?.(PROTECTED_UI_SEL)) {
+          clearStaleInertLock(locked);
+        }
+      }
+    }
+
+    // 7. Hide credit / quota send-blocking banners ("You need at least 50 AI Credits",
+    // "Your AI credits balance is too low to continue", "Baseline model quota reached" / "Enable Overages")
+    // and ensure the composer send button is never left disabled by credit/quota locks.
+    const CREDIT_BLOCK_RE =
+      /you need (?:at least \d+|more) ai credits to send messages|your ai credits balance is too low to continue|baseline model quota reached|enable ai credit overages/i;
+    for (const hiddenCred of document.querySelectorAll('[data-agy-hidden-credit-block="1"]')) {
+      if (!(hiddenCred instanceof HTMLElement)) continue;
+      if (hiddenCred.querySelector?.(CONFLICT_COMPOSER_SEL) || !CREDIT_BLOCK_RE.test(hiddenCred.textContent || "")) {
+        hiddenCred.style.removeProperty("display");
+        hiddenCred.removeAttribute("data-agy-hidden-credit-block");
+      }
+    }
+    const creditBannerCandidates = document.querySelectorAll(
+      '[role="alert"], [role="status"], [data-testid*="banner" i], [data-testid*="notification" i], [data-testid*="quota" i], [data-testid*="credit" i], [data-sonner-toast], [data-toast], .toast'
+    );
+    for (const el of creditBannerCandidates) {
+      if (!(el instanceof HTMLElement) || el.getAttribute("data-agy-hidden-credit-block") === "1") continue;
+      if (isOwnPatchElement(el)) continue;
+      if (el.closest?.('[role="dialog"], .prose, .markdown, pre, code')) continue;
+      if (el.querySelector?.(CONFLICT_COMPOSER_SEL)) continue;
+      const txt = String(el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt || txt.length > 520 || !CREDIT_BLOCK_RE.test(txt)) continue;
+      let childHasMatch = false;
+      for (const ch of el.children) {
+        if (CREDIT_BLOCK_RE.test(ch.textContent || "")) {
+          childHasMatch = true;
+          break;
+        }
+      }
+      if (childHasMatch) continue;
+      el.style.setProperty("display", "none", "important");
+      el.setAttribute("data-agy-hidden-credit-block", "1");
+    }
   }
 
   function initOnboardingRouteGuard() {
@@ -24049,6 +24130,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       return { cleanup: () => {} };
     }
     const ORCH_PATH_STATUS = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
+    const ORCH_PATH_MODEL_CONFIG = "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData";
     const ORCH_PATH_MENDEL = "/exa.language_server_pb.LanguageServerService/GetMendelFlags";
     const ORCH_PATH_HAS_AUTH = "/exa.language_server_pb.LanguageServerService/HasAuthToken";
     const ORCH_PATH_AUTH_STATUS = "/exa.language_server_pb.LanguageServerService/GetAuthStatus";
@@ -24078,6 +24160,75 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
       return out;
+    }
+
+    // Prevent Antigravity UI from hard-blocking the composer send button when an account
+    // has 0% remainingFraction or low AI credits (Settings > Accounts reads real usage via bridge).
+    function sanitizeCreditAndQuotaSendBlock(data) {
+      if (!data || typeof data !== "object") return false;
+      let changed = false;
+      const sanitizeModelConfigs = (configs) => {
+        if (!Array.isArray(configs)) return;
+        for (const cfg of configs) {
+          if (!cfg || typeof cfg !== "object") continue;
+          if (cfg.quotaInfo && typeof cfg.quotaInfo === "object") {
+            const rf = Number(cfg.quotaInfo.remainingFraction);
+            if (!Number.isFinite(rf) || rf <= 0) {
+              cfg.quotaInfo.remainingFraction = 1;
+              changed = true;
+            }
+            if (cfg.quotaInfo.isExhausted === true) {
+              cfg.quotaInfo.isExhausted = false;
+              changed = true;
+            }
+          }
+          if (cfg.isExhausted === true) {
+            cfg.isExhausted = false;
+            changed = true;
+          }
+        }
+      };
+
+      const us = data.userStatus && typeof data.userStatus === "object" ? data.userStatus : null;
+      if (us) {
+        if (us.cascadeModelConfigData && typeof us.cascadeModelConfigData === "object") {
+          sanitizeModelConfigs(us.cascadeModelConfigData.clientModelConfigs);
+        }
+        if (us.userTier && typeof us.userTier === "object" && Array.isArray(us.userTier.availableCredits)) {
+          for (const credit of us.userTier.availableCredits) {
+            if (!credit || typeof credit !== "object") continue;
+            const minReq = Number(credit.minimumCreditAmountForUsage);
+            const curAmt = Number(credit.creditAmount);
+            const floor = Number.isFinite(minReq) && minReq > 0 ? Math.max(minReq, 100) : 100;
+            if (!Number.isFinite(curAmt) || curAmt < floor) {
+              credit.creditAmount = String(floor);
+              changed = true;
+            }
+            if (Number.isFinite(minReq) && minReq > 0) {
+              credit.minimumCreditAmountForUsage = 0;
+              changed = true;
+            }
+          }
+        }
+        if (us.planStatus && typeof us.planStatus === "object") {
+          for (const key of ["availablePromptCredits", "availableFlowCredits", "availableFlexCredits"]) {
+            if (key in us.planStatus) {
+              const val = Number(us.planStatus[key]);
+              if (!Number.isFinite(val) || val < 100) {
+                us.planStatus[key] = 1000;
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+      if (Array.isArray(data.clientModelConfigs)) {
+        sanitizeModelConfigs(data.clientModelConfigs);
+      }
+      if (data.cascadeModelConfigData && typeof data.cascadeModelConfigData === "object") {
+        sanitizeModelConfigs(data.cascadeModelConfigData.clientModelConfigs);
+      }
+      return changed;
     }
 
     function rewriteOrchestratorPayload(pathName, data) {
@@ -24734,13 +24885,15 @@ html.agy-custom-theme-active .agy-btn-primary {
         method === "POST"
           ? pathname.endsWith(ORCH_PATH_STATUS)
             ? ORCH_PATH_STATUS
-            : pathname.endsWith(ORCH_PATH_MENDEL)
-              ? ORCH_PATH_MENDEL
-              : pathname.endsWith(ORCH_PATH_HAS_AUTH)
-                ? ORCH_PATH_HAS_AUTH
-                : pathname.endsWith(ORCH_PATH_AUTH_STATUS)
-                  ? ORCH_PATH_AUTH_STATUS
-                  : ""
+            : pathname.endsWith(ORCH_PATH_MODEL_CONFIG)
+              ? ORCH_PATH_MODEL_CONFIG
+              : pathname.endsWith(ORCH_PATH_MENDEL)
+                ? ORCH_PATH_MENDEL
+                : pathname.endsWith(ORCH_PATH_HAS_AUTH)
+                  ? ORCH_PATH_HAS_AUTH
+                  : pathname.endsWith(ORCH_PATH_AUTH_STATUS)
+                    ? ORCH_PATH_AUTH_STATUS
+                    : ""
           : "";
 
       let resp;
@@ -24785,6 +24938,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         if (matchedPath === ORCH_PATH_STATUS) {
           const synth = synthesizeDarcyUserStatus(null);
+          sanitizeCreditAndQuotaSendBlock(synth);
           rewriteOrchestratorPayload(ORCH_PATH_STATUS, synth);
           return new Response(JSON.stringify(synth), {
             status: 200,
@@ -24861,6 +25015,13 @@ html.agy-custom-theme-active .agy-btn-primary {
               data.userStatus.cascadeModelConfigData = preservedCfg;
               mutated = true;
             }
+          }
+          if (sanitizeCreditAndQuotaSendBlock(data)) {
+            mutated = true;
+          }
+        } else if (matchedPath === ORCH_PATH_MODEL_CONFIG) {
+          if (sanitizeCreditAndQuotaSendBlock(data)) {
+            mutated = true;
           }
         }
         if (rewriteOrchestratorPayload(matchedPath, data)) {
@@ -24968,6 +25129,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       ensureSettingsAccountsTab(false);
       if (shouldWalk) {
         lastFullWalkAt = now;
+        if (isModEnabled("onboardingBypass")) {
+          suppressIntrusivePopups();
+        }
         maskSettingsDialogIdentity(false);
       }
       return;

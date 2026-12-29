@@ -395,7 +395,7 @@ test("Settings/Mods UI control and proxy endpoint are wired with default on", ()
   const cssSrc = fs.readFileSync(path.join(antigravityDir, "live.css"), "utf8");
   const proxySrc = fs.readFileSync(path.join(antigravityDir, "accountProxy.js"), "utf8");
 
-  assert.match(liveSrc, /orchestratorQuotaFallback:\s*true/);
+  assert.match(liveSrc, /orchestratorQuotaFallback:\s*false/);
   assert.match(liveSrc, /id:\s*"orchestratorQuotaFallback"[\s\S]*?title:\s*"Auto-fallback on quota exhausted"/);
   assert.match(liveSrc, /\/_agy\/orchestrator\/quota-cooldowns/);
   assert.match(liveSrc, /data-agy-quota-cooldowns/);

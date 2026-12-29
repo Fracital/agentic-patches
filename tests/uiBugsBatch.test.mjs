@@ -319,6 +319,11 @@ test("new conversation under Orchestrator promotes pending Kali Neon onto the ne
         const entry = personaStateCacheByConv.get(String(convId || "").trim().toLowerCase());
         return entry ? entry.state : null;
       }
+      function setCachedPersonaStateForConv(convId, st) {
+        const key = String(convId || "").trim().toLowerCase();
+        if (!key || !st) return;
+        personaStateCacheByConv.set(key, { state: st, at: Date.now() });
+      }
       ${findTextSrc}
       ${getPinSrc}
       ${setPinSrc}
@@ -826,4 +831,93 @@ test("positionEffortFlyout flips left for inline Orchestrator submenus and live.
     LIVE_CSS.includes('[data-agy-flyout-open="1"] [role="menu"]:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="orchestrator-picker-default"]))'),
     "live.css must hide lingering inline orchestrator-picker-effort submenus while a Kali/provider flyout is open"
   );
+});
+
+test("modelFallback and orchestratorQuotaFallback default to false and never auto-switch selected models", () => {
+  assert.match(LIVE_SRC, /DEFAULT_MODS\s*=\s*\{[\s\S]*?modelFallback:\s*false,/);
+  assert.match(LIVE_SRC, /DEFAULT_MODS\s*=\s*\{[\s\S]*?orchestratorQuotaFallback:\s*false,/);
+  assert.match(
+    LIVE_SRC,
+    /\/_agy\/orchestrator\/quota-cooldowns[\s\S]*?body:\s*JSON\.stringify\(\{\s*enabled:\s*Boolean\(cleanMods\.orchestratorQuotaFallback\)\s*\}\)/
+  );
+});
+
+test("sanitizeCreditAndQuotaSendBlock unblocks zero remainingFraction and low AI credits in GetUserStatus and GetCascadeModelConfigData", () => {
+  const sanitizeFn = extractFunctionSource(LIVE_SRC, "sanitizeCreditAndQuotaSendBlock");
+  const sanitize = vm.runInContext(`(${sanitizeFn})`, vm.createContext({ Number, Math, Array }));
+
+  const userStatusPayload = {
+    userStatus: {
+      userTier: {
+        availableCredits: [
+          { creditType: "GOOGLE_ONE_AI", creditAmount: "10", minimumCreditAmountForUsage: 50 },
+        ],
+      },
+      planStatus: {
+        availablePromptCredits: 0,
+        availableFlowCredits: 12,
+        availableFlexCredits: 0,
+      },
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          {
+            label: "Gemini 4 Neon",
+            isExhausted: true,
+            quotaInfo: { remainingFraction: 0, isExhausted: true, resetTime: "2099-01-01T00:00:00Z" },
+          },
+          {
+            label: "Healthy Model",
+            quotaInfo: { remainingFraction: 0.75 },
+          },
+        ],
+      },
+    },
+  };
+  assert.equal(sanitize(userStatusPayload), true);
+  assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[0].quotaInfo.remainingFraction, 1);
+  assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[0].quotaInfo.isExhausted, false);
+  assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[0].isExhausted, false);
+  assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[1].quotaInfo.remainingFraction, 0.75);
+  assert.ok(Number(userStatusPayload.userStatus.userTier.availableCredits[0].creditAmount) >= 100);
+  assert.equal(userStatusPayload.userStatus.userTier.availableCredits[0].minimumCreditAmountForUsage, 0);
+  assert.ok(userStatusPayload.userStatus.planStatus.availablePromptCredits >= 100);
+  assert.ok(userStatusPayload.userStatus.planStatus.availableFlowCredits >= 100);
+
+  const modelConfigPayload = {
+    clientModelConfigs: [
+      { label: "Claude Sonnet 5.5", quotaInfo: { remainingFraction: 0 } },
+    ],
+  };
+  assert.equal(sanitize(modelConfigPayload), true);
+  assert.equal(modelConfigPayload.clientModelConfigs[0].quotaInfo.remainingFraction, 1);
+
+  assert.ok(LIVE_SRC.includes("/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData"));
+  assert.match(LIVE_SRC, /CREDIT_BLOCK_RE\s*=/);
+  assert.ok(LIVE_SRC.includes('data-agy-hidden-credit-block'));
+  assert.ok(LIVE_CSS.includes('[data-agy-hidden-credit-block="1"]'));
+});
+
+test("account toggle in Settings runs suppressIntrusivePopups and clears stale blur/inert locks on Settings dialog", () => {
+  // runDomPass must still run suppressIntrusivePopups when settingsTabOpen is true.
+  const domPassSrc = extractFunctionSource(LIVE_SRC, "runDomPass");
+  const settingsGuardIdx = domPassSrc.indexOf("if (!forceFullWalk && settingsTabOpen)");
+  assert.ok(settingsGuardIdx > 0, "expected settingsTabOpen fast-path in runDomPass");
+  const fastPathBlock = domPassSrc.slice(settingsGuardIdx, settingsGuardIdx + 550);
+  assert.match(fastPathBlock, /suppressIntrusivePopups\(\)/);
+
+  // buildAccountRow toggle handler invokes suppressIntrusivePopups after enable/disable bridge call.
+  const rowStart = LIVE_SRC.indexOf("function buildAccountRow(");
+  assert.ok(rowStart > 0, "expected buildAccountRow in live.js");
+  const rowSrc = LIVE_SRC.slice(rowStart, rowStart + 9000);
+  assert.match(rowSrc, /disableProfile[\s\S]*?suppressIntrusivePopups\(\)/);
+
+  // suppressIntrusivePopups clears stale inert / data-base-ui-inert / aria-hidden / orphan blur backdrops over Settings.
+  const suppressSrc = extractFunctionSource(LIVE_SRC, "suppressIntrusivePopups");
+  assert.match(suppressSrc, /clearStaleInertLock/);
+  assert.match(suppressSrc, /data-base-ui-inert/);
+  assert.match(suppressSrc, /settings-modal-backdrop/);
+
+  // live.css protects Settings dialog with Accounts view from being blurred or pointer-locked.
+  assert.match(LIVE_CSS, /\[role="dialog"\]:has\(#agy-settings-accounts-view\)[\s\S]*?pointer-events:\s*auto\s*!important/);
+  assert.match(LIVE_CSS, /\[role="dialog"\]:has\(#agy-settings-accounts-view\)[\s\S]*?filter:\s*none\s*!important/);
 });

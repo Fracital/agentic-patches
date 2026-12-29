@@ -2072,6 +2072,7 @@ body[data-theme="dark"] .agy-collab-typing-pill {
 [data-testid="modal-backdrop"]:has(~ [data-agy-hidden-auth-overlay="1"]),
 [data-testid="modal-backdrop"]:has(~ * [data-agy-hidden-auth-overlay="1"]),
 [data-agy-hidden-auth-backdrop="1"],
+[data-agy-hidden-credit-block="1"],
 [data-testid="post-onboarding-terms-body"],
 [data-testid="post-onboarding-welcome-modal"] {
   opacity: 0 !important;
@@ -2079,6 +2080,13 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   visibility: hidden !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+/* Never allow Settings modal or Accounts tab to become blurred or pointer-locked */
+[role="dialog"]:has(#agy-settings-accounts-view),
+[role="dialog"]:has(#agy-settings-tab-accounts) {
+  pointer-events: auto !important;
+  filter: none !important;
 }
 
 /* ---- Abstract v2 Custom Background Layer (zero layout/paint invalidation) ---- */

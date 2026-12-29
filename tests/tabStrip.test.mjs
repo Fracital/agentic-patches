@@ -27,6 +27,7 @@ const {
   MM_SHARED_TABS_KEY,
   MM_SPAN_STATE_KEY,
   computeMultiMonitorTabSlice,
+  computeDragAutoScrollSpeed,
 } = tabStrip;
 
 function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname = "/" } = {}) {
@@ -4361,6 +4362,250 @@ test("unpin uses captured __agyLsEndpoint headers, updates conversation store, c
   row.setAttribute("data-pinned", "true");
   env.api.refresh();
   assert.equal(root.querySelector('[data-conv-id="up-1"]'), null, "stale DOM row must not resurrect unpinned tab");
+
+  env.api.destroy();
+});
+
+test("computeDragAutoScrollSpeed scales smoothly with edge proximity and stops at scroll bounds", () => {
+  // Center of track -> no auto-scroll.
+  assert.equal(computeDragAutoScrollSpeed(200, 0, 400, 100, 500), 0);
+
+  // Near right edge (edgeZone=56, rectEnd=400 -> starts at 344).
+  const slowRight = computeDragAutoScrollSpeed(360, 0, 400, 0, 500);
+  const fastRight = computeDragAutoScrollSpeed(396, 0, 400, 0, 500);
+  assert.ok(slowRight > 0, "right edge zone must scroll positive");
+  assert.ok(fastRight > slowRight, "closer to right edge must scroll faster");
+  // Already at maxScroll -> 0.
+  assert.equal(computeDragAutoScrollSpeed(396, 0, 400, 500, 500), 0);
+
+  // Near left edge (edgeZone=56, rectStart=0 -> starts at 56).
+  const slowLeft = computeDragAutoScrollSpeed(40, 0, 400, 100, 500);
+  const fastLeft = computeDragAutoScrollSpeed(4, 0, 400, 100, 500);
+  assert.ok(slowLeft < 0, "left edge zone must scroll negative");
+  assert.ok(fastLeft < slowLeft, "closer to left edge must scroll faster left");
+  // Already at 0 -> 0.
+  assert.equal(computeDragAutoScrollSpeed(4, 0, 400, 0, 500), 0);
+});
+
+test("pointer drag auto-scrolls smoothly near left/right edges, updates reorder/indicator, and cancels RAF on drag end", () => {
+  const env = createMockDomEnv();
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  const cancelledIds = [];
+  env.window.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  env.window.cancelAnimationFrame = (id) => {
+    cancelledIds.push(id);
+    rafQueue.delete(id);
+  };
+  const stepRaf = () => {
+    const entries = [...rafQueue.entries()];
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  const ids = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: false,
+      tabOrder: ids,
+    },
+    dataOverride: {
+      tabs: ids.map((id, i) => ({ id, title: `Tab ${i + 1}`, active: i === 0, pinned: true })),
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  track.clientWidth = 400;
+  track.scrollWidth = 900;
+  track.scrollLeft = 0;
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 36, right: 400, bottom: 36 });
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 36, right: 400, bottom: 36 });
+
+  const bindScrollAwareRects = () => {
+    const tabEls = Array.from(track.children).filter((el) => el.classList?.contains?.("agy-tab"));
+    for (const el of tabEls) {
+      el.getBoundingClientRect = () => {
+        const curTabs = Array.from(track.children).filter((c) => c.classList?.contains?.("agy-tab"));
+        const idx = curTabs.indexOf(el);
+        const x = idx * 102 - (track.scrollLeft || 0);
+        return { left: x, top: 6, width: 100, height: 24, right: x + 100, bottom: 30 };
+      };
+    }
+  };
+  bindScrollAwareRects();
+
+  const domOrder = () =>
+    Array.from(track.children)
+      .filter((el) => el.classList?.contains?.("agy-tab"))
+      .map((el) => el.dataset.convId);
+
+  const t1 = root.querySelector('[data-conv-id="t1"]');
+  t1.dispatch("pointerdown", { button: 0, pointerId: 70, clientX: 50, clientY: 16 });
+  // Drag into right edge zone (400 - 56 = 344; clientX=390 is deep in edge zone).
+  env.window.dispatchWindow("pointermove", { pointerId: 70, buttons: 1, clientX: 390, clientY: 16 });
+  assert.ok(rafQueue.size > 0, "right edge drag must schedule auto-scroll RAF");
+
+  const indicator = track.querySelector(".agy-tab-drop-indicator");
+  assert.ok(indicator, "drop indicator must exist during drag");
+  const indBefore = indicator.style.transform;
+
+  // Step several RAF frames and verify scrollLeft advances and tab reorders further right.
+  for (let i = 0; i < 12; i += 1) stepRaf();
+  assert.ok(track.scrollLeft > 100, `expected scrollLeft > 100 after right edge auto-scroll, got ${track.scrollLeft}`);
+  assert.notEqual(indicator.style.transform, indBefore, "drop indicator must update as track auto-scrolls");
+  assert.ok(domOrder().indexOf("t1") >= 4, `expected t1 to advance past scrolled tabs, order=${domOrder().join(",")}`);
+
+  // Drag into left edge zone -> scrolls left.
+  const scrollBeforeLeft = track.scrollLeft;
+  env.window.dispatchWindow("pointermove", { pointerId: 70, buttons: 1, clientX: 10, clientY: 16 });
+  assert.ok(rafQueue.size > 0, "left edge drag must schedule auto-scroll RAF");
+  for (let i = 0; i < 5; i += 1) stepRaf();
+  assert.ok(track.scrollLeft < scrollBeforeLeft, "left edge auto-scroll must decrease scrollLeft");
+
+  // Releasing pointer stops and cancels RAF loop cleanly (commitState/render may schedule its own layout RAF).
+  const activeAutoScrollIds = [...rafQueue.keys()];
+  env.window.dispatchWindow("pointerup", { pointerId: 70, clientX: 10, clientY: 16 });
+  assert.ok(cancelledIds.length > 0, "pointerup must call cancelAnimationFrame");
+  for (const id of activeAutoScrollIds) {
+    assert.ok(cancelledIds.includes(id), `expected auto-scroll RAF ${id} to be cancelled on pointerup`);
+  }
+  const scrollAfterUp = track.scrollLeft;
+  stepRaf();
+  stepRaf();
+  assert.equal(track.scrollLeft, scrollAfterUp, "scrollLeft must not change after drag ends");
+
+  env.api.destroy();
+});
+
+test("wheel scrolling (deltaY and deltaX) scrolls tab track during active pointer drag and updates reorder/indicator", () => {
+  const env = createMockDomEnv();
+  const ids = ["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8"];
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: false,
+      tabOrder: ids,
+    },
+    dataOverride: {
+      tabs: ids.map((id, i) => ({ id, title: `Wheel ${i + 1}`, active: i === 0, pinned: true })),
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  track.clientWidth = 400;
+  track.scrollWidth = 900;
+  track.scrollLeft = 0;
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 36, right: 400, bottom: 36 });
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 36, right: 400, bottom: 36 });
+
+  const tabEls = Array.from(track.children).filter((el) => el.classList?.contains?.("agy-tab"));
+  for (const el of tabEls) {
+    el.getBoundingClientRect = () => {
+      const curTabs = Array.from(track.children).filter((c) => c.classList?.contains?.("agy-tab"));
+      const idx = curTabs.indexOf(el);
+      const x = idx * 102 - (track.scrollLeft || 0);
+      return { left: x, top: 6, width: 100, height: 24, right: x + 100, bottom: 30 };
+    };
+  }
+
+  const domOrder = () =>
+    Array.from(track.children)
+      .filter((el) => el.classList?.contains?.("agy-tab"))
+      .map((el) => el.dataset.convId);
+
+  const w1 = root.querySelector('[data-conv-id="w1"]');
+  w1.dispatch("pointerdown", { button: 0, pointerId: 80, clientX: 50, clientY: 16 });
+  // Move pointer to middle of track (outside edge auto-scroll zone).
+  env.window.dispatchWindow("pointermove", { pointerId: 80, buttons: 1, clientX: 200, clientY: 16 });
+  assert.equal(track.scrollLeft, 0);
+  const indicator = track.querySelector(".agy-tab-drop-indicator");
+  assert.ok(indicator);
+  const indAtZero = indicator.style.transform;
+
+  // Vertical mouse wheel (deltaY) while dragging scrolls horizontally and advances drop target.
+  const wheelY = env.window.dispatchWindow("wheel", { deltaX: 0, deltaY: 220, deltaMode: 0 });
+  assert.equal(wheelY.prevented, true, "wheel during drag must prevent default page scroll");
+  assert.equal(track.scrollLeft, 220, "deltaY wheel must scroll track horizontally during drag");
+  assert.notEqual(indicator.style.transform, indAtZero, "drop indicator must update after wheel scroll");
+  assert.ok(domOrder().indexOf("w1") >= 3, `expected w1 to reorder past scrolled tabs, order=${domOrder().join(",")}`);
+
+  // Horizontal trackpad wheel (deltaX) while dragging also scrolls cleanly.
+  const wheelX = env.window.dispatchWindow("wheel", { deltaX: 120, deltaY: 0, deltaMode: 0 });
+  assert.equal(wheelX.prevented, true);
+  assert.equal(track.scrollLeft, 340, "deltaX wheel must scroll track horizontally during drag");
+
+  // Drop commits the scrolled reorder and unregisters the window wheel listener.
+  env.window.dispatchWindow("pointerup", { pointerId: 80, clientX: 200, clientY: 16 });
+  assert.ok(Array.from(env.api.getState().tabOrder).indexOf("w1") >= 4);
+
+  // After drag ends, a window-level wheel event outside the track does not move track.scrollLeft.
+  const afterDragWheel = env.window.dispatchWindow("wheel", { deltaX: 0, deltaY: -100, deltaMode: 0 });
+  assert.equal(afterDragWheel.prevented, false);
+  assert.equal(track.scrollLeft, 340);
+
+  env.api.destroy();
+});
+
+test("HTML5 dragover near track edges auto-scrolls and stops on drop/dragend", () => {
+  const env = createMockDomEnv();
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  env.window.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  env.window.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id);
+  };
+  const stepRaf = () => {
+    const entries = [...rafQueue.entries()];
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: false,
+      tabOrder: ["h1", "h2", "h3", "h4", "h5"],
+    },
+    dataOverride: {
+      tabs: ["h1", "h2", "h3", "h4", "h5"].map((id, i) => ({ id, title: `H${i + 1}`, active: i === 0, pinned: true })),
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  track.clientWidth = 300;
+  track.scrollWidth = 700;
+  track.scrollLeft = 0;
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 36, right: 300, bottom: 36 });
+
+  track.dispatch("dragover", {
+    clientX: 290,
+    clientY: 16,
+    dataTransfer: { getData: () => "h1", dropEffect: "" },
+  });
+  assert.ok(rafQueue.size > 0, "HTML5 dragover near right edge must schedule auto-scroll RAF");
+  for (let i = 0; i < 6; i += 1) stepRaf();
+  assert.ok(track.scrollLeft > 40, `expected HTML5 dragover auto-scroll to advance scrollLeft, got ${track.scrollLeft}`);
+
+  env.document.dispatchDocument("dragend", { target: track });
+  assert.equal(rafQueue.size, 0, "dragend must stop HTML5 auto-scroll RAF");
+  const finalScroll = track.scrollLeft;
+  stepRaf();
+  assert.equal(track.scrollLeft, finalScroll);
 
   env.api.destroy();
 });

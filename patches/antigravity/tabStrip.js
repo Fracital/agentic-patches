@@ -275,6 +275,27 @@
     return Math.max(minIndex, Math.min(maxIndex, targetIndex));
   }
 
+  const DRAG_AUTOSCROLL_EDGE_PX = 56;
+  const DRAG_AUTOSCROLL_MIN_SPEED_PX = 3;
+  const DRAG_AUTOSCROLL_MAX_SPEED_PX = 18;
+
+  function computeDragAutoScrollSpeed(pointerPos, rectStart, rectEnd, curScroll, maxScroll) {
+    if (!Number.isFinite(pointerPos) || !Number.isFinite(rectStart) || !Number.isFinite(rectEnd)) return 0;
+    const span = rectEnd - rectStart;
+    if (span <= 0 || !Number.isFinite(maxScroll) || maxScroll <= 0) return 0;
+    const edgeZone = Math.min(DRAG_AUTOSCROLL_EDGE_PX, span * 0.4);
+    if (edgeZone <= 0) return 0;
+    if (pointerPos < rectStart + edgeZone && curScroll > 0) {
+      const ratio = Math.max(0, Math.min(1, (rectStart + edgeZone - pointerPos) / edgeZone));
+      return -(DRAG_AUTOSCROLL_MIN_SPEED_PX + (DRAG_AUTOSCROLL_MAX_SPEED_PX - DRAG_AUTOSCROLL_MIN_SPEED_PX) * ratio);
+    }
+    if (pointerPos > rectEnd - edgeZone && curScroll < maxScroll) {
+      const ratio = Math.max(0, Math.min(1, (pointerPos - (rectEnd - edgeZone)) / edgeZone));
+      return DRAG_AUTOSCROLL_MIN_SPEED_PX + (DRAG_AUTOSCROLL_MAX_SPEED_PX - DRAG_AUTOSCROLL_MIN_SPEED_PX) * ratio;
+    }
+    return 0;
+  }
+
   function computeDropIndicatorOffset(siblingRects, targetIndex, pointerPos, containerStart, containerScroll = 0) {
     if (!Array.isArray(siblingRects) || siblingRects.length === 0) return 0;
     const idx = Math.max(0, Math.min(siblingRects.length - 1, Math.floor(targetIndex)));
@@ -614,6 +635,12 @@
     let menuEl = null;
     let dragState = null;
     let activePtrDragAbort = null;
+    let activePtrDragWheel = null;
+    let activePtrDragSyncScroll = null;
+    let html5AutoScrollRaf = null;
+    let html5AutoScrollSpeed = 0;
+    let html5AutoScrollEl = null;
+    let html5AutoScrollVertical = false;
     let sidebarDragAbortController = null;
     let inlineRenameConvId = "";
     let lastRenderedTabs = [];
@@ -3736,22 +3763,50 @@
         st.indicatorEl = null;
       };
 
+      const getDragScrollContainer = (st) => {
+        if (!st || !st.parent) return currentTabsTrackEl || null;
+        if (
+          currentTabsTrackEl &&
+          currentTabsTrackEl !== st.parent &&
+          typeof currentTabsTrackEl.contains === "function" &&
+          currentTabsTrackEl.contains(st.parent)
+        ) {
+          return currentTabsTrackEl;
+        }
+        return st.parent;
+      };
+
       const refreshDragLayoutCache = (st) => {
         if (!st || !st.parent) return null;
+        const scrollEl = getDragScrollContainer(st);
         const parentRect = st.parent.getBoundingClientRect ? st.parent.getBoundingClientRect() : null;
+        const scrollRect =
+          scrollEl === st.parent
+            ? parentRect
+            : scrollEl?.getBoundingClientRect
+              ? scrollEl.getBoundingClientRect()
+              : parentRect;
         const parentStart = parentRect ? (st.vertical ? parentRect.top : parentRect.left) : 0;
-        const parentScroll = st.vertical ? Number(st.parent.scrollTop) || 0 : Number(st.parent.scrollLeft) || 0;
-        const maxScroll = st.vertical
-          ? Math.max(0, (Number(st.parent.scrollHeight) || 0) - (Number(st.parent.clientHeight) || 0))
-          : Math.max(0, (Number(st.parent.scrollWidth) || 0) - (Number(st.parent.clientWidth) || 0));
+        const scrollPos = scrollEl
+          ? st.vertical
+            ? Number(scrollEl.scrollTop) || 0
+            : Number(scrollEl.scrollLeft) || 0
+          : 0;
+        const maxScroll = scrollEl
+          ? st.vertical
+            ? Math.max(0, (Number(scrollEl.scrollHeight) || 0) - (Number(scrollEl.clientHeight) || 0))
+            : Math.max(0, (Number(scrollEl.scrollWidth) || 0) - (Number(scrollEl.clientWidth) || 0))
+          : 0;
         const rects = measureSiblingLayoutRects(st.currentSibEls, st.parent, st.vertical);
+        st.scrollEl = scrollEl;
         st.cachedParentRect = parentRect;
+        st.cachedScrollRect = scrollRect;
         st.cachedParentStart = parentStart;
-        st.cachedScrollPos = parentScroll;
+        st.cachedScrollPos = scrollPos;
         st.cachedMaxScroll = maxScroll;
         st.cachedLayoutRects = rects;
         st.cachedLayoutVersion = dragLayoutVersion;
-        st.stripRect = rootEl?.getBoundingClientRect ? rootEl.getBoundingClientRect() : parentRect;
+        st.stripRect = rootEl?.getBoundingClientRect ? rootEl.getBoundingClientRect() : scrollRect || parentRect;
         st.lastIndicatorOffset = null;
         return rects;
       };
@@ -3760,7 +3815,15 @@
         const ind = ensureDropIndicator(st);
         if (!ind || !st.parent) return;
         const parentStart = Number.isFinite(st.cachedParentStart) ? st.cachedParentStart : 0;
-        const parentScroll = Number.isFinite(st.cachedScrollPos) ? st.cachedScrollPos : 0;
+        const scrollEl = st.scrollEl || st.parent;
+        const parentScroll =
+          st.parent === scrollEl
+            ? Number.isFinite(st.cachedScrollPos)
+              ? st.cachedScrollPos
+              : 0
+            : st.vertical
+              ? Number(st.parent.scrollTop) || 0
+              : Number(st.parent.scrollLeft) || 0;
         const offset = computeDropIndicatorOffset(layoutRects, targetIndex, pointerPos, parentStart, parentScroll);
         if (offset !== st.lastIndicatorOffset) {
           st.lastIndicatorOffset = offset;
@@ -3864,6 +3927,7 @@
         }
         st.autoScrollRaf = null;
         st.autoScrollDir = 0;
+        st.autoScrollSpeed = 0;
       };
 
       const clearPtrTransforms = (st) => {
@@ -3891,11 +3955,14 @@
         if (!st) return;
         ptrState = null;
         if (activePtrDragAbort === st.abortFn) activePtrDragAbort = null;
+        if (activePtrDragWheel === st.onWheel) activePtrDragWheel = null;
+        if (activePtrDragSyncScroll === st.syncScroll) activePtrDragSyncScroll = null;
         if (st.onPointerMove) window.removeEventListener("pointermove", st.onPointerMove, true);
         if (st.onPointerUp) window.removeEventListener("pointerup", st.onPointerUp, true);
         if (st.onPointerCancel) window.removeEventListener("pointercancel", st.onPointerCancel, true);
         if (st.onCancelPointerDown) window.removeEventListener("pointerdown", st.onCancelPointerDown, true);
         if (st.onContextMenuCancel) window.removeEventListener("contextmenu", st.onContextMenuCancel, true);
+        if (st.onWheel) window.removeEventListener("wheel", st.onWheel, true);
         if (st.onKeyDown) document.removeEventListener("keydown", st.onKeyDown, true);
         if (st.onLostPointerCapture) st.el?.removeEventListener?.("lostpointercapture", st.onLostPointerCapture);
         rootEl?.classList?.remove("agy-tabstrip--dragging");
@@ -3960,66 +4027,160 @@
         syncNativeSidebarPinnedOrder(next.tabOrder);
       };
 
+      const applyDragScrollShift = (st, actualDelta, nextScroll) => {
+        if (!st || !actualDelta) return;
+        st.cachedScrollPos = nextScroll;
+        const scrollEl = st.scrollEl || st.parent;
+        if (scrollEl && st.parent && scrollEl !== st.parent && Number.isFinite(st.cachedParentStart)) {
+          st.cachedParentStart -= actualDelta;
+        }
+        if (Array.isArray(st.cachedLayoutRects)) {
+          for (let i = 0; i < st.cachedLayoutRects.length; i += 1) {
+            const r = st.cachedLayoutRects[i];
+            if (r) {
+              r.start -= actualDelta;
+              r.center -= actualDelta;
+            }
+          }
+        }
+        st.lastIndicatorOffset = null;
+        updateScrollIndicators();
+        if (st.lastPointerEvent && !st.splitZone && !st.crossMonitorTarget) {
+          applyInStripDragPosition(st, st.lastPointerEvent);
+        }
+      };
+
+      const applyDragScrollDelta = (st, delta) => {
+        if (!st || !st.active || !Number.isFinite(delta) || delta === 0) return 0;
+        const scrollEl = st.scrollEl || getDragScrollContainer(st);
+        if (!scrollEl) return 0;
+        st.scrollEl = scrollEl;
+        const vertical = Boolean(st.vertical);
+        const maxScroll = vertical
+          ? Math.max(0, (Number(scrollEl.scrollHeight) || 0) - (Number(scrollEl.clientHeight) || 0))
+          : Math.max(0, (Number(scrollEl.scrollWidth) || 0) - (Number(scrollEl.clientWidth) || 0));
+        st.cachedMaxScroll = maxScroll;
+        if (maxScroll <= 0) return 0;
+        const prevScroll = vertical ? Number(scrollEl.scrollTop) || 0 : Number(scrollEl.scrollLeft) || 0;
+        const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + delta));
+        const actualDelta = nextScroll - prevScroll;
+        if (actualDelta === 0) return 0;
+        if (vertical) {
+          scrollEl.scrollTop = nextScroll;
+          savedScrollTop = nextScroll;
+        } else {
+          scrollEl.scrollLeft = nextScroll;
+          savedScrollLeft = nextScroll;
+        }
+        applyDragScrollShift(st, actualDelta, nextScroll);
+        return actualDelta;
+      };
+
+      const syncExternalDragScroll = (st) => {
+        if (!st || !st.active) return;
+        const scrollEl = st.scrollEl || getDragScrollContainer(st);
+        if (!scrollEl) return;
+        const vertical = Boolean(st.vertical);
+        const nextScroll = vertical ? Number(scrollEl.scrollTop) || 0 : Number(scrollEl.scrollLeft) || 0;
+        const prevScroll = Number.isFinite(st.cachedScrollPos) ? st.cachedScrollPos : nextScroll;
+        const actualDelta = nextScroll - prevScroll;
+        if (actualDelta === 0) return;
+        applyDragScrollShift(st, actualDelta, nextScroll);
+      };
+
       const updateAutoScroll = (st, clientPos) => {
-        if (!st || !st.parent || st.vertical) return;
-        const maxScroll = Number.isFinite(st.cachedMaxScroll)
-          ? st.cachedMaxScroll
-          : Math.max(0, (Number(st.parent.scrollWidth) || 0) - (Number(st.parent.clientWidth) || 0));
+        if (!st || !st.parent) return;
+        const scrollEl = st.scrollEl || getDragScrollContainer(st);
+        if (!scrollEl) {
+          stopAutoScroll(st);
+          return;
+        }
+        st.scrollEl = scrollEl;
+        const vertical = Boolean(st.vertical);
+        const maxScroll = vertical
+          ? Math.max(0, (Number(scrollEl.scrollHeight) || 0) - (Number(scrollEl.clientHeight) || 0))
+          : Math.max(0, (Number(scrollEl.scrollWidth) || 0) - (Number(scrollEl.clientWidth) || 0));
+        st.cachedMaxScroll = maxScroll;
         if (maxScroll <= 0) {
           stopAutoScroll(st);
           return;
         }
-        const parentRect = st.cachedParentRect || (st.parent.getBoundingClientRect ? st.parent.getBoundingClientRect() : null);
-        if (!parentRect || parentRect.width <= 0) {
+        const scrollRect =
+          st.cachedScrollRect ||
+          st.cachedParentRect ||
+          (scrollEl.getBoundingClientRect ? scrollEl.getBoundingClientRect() : null);
+        if (!scrollRect) {
           stopAutoScroll(st);
           return;
         }
-        const edgeZone = 36;
-        const curScroll = Number.isFinite(st.cachedScrollPos) ? st.cachedScrollPos : Number(st.parent.scrollLeft) || 0;
-        let dir = 0;
-        if (clientPos < parentRect.left + edgeZone && curScroll > 0) {
-          dir = -1;
-        } else if (clientPos > parentRect.right - edgeZone && curScroll < maxScroll) {
-          dir = 1;
-        }
-        st.autoScrollDir = dir;
-        if (dir === 0) {
+        const rectStart = vertical ? scrollRect.top : scrollRect.left;
+        const rectEnd = vertical ? scrollRect.bottom : scrollRect.right;
+        const curScroll = Number.isFinite(st.cachedScrollPos)
+          ? st.cachedScrollPos
+          : vertical
+            ? Number(scrollEl.scrollTop) || 0
+            : Number(scrollEl.scrollLeft) || 0;
+        const speed = computeDragAutoScrollSpeed(clientPos, rectStart, rectEnd, curScroll, maxScroll);
+        st.autoScrollSpeed = speed;
+        st.autoScrollDir = speed < 0 ? -1 : speed > 0 ? 1 : 0;
+        if (speed === 0) {
           stopAutoScroll(st);
           return;
         }
         if (st.autoScrollRaf === null && typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
           const step = () => {
-            if (!ptrState || ptrState !== st || st.autoScrollDir === 0) {
+            if (!ptrState || ptrState !== st || st.autoScrollSpeed === 0) {
               st.autoScrollRaf = null;
               return;
             }
-            const prevScroll = Number(st.parent.scrollLeft) || 0;
-            const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + st.autoScrollDir * 10));
-            if (nextScroll === prevScroll) {
+            const moved = applyDragScrollDelta(st, st.autoScrollSpeed);
+            if (moved === 0) {
               stopAutoScroll(st);
               return;
             }
-            const scrollDelta = nextScroll - prevScroll;
-            st.parent.scrollLeft = nextScroll;
-            savedScrollLeft = nextScroll;
-            st.cachedScrollPos = nextScroll;
-            if (Array.isArray(st.cachedLayoutRects)) {
-              for (let i = 0; i < st.cachedLayoutRects.length; i += 1) {
-                const r = st.cachedLayoutRects[i];
-                if (r) {
-                  r.start -= scrollDelta;
-                  r.center -= scrollDelta;
-                }
-              }
-            }
-            st.lastIndicatorOffset = null;
-            updateScrollIndicators();
-            if (st.lastPointerEvent) {
-              applyInStripDragPosition(st, st.lastPointerEvent);
+            const latestScroll = Number.isFinite(st.cachedScrollPos) ? st.cachedScrollPos : 0;
+            if (
+              (st.autoScrollSpeed < 0 && latestScroll <= 0) ||
+              (st.autoScrollSpeed > 0 && latestScroll >= st.cachedMaxScroll)
+            ) {
+              stopAutoScroll(st);
+              return;
             }
             st.autoScrollRaf = window.requestAnimationFrame(step);
           };
           st.autoScrollRaf = window.requestAnimationFrame(step);
+        }
+      };
+
+      const onDragWheel = (ev) => {
+        const st = ptrState;
+        if (!st || !st.active || st.splitZone || st.crossMonitorTarget) return;
+        if (ev.__agyDragWheelHandled) return;
+        const scrollEl = st.scrollEl || getDragScrollContainer(st);
+        if (!scrollEl) return;
+        const vertical = Boolean(st.vertical);
+        const maxScroll = vertical
+          ? Math.max(0, (Number(scrollEl.scrollHeight) || 0) - (Number(scrollEl.clientHeight) || 0))
+          : Math.max(0, (Number(scrollEl.scrollWidth) || 0) - (Number(scrollEl.clientWidth) || 0));
+        if (maxScroll <= 0) return;
+        let dx = Number(ev.deltaX) || 0;
+        let dy = Number(ev.deltaY) || 0;
+        if (ev.deltaMode === 1) {
+          dx *= 16;
+          dy *= 16;
+        } else if (ev.deltaMode === 2) {
+          const page = vertical ? Number(scrollEl.clientHeight) || 300 : Number(scrollEl.clientWidth) || 300;
+          dx *= page;
+          dy *= page;
+        }
+        const delta = vertical ? dy : Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+        if (!delta) return;
+        ev.__agyDragWheelHandled = true;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        applyDragScrollDelta(st, delta);
+        if (st.lastPointerEvent) {
+          updateAutoScroll(st, vertical ? st.lastPointerEvent.clientY : st.lastPointerEvent.clientX);
         }
       };
 
@@ -4104,13 +4265,28 @@
           ptrState.minIndex = selfIsLilXan ? 0 : firstTabIsLilXan ? 1 : 0;
           ptrState.maxIndex = selfIsLilXan ? 0 : sibEls.length - 1;
           ptrState.grabOffset = (vertical ? ptrState.startY : ptrState.startX) - draggedStart;
+          const scrollEl = getDragScrollContainer(ptrState);
           const parentRect = ptrState.parent.getBoundingClientRect ? ptrState.parent.getBoundingClientRect() : null;
+          const scrollRect =
+            scrollEl === ptrState.parent
+              ? parentRect
+              : scrollEl?.getBoundingClientRect
+                ? scrollEl.getBoundingClientRect()
+                : parentRect;
+          ptrState.scrollEl = scrollEl;
           ptrState.cachedParentRect = parentRect;
+          ptrState.cachedScrollRect = scrollRect;
           ptrState.cachedParentStart = parentRect ? (vertical ? parentRect.top : parentRect.left) : 0;
-          ptrState.cachedScrollPos = vertical ? Number(ptrState.parent.scrollTop) || 0 : Number(ptrState.parent.scrollLeft) || 0;
-          ptrState.cachedMaxScroll = vertical
-            ? Math.max(0, (Number(ptrState.parent.scrollHeight) || 0) - (Number(ptrState.parent.clientHeight) || 0))
-            : Math.max(0, (Number(ptrState.parent.scrollWidth) || 0) - (Number(ptrState.parent.clientWidth) || 0));
+          ptrState.cachedScrollPos = scrollEl
+            ? vertical
+              ? Number(scrollEl.scrollTop) || 0
+              : Number(scrollEl.scrollLeft) || 0
+            : 0;
+          ptrState.cachedMaxScroll = scrollEl
+            ? vertical
+              ? Math.max(0, (Number(scrollEl.scrollHeight) || 0) - (Number(scrollEl.clientHeight) || 0))
+              : Math.max(0, (Number(scrollEl.scrollWidth) || 0) - (Number(scrollEl.clientWidth) || 0))
+            : 0;
           const initialLayoutRects = rects.map((r) => {
             const start = vertical ? r.top : r.left;
             const size = vertical ? r.height : r.width;
@@ -4233,6 +4409,7 @@
         ev.preventDefault();
         if (ptrState) finishPtrDrag(false);
         const abortFn = () => finishPtrDrag(false);
+        const syncScroll = () => syncExternalDragScroll(ptrState);
         ptrState = {
           id: tabRef.current.id,
           pinned: tabEl.dataset.pinned === "1",
@@ -4242,6 +4419,8 @@
           startY: ev.clientY,
           el: tabEl,
           parent,
+          scrollEl: null,
+          cachedScrollRect: null,
           originalEls: [],
           originalIds: [],
           currentSibEls: [],
@@ -4258,6 +4437,7 @@
           indicatorEl: null,
           autoScrollRaf: null,
           autoScrollDir: 0,
+          autoScrollSpeed: 0,
           lastPointerEvent: null,
           active: false,
           pointerCaptured: false,
@@ -4265,6 +4445,8 @@
           onPointerMove,
           onPointerUp,
           onPointerCancel,
+          onWheel: onDragWheel,
+          syncScroll,
           onCancelPointerDown: null,
           onContextMenuCancel: null,
           onKeyDown: null,
@@ -4303,8 +4485,11 @@
         window.addEventListener("pointercancel", onPointerCancel, true);
         window.addEventListener("pointerdown", ptrState.onCancelPointerDown, true);
         window.addEventListener("contextmenu", ptrState.onContextMenuCancel, true);
+        window.addEventListener("wheel", onDragWheel, { capture: true, passive: false });
         document.addEventListener("keydown", ptrState.onKeyDown, true);
         activePtrDragAbort = abortFn;
+        activePtrDragWheel = onDragWheel;
+        activePtrDragSyncScroll = syncScroll;
       });
     }
 
@@ -4971,9 +5156,20 @@
         if (!draggedId) return;
         ev.preventDefault();
         if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        const horizontal = state.tabBarEnabled
+          ? state.tabBarPosition === "top" || state.tabBarPosition === "bottom"
+          : state.position === "top" || state.position === "bottom";
+        updateHtml5AutoScroll(tabsTrack, horizontal ? ev.clientX : ev.clientY, !horizontal);
+      });
+
+      tabsTrack.addEventListener("dragleave", (ev) => {
+        if (!ev.relatedTarget || !tabsTrack.contains(ev.relatedTarget)) {
+          stopHtml5AutoScroll();
+        }
       });
 
       tabsTrack.addEventListener("drop", (ev) => {
+        stopHtml5AutoScroll();
         if (ev.target !== tabsTrack) return;
         const draggedId = readDraggedConvId(ev);
         if (!draggedId) return;
@@ -4995,14 +5191,27 @@
       tabsTrack.addEventListener(
         "wheel",
         (ev) => {
+          if (ev.__agyDragWheelHandled) return;
+          if (tabDragActive && typeof activePtrDragWheel === "function") {
+            activePtrDragWheel(ev);
+            return;
+          }
           const horizontal = state.tabBarEnabled
-        ? state.tabBarPosition === "top" || state.tabBarPosition === "bottom"
-        : state.position === "top" || state.position === "bottom";
+            ? state.tabBarPosition === "top" || state.tabBarPosition === "bottom"
+            : state.position === "top" || state.position === "bottom";
           if (!horizontal) return;
           const maxScroll = Math.max(0, (tabsTrack.scrollWidth || 0) - (tabsTrack.clientWidth || 0));
           if (maxScroll <= 0) return;
-          const dx = Number(ev.deltaX) || 0;
-          const dy = Number(ev.deltaY) || 0;
+          let dx = Number(ev.deltaX) || 0;
+          let dy = Number(ev.deltaY) || 0;
+          if (ev.deltaMode === 1) {
+            dx *= 16;
+            dy *= 16;
+          } else if (ev.deltaMode === 2) {
+            const page = Number(tabsTrack.clientWidth) || 300;
+            dx *= page;
+            dy *= page;
+          }
           const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
           if (!delta) return;
           ev.preventDefault?.();
@@ -5017,6 +5226,9 @@
       tabsTrack.addEventListener("scroll", () => {
         savedScrollLeft = tabsTrack.scrollLeft || 0;
         savedScrollTop = tabsTrack.scrollTop || 0;
+        if (tabDragActive && typeof activePtrDragSyncScroll === "function") {
+          activePtrDragSyncScroll();
+        }
         updateScrollIndicators();
       });
 
@@ -6691,8 +6903,77 @@
       updateSplitDropOverlay(computeSplitDropZone(ev));
     }
 
+    function stopHtml5AutoScroll() {
+      if (html5AutoScrollRaf !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(html5AutoScrollRaf);
+      }
+      html5AutoScrollRaf = null;
+      html5AutoScrollSpeed = 0;
+      html5AutoScrollEl = null;
+    }
+
+    function updateHtml5AutoScroll(scrollEl, clientPos, vertical) {
+      if (!scrollEl || typeof scrollEl.getBoundingClientRect !== "function") {
+        stopHtml5AutoScroll();
+        return;
+      }
+      const maxScroll = vertical
+        ? Math.max(0, (Number(scrollEl.scrollHeight) || 0) - (Number(scrollEl.clientHeight) || 0))
+        : Math.max(0, (Number(scrollEl.scrollWidth) || 0) - (Number(scrollEl.clientWidth) || 0));
+      if (maxScroll <= 0) {
+        stopHtml5AutoScroll();
+        return;
+      }
+      const rect = scrollEl.getBoundingClientRect();
+      const rectStart = vertical ? rect.top : rect.left;
+      const rectEnd = vertical ? rect.bottom : rect.right;
+      const curScroll = vertical ? Number(scrollEl.scrollTop) || 0 : Number(scrollEl.scrollLeft) || 0;
+      const speed = computeDragAutoScrollSpeed(clientPos, rectStart, rectEnd, curScroll, maxScroll);
+      html5AutoScrollSpeed = speed;
+      html5AutoScrollEl = scrollEl;
+      html5AutoScrollVertical = Boolean(vertical);
+      if (speed === 0) {
+        stopHtml5AutoScroll();
+        return;
+      }
+      if (html5AutoScrollRaf === null && typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        const step = () => {
+          const el = html5AutoScrollEl;
+          if (!el || html5AutoScrollSpeed === 0) {
+            html5AutoScrollRaf = null;
+            return;
+          }
+          const isVert = html5AutoScrollVertical;
+          const limit = isVert
+            ? Math.max(0, (Number(el.scrollHeight) || 0) - (Number(el.clientHeight) || 0))
+            : Math.max(0, (Number(el.scrollWidth) || 0) - (Number(el.clientWidth) || 0));
+          const prev = isVert ? Number(el.scrollTop) || 0 : Number(el.scrollLeft) || 0;
+          const next = Math.max(0, Math.min(limit, prev + html5AutoScrollSpeed));
+          if (next === prev) {
+            stopHtml5AutoScroll();
+            return;
+          }
+          if (isVert) {
+            el.scrollTop = next;
+            savedScrollTop = next;
+          } else {
+            el.scrollLeft = next;
+            savedScrollLeft = next;
+          }
+          updateScrollIndicators();
+          if ((html5AutoScrollSpeed < 0 && next <= 0) || (html5AutoScrollSpeed > 0 && next >= limit)) {
+            stopHtml5AutoScroll();
+            return;
+          }
+          html5AutoScrollRaf = window.requestAnimationFrame(step);
+        };
+        html5AutoScrollRaf = window.requestAnimationFrame(step);
+      }
+    }
+
     function onDocumentDrop(ev) {
       if (tabDragActive) return;
+      stopHtml5AutoScroll();
       const draggedId = readDraggedConvId(ev);
       if (!draggedId) return;
       if ((rootEl && rootEl.contains(ev.target)) || isInsideNativeSidebar(ev.target)) {
@@ -6715,6 +6996,7 @@
 
     function onDocumentDragEnd() {
       if (tabDragActive) return;
+      stopHtml5AutoScroll();
       removeSplitDropOverlay();
       clearDropIndicators();
       clearSidebarDropIndicators();
@@ -7088,11 +7370,14 @@
       const preserveLayout = Boolean(opts && opts.preserveLayout === true);
       closeContextMenu();
       removeSplitDropOverlay();
+      stopHtml5AutoScroll();
       if (typeof activePtrDragAbort === "function") {
         const abort = activePtrDragAbort;
         activePtrDragAbort = null;
         try { abort(); } catch {}
       }
+      activePtrDragWheel = null;
+      activePtrDragSyncScroll = null;
       tabDragActive = false;
       inlineRenameConvId = "";
       stableSeenOrder = [];
@@ -7302,6 +7587,7 @@
     sanitizeTabStripState,
     reorderTabs,
     computeTabInsertionIndex,
+    computeDragAutoScrollSpeed,
     computeDropIndicatorOffset,
     togglePinTab,
     assignTabToGroup,

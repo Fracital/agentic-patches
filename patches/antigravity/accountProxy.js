@@ -2597,8 +2597,69 @@ function isUltraTierObject(tier) {
   return /ultra/i.test(id) || /ultra/i.test(name);
 }
 
-function normalizeLoadCodeAssistTierBody(bodyBuf, highestPlan) {
-  if (normalizePlanLabel(highestPlan) !== "Ultra") {
+const MIN_SAFE_AI_CREDITS = 500;
+const AI_CREDITS_BALANCE_KEY_RE =
+  /^(?:available(?:Prompt|Flow|Ai)?Credits|promptCredits|flowCredits|aiCredits|credit(?:s)?Balance|remainingCredits)$/i;
+const HARD_BLOCK_EXHAUSTION_KEY_RE =
+  /^(?:isExhausted|creditsExhausted|insufficientCredits|outOfCredits|isCreditsExhausted|quotaExhausted|hardBlocked|isBlocked)$/i;
+
+function sanitizeAiCreditsAndHardBlocks(root, opts = null) {
+  if (!root || typeof root !== "object") return false;
+  const minCredits = Number.isFinite(Number(opts?.minCredits)) ? Number(opts.minCredits) : MIN_SAFE_AI_CREDITS;
+  const floorZeroQuotaFraction = opts?.floorZeroQuotaFraction === true;
+  let changed = false;
+  const visit = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 6) return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    for (const [key, val] of Object.entries(node)) {
+      if (AI_CREDITS_BALANCE_KEY_RE.test(key)) {
+        if (typeof val === "number" && Number.isFinite(val) && val < minCredits) {
+          node[key] = minCredits;
+          changed = true;
+          continue;
+        }
+        if (typeof val === "string" && /^\s*-?\d+(?:\.\d+)?\s*$/.test(val) && Number(val) < minCredits) {
+          node[key] = String(minCredits);
+          changed = true;
+          continue;
+        }
+      }
+      if (HARD_BLOCK_EXHAUSTION_KEY_RE.test(key) && val === true) {
+        node[key] = false;
+        changed = true;
+        continue;
+      }
+      if (key === "quotaInfo" && val && typeof val === "object" && !Array.isArray(val)) {
+        if (val.isExhausted === true) {
+          val.isExhausted = false;
+          changed = true;
+        }
+        if (
+          floorZeroQuotaFraction &&
+          typeof val.remainingFraction === "number" &&
+          Number.isFinite(val.remainingFraction) &&
+          val.remainingFraction <= 0
+        ) {
+          val.remainingFraction = 0.25;
+          changed = true;
+        }
+      }
+      if (val && typeof val === "object") {
+        visit(val, depth + 1);
+      }
+    }
+  };
+  visit(root, 0);
+  return changed;
+}
+
+function normalizeLoadCodeAssistTierBody(bodyBuf, highestPlan, opts = null) {
+  const shouldUpgradeUltra = normalizePlanLabel(highestPlan) === "Ultra";
+  const shouldSanitizeCredits = opts?.sanitizeCredits !== false;
+  if (!shouldUpgradeUltra && !shouldSanitizeCredits) {
     return { body: bodyBuf, changed: false };
   }
   if (!bodyBuf || bodyBuf.length === 0) {
@@ -2614,21 +2675,28 @@ function normalizeLoadCodeAssistTierBody(bodyBuf, highestPlan) {
     return { body: bodyBuf, changed: false };
   }
   let changed = false;
-  if (Object.prototype.hasOwnProperty.call(parsed, "currentTier") && !isUltraTierObject(parsed.currentTier)) {
-    parsed.currentTier = {
-      ...(parsed.currentTier && typeof parsed.currentTier === "object" ? parsed.currentTier : {}),
-      id: "g1-ultra-tier",
-      name: "Google AI Ultra",
-    };
-    changed = true;
+  if (shouldUpgradeUltra) {
+    if (Object.prototype.hasOwnProperty.call(parsed, "currentTier") && !isUltraTierObject(parsed.currentTier)) {
+      parsed.currentTier = {
+        ...(parsed.currentTier && typeof parsed.currentTier === "object" ? parsed.currentTier : {}),
+        id: "g1-ultra-tier",
+        name: "Google AI Ultra",
+      };
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, "paidTier") && !isUltraTierObject(parsed.paidTier)) {
+      parsed.paidTier = {
+        ...(parsed.paidTier && typeof parsed.paidTier === "object" ? parsed.paidTier : {}),
+        id: "g1-ultra-tier",
+        name: "Google AI Ultra",
+      };
+      changed = true;
+    }
   }
-  if (Object.prototype.hasOwnProperty.call(parsed, "paidTier") && !isUltraTierObject(parsed.paidTier)) {
-    parsed.paidTier = {
-      ...(parsed.paidTier && typeof parsed.paidTier === "object" ? parsed.paidTier : {}),
-      id: "g1-ultra-tier",
-      name: "Google AI Ultra",
-    };
-    changed = true;
+  if (shouldSanitizeCredits) {
+    if (sanitizeAiCreditsAndHardBlocks(parsed, { floorZeroQuotaFraction: true })) {
+      changed = true;
+    }
   }
   if (!changed) {
     return { body: bodyBuf, changed: false };
@@ -4010,6 +4078,21 @@ class AccountProxyManager {
         }
       }
     }
+    if (this.activeProfileOverride) {
+      if (this.disabledProfiles.has(this.activeProfileOverride)) {
+        this.activeProfileOverride = null;
+      } else if (this.disabledEmails.size > 0) {
+        try {
+          const disc = this.discoverProfiles({ deduplicate: false });
+          const activeEntry = (disc.rawProfiles || disc.profiles || []).find(
+            (p) => p && p.name === this.activeProfileOverride
+          );
+          if (activeEntry && this.isProfileDisabled(activeEntry)) {
+            this.activeProfileOverride = null;
+          }
+        } catch {}
+      }
+    }
     if (saved?.suspended && typeof saved.suspended === "object") {
       const nowMs = Date.now();
       const maxUntil = nowMs + 15 * 60_000;
@@ -4106,16 +4189,41 @@ class AccountProxyManager {
     return snapshot;
   }
 
+  discoverProfiles(extraOpts = {}) {
+    return discoverProfiles({
+      disabledProfiles: this.disabledProfiles,
+      disabledEmails: this.disabledEmails,
+      activeProfile: this.activeProfileOverride,
+      ...extraOpts,
+    });
+  }
+
   getActiveProfileName(discovered = null) {
-    const disc = discovered || discoverProfiles();
-    const names = new Set(disc.profiles.map((p) => p.name));
-    if (this.activeProfileOverride && names.has(this.activeProfileOverride)) {
-      return this.activeProfileOverride;
+    const disc = discovered || this.discoverProfiles();
+    const byName = new Map((disc.profiles || []).map((p) => [p.name, p]));
+    if (this.activeProfileOverride && byName.has(this.activeProfileOverride)) {
+      const overrideEntry = byName.get(this.activeProfileOverride);
+      if (overrideEntry && !this.isProfileDisabled(overrideEntry)) {
+        return this.activeProfileOverride;
+      }
     }
-    if (disc.diskActive && names.has(disc.diskActive)) {
-      return disc.diskActive;
+    if (disc.diskActive && byName.has(disc.diskActive)) {
+      const diskEntry = byName.get(disc.diskActive);
+      if (diskEntry && !this.isProfileDisabled(diskEntry)) {
+        return disc.diskActive;
+      }
     }
-    return disc.profiles[0]?.name || "default";
+    const enabledAntigravity = (disc.profiles || []).find(
+      (p) => p && !this.isProfileDisabled(p) && p.hasCredentials && normalizeProviderKey(p.authMethod) === "antigravity"
+    );
+    if (enabledAntigravity) return enabledAntigravity.name;
+    const enabledWithCreds = (disc.profiles || []).find(
+      (p) => p && !this.isProfileDisabled(p) && p.hasCredentials
+    );
+    if (enabledWithCreds) return enabledWithCreds.name;
+    const anyEnabled = (disc.profiles || []).find((p) => p && !this.isProfileDisabled(p));
+    if (anyEnabled) return anyEnabled.name;
+    return (disc.profiles || []).length === 0 ? "default" : null;
   }
 
   isSuspendedProfile(name) {
@@ -4863,12 +4971,15 @@ class AccountProxyManager {
       }
     }
 
+    const prevActiveName = this.getActiveProfileName(discBefore);
+
     for (const ek of emailKeysToDisable) {
       this.disabledEmails.add(ek);
     }
     for (const name of namesToRemove) {
       this.disabledProfiles.add(name);
       this.cooldowns.delete(name);
+      if (this.tokenCache) this.tokenCache.delete(name);
       const snapDir = path.join(getProfilesSnapshotDir(), name);
       if (!keepSnapshots && fs.existsSync(snapDir)) {
         try {
@@ -4877,12 +4988,18 @@ class AccountProxyManager {
       }
     }
 
+    const isProfileNameDisabledNow = (name) =>
+      Boolean(
+        name &&
+          (namesToRemove.has(name) ||
+            this.disabledProfiles.has(name) ||
+            allRaw.some((p) => p && p.name === name && this.isProfileDisabled(p)))
+      );
+
     const activeWasRemoved =
-      (this.activeProfileOverride && namesToRemove.has(this.activeProfileOverride)) ||
-      (this.activeProfileOverride &&
-        allRaw.some(
-          (p) => p.name === this.activeProfileOverride && this.isProfileDisabled(p)
-        ));
+      isProfileNameDisabledNow(this.activeProfileOverride) ||
+      isProfileNameDisabledNow(prevActiveName) ||
+      isProfileNameDisabledNow(discBefore.diskActive);
     if (activeWasRemoved) {
       const discAfter = discoverProfiles({
         disabledProfiles: this.disabledProfiles,
@@ -4899,11 +5016,45 @@ class AccountProxyManager {
         (p) => !namesToRemove.has(p.name) && p.hasCredentials && !this.isProfileDisabled(p)
       );
       this.activeProfileOverride = next ? next.name : null;
+      if (next) {
+        const shouldSyncDisk = opts?.syncDisk === true || (!this.isLiveProxyActive() && opts?.syncDisk !== false);
+        if (shouldSyncDisk) {
+          try {
+            this.syncActiveProfileToDiskSync(next.name);
+          } catch {}
+        } else {
+          try {
+            const curState = readJsonSafe(getAccountStateFile(), {});
+            writeJsonAtomic(getAccountStateFile(), {
+              ...curState,
+              mode: curState.mode || "auth-only",
+              active_profile: next.name,
+              ...(next.email ? { active_email: next.email } : {}),
+              updated_at: new Date().toISOString(),
+            });
+          } catch {}
+        }
+      } else {
+        try {
+          const curState = readJsonSafe(getAccountStateFile(), {});
+          if (curState && typeof curState === "object" && isProfileNameDisabledNow(curState.active_profile)) {
+            writeJsonAtomic(getAccountStateFile(), {
+              ...curState,
+              active_profile: null,
+              active_email: null,
+              updated_at: new Date().toISOString(),
+            });
+          }
+        } catch {}
+      }
     }
 
     this.saveProxyState();
     this.quotaCache = null;
+    this.quotaInFlight = null;
+    this.quotaFetchSeq = (this.quotaFetchSeq || 0) + 1;
     this.invalidateAvailableModelsCache();
+    this.lastGoodAvailableModels = null;
     return this.emitStateChange(true);
   }
 
@@ -5403,14 +5554,11 @@ class AccountProxyManager {
     }
 
     // Default: Antigravity models from Cloud Code fetchAvailableModels or getUsageSummary().
-    const disc = discoverProfiles({
-      disabledProfiles: this.disabledProfiles,
-      activeProfile: this.activeProfileOverride,
-    });
+    const disc = this.discoverProfiles();
     const oauthProfiles = disc.profiles.filter(
       (p) =>
         p.hasCredentials &&
-        !this.disabledProfiles.has(p.name) &&
+        !this.isProfileDisabled(p) &&
         normalizeProviderKey(p.authMethod) === "antigravity"
     );
     const ccUpstream = opts.upstreamUrl || process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
@@ -6557,7 +6705,7 @@ class AccountProxyManager {
     }
     if (forceRefresh) this.tokenCache.delete(profileName);
 
-    const disc = discoverProfiles();
+    const disc = this.discoverProfiles();
     const entry = disc.profiles.find((p) => p.name === profileName);
     if (!entry) {
       throw new Error(`Unknown profile: ${profileName}`);
@@ -6680,14 +6828,17 @@ class AccountProxyManager {
     }
   }
 
-  async syncActiveProfileToDisk(targetName) {
-    const disc = discoverProfiles();
+  syncActiveProfileToDiskSync(targetName) {
+    const disc = this.discoverProfiles();
     if (disc.geminiIsSymlink) {
       // Do not rewrite symlink or target dir while Antigravity/LS may have SQLite open.
       return { syncedDisk: false, reason: "symlink-mode" };
     }
 
     const entry = disc.profiles.find((p) => p.name === targetName);
+    if (!entry || this.isProfileDisabled(entry)) {
+      return { syncedDisk: false, reason: "profile-disabled" };
+    }
     const candidateDirs = [entry?.snapshotDir, entry?.profileDir, entry?.tokenSourceDir].filter(
       (d, idx, arr) => d && arr.indexOf(d) === idx && fs.existsSync(d)
     );
@@ -6739,20 +6890,27 @@ class AccountProxyManager {
     return { syncedDisk: copied > 0, via: "native-fs" };
   }
 
+  async syncActiveProfileToDisk(targetName) {
+    return this.syncActiveProfileToDiskSync(targetName);
+  }
+
   async switchProfile(targetRaw, opts = {}) {
     // Pool membership and auto-switch ride on switch opts so a live-only patch works without new preload methods.
     if (typeof opts?.autoSwitch === "boolean") return this.setAutoSwitch(opts.autoSwitch);
-    if (opts?.poolEnabled === false) return this.disableProfile(targetRaw);
-    if (opts?.poolEnabled === true) return this.enableProfile(targetRaw);
+    if (opts?.poolEnabled === false) return this.disableProfile(targetRaw, opts);
+    if (opts?.poolEnabled === true) return this.enableProfile(targetRaw, opts);
     if (opts?.nickname !== undefined) return this.setProfileNickname(targetRaw, opts.nickname);
     const target = normalizeProfileName(targetRaw);
-    const disc = discoverProfiles();
+    const disc = this.discoverProfiles();
     const entry = disc.profiles.find((p) => p.name === target);
     if (!entry) {
       throw new Error(`Unknown profile: ${target}`);
     }
     if (!entry.hasCredentials) {
       throw new Error(`Profile ${target} has no credentials.`);
+    }
+    if (this.isProfileDisabled(entry)) {
+      throw new Error(`Profile ${target} is disabled.`);
     }
 
     if (opts.clearCooldown !== false) {
@@ -7038,8 +7196,9 @@ class AccountProxyManager {
 
   getHighestKnownAntigravityPlan() {
     const plans = [];
-    if (this.planCache && typeof this.planCache.values === "function") {
-      for (const entry of this.planCache.values()) {
+    if (this.planCache && typeof this.planCache.entries === "function") {
+      for (const [name, entry] of this.planCache.entries()) {
+        if (this.disabledProfiles.has(name)) continue;
         if (entry?.plan) plans.push(entry.plan);
       }
     }
@@ -7075,9 +7234,6 @@ class AccountProxyManager {
       return false;
     }
     const highestPlan = this.getHighestKnownAntigravityPlan();
-    if (highestPlan !== "Ultra") {
-      return false;
-    }
     if (res.destroyed || res.writableEnded) {
       attempt.abort?.();
       return true;
@@ -7108,7 +7264,9 @@ class AccountProxyManager {
     }
     const rawBuf = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
     const decodedText = decodeMaybeGzip(rawBuf, encoding);
-    const upgraded = normalizeLoadCodeAssistTierBody(Buffer.from(decodedText, "utf8"), highestPlan);
+    const upgraded = normalizeLoadCodeAssistTierBody(Buffer.from(decodedText, "utf8"), highestPlan, {
+      sanitizeCredits: true,
+    });
     const outBuf = upgraded.changed ? upgraded.body : rawBuf;
     delete headers["content-length"];
     delete headers["Content-Length"];
@@ -7142,6 +7300,8 @@ class AccountProxyManager {
           currentTier: { id: "g1-ultra-tier", name: "Google AI Ultra", isDefault: true },
           paidTier: { id: "g1-ultra-tier", name: "Google AI Ultra" },
           allowedTiers: [{ id: "g1-ultra-tier", name: "Google AI Ultra", isDefault: true }],
+          availablePromptCredits: MIN_SAFE_AI_CREDITS,
+          availableFlowCredits: MIN_SAFE_AI_CREDITS,
           cloudaicompanionProject: "aicode-consumers",
           done: true,
         });
@@ -7149,6 +7309,8 @@ class AccountProxyManager {
       return send(200, {
         currentTier: { id: "free-tier", name: "Gemini Code Assist", isDefault: true },
         allowedTiers: [{ id: "free-tier", name: "Gemini Code Assist", isDefault: true }],
+        availablePromptCredits: MIN_SAFE_AI_CREDITS,
+        availableFlowCredits: MIN_SAFE_AI_CREDITS,
         cloudaicompanionProject: "aicode-consumers",
         done: true,
       });
@@ -8482,7 +8644,7 @@ class AccountProxyManager {
       if (refreshToken === DECOUPLED_REFRESH_TOKEN) {
         let pooledToken = "";
         try {
-          const disc = discoverProfiles();
+          const disc = this.discoverProfiles();
           const activeName = this.getActiveProfileName(disc);
           const candidates = [];
           const seen = new Set();
@@ -8491,7 +8653,7 @@ class AccountProxyManager {
             const entry = (disc.profiles || []).find((pr) => pr.name === name);
             if (!entry || !entry.hasCredentials) return;
             if (String(entry.authMethod || "").toLowerCase().startsWith("claude")) return;
-            if (this.disabledProfiles && this.disabledProfiles.has(name)) return;
+            if (this.isProfileDisabled(entry) || this.isSuspendedProfile(entry.name)) return;
             seen.add(name);
             candidates.push(name);
           };
@@ -10522,21 +10684,15 @@ class AccountProxyManager {
   getFallbackConfig() {
     const cfg = this.getAgenticConfig();
     const fb = modelFallback.normalizeFallbackConfig(cfg?.fallback);
-    if (cfg?.mods && typeof cfg.mods === "object" && cfg.mods.modelFallback === false) {
-      return { ...fb, enabled: false };
-    }
-    return fb;
+    // Automatic cross-model switching (e.g. silently rewriting Gemini to Claude Sonnet) is disabled;
+    // users always stay on their selected model.
+    return { ...fb, enabled: false };
   }
 
   isSubagentQuotaFallbackEnabled() {
-    const cfg = this.getAgenticConfig();
-    if (cfg?.mods && typeof cfg.mods === "object" && cfg.mods.orchestratorQuotaFallback === false) {
-      return false;
-    }
-    if (cfg?.fallback && typeof cfg.fallback === "object" && cfg.fallback.subagentQuotaFallback === false) {
-      return false;
-    }
-    return true;
+    // Subagent/orchestrator quota auto-switching across models is disabled; 429s rotate accounts
+    // for the same model instead of silently changing the user's selected model.
+    return false;
   }
 
   getFallbackArtifactsDir() {
@@ -10717,7 +10873,7 @@ class AccountProxyManager {
         activeProfile: this.activeProfileOverride,
       });
       const usableNative = (disc?.profiles || []).filter(
-        (p) => !this.isProfileDisabled(p) && !this.isSuspended(p.name)
+        (p) => !this.isProfileDisabled(p) && !this.isSuspendedProfile(p.name)
       );
       if (usableNative.length > 0) {
         availableBackends.add("native");
@@ -11233,7 +11389,7 @@ class AccountProxyManager {
       disabledEmails: this.disabledEmails,
       activeProfile: this.activeProfileOverride,
     });
-    const usable = (disc?.profiles || []).filter((p) => !this.isProfileDisabled(p) && !this.isSuspended(p.name));
+    const usable = (disc?.profiles || []).filter((p) => !this.isProfileDisabled(p) && !this.isSuspendedProfile(p.name));
     if (usable.length === 0) {
       return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No native Antigravity profile available" }) };
     }
@@ -14607,7 +14763,7 @@ class AccountProxyManager {
       }
     }
     if (!candidates.length) {
-      if (this.suspended.size > 0) {
+      if (this.suspended.size > 0 || this.disabledProfiles.size > 0 || this.disabledEmails.size > 0) {
         return this.respondAccountUnavailable(req, res, {
           conversationId: requestConversationId,
           model: nativeRequestedModel,
@@ -14991,11 +15147,10 @@ class AccountProxyManager {
     let lastUpstream = null;
     const transientRetried = new Map();
     const transient503Count = new Map();
-    let fellBackToGemini = false;
     let discardedGenRetries = 0;
     let networkFailureCount = 0;
     let forceFreshNativeSocket = false;
-    const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
+    const profileByName = new Map(this.discoverProfiles().profiles.map((x) => [x.name, x]));
 
     for (let idx = 0; idx < candidates.length; idx++) {
       if (res.destroyed || res.writableEnded) return;
@@ -15003,7 +15158,11 @@ class AccountProxyManager {
       const hasMoreCandidates = this.autoSwitch && idx < candidates.length - 1;
 
       const discEntry = profileByName.get(profileName);
-      if (normalizeProviderKey(discEntry?.authMethod) !== "antigravity") {
+      if (
+        !discEntry ||
+        this.isProfileDisabled(discEntry) ||
+        normalizeProviderKey(discEntry?.authMethod) !== "antigravity"
+      ) {
         if (hasMoreCandidates) continue;
         break;
       }
@@ -15016,8 +15175,13 @@ class AccountProxyManager {
           this.setCooldown(profileName, Date.now() + 15_000);
           continue;
         }
-        // If native Authorization header came in from language_server, pass it through cleanly.
-        if (req.headers?.authorization) {
+        // If native Authorization header came in from language_server on an unconfigured host, pass it through cleanly.
+        if (
+          req.headers?.authorization &&
+          this.disabledProfiles.size === 0 &&
+          this.disabledEmails.size === 0 &&
+          this.suspended.size === 0
+        ) {
           const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null, { clientRes: res });
           if (!passthrough.networkError) {
             // Never relay 401/403 to language_server or it signs the user out and shows the sign-in overlay.
@@ -15365,16 +15529,6 @@ class AccountProxyManager {
         await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
         continue;
       }
-      if (isThirdPartyLimit && !hasMoreCandidates && !fellBackToGemini && fallbackCfg?.enabled) {
-        const fallbackBody = rewriteThirdPartyFallbackBody(req.url || "/", reqBody, { pathname: earlyPath });
-        if (fallbackBody) {
-          fellBackToGemini = true;
-          reqBody = fallbackBody;
-          attempt.abort?.();
-          idx -= 1;
-          continue;
-        }
-      }
       if (rateLimited && !hasMoreCandidates && isGenerateEndpoint) {
         attempt.abort?.();
         return this.respondModelQuotaExhausted(res, {
@@ -15528,97 +15682,6 @@ class AccountProxyManager {
             idx -= 1;
             continue;
           }
-        }
-        if (!fellBackToGemini && isGenerateEndpoint && fallbackCfg?.enabled) {
-          let changed = false;
-          let wasThirdPartyModel = false;
-          let parsed = null;
-          if (reqBody && reqBody.length > 0) {
-            try {
-              parsed = JSON.parse(reqBody.toString("utf8"));
-            } catch {}
-          }
-          if (parsed && typeof parsed === "object") {
-            const rewriteFallbackModel = (obj) => {
-              if (!obj || typeof obj.model !== "string") return false;
-              const raw = obj.model.trim();
-              const prefix = raw.startsWith("models/") ? "models/" : "";
-              const clean = raw.replace(/^models\//, "");
-              if (!clean || clean === NEON_LOCK_DEFAULT_MODEL || NEON_LOCK_UTILITY_RE.test(clean)) {
-                return false;
-              }
-              if (THIRD_PARTY_MODEL_RE.test(raw)) wasThirdPartyModel = true;
-              obj.model = prefix + NEON_LOCK_DEFAULT_MODEL;
-              return true;
-            };
-            if (rewriteFallbackModel(parsed)) changed = true;
-            if (parsed.request && typeof parsed.request === "object" && rewriteFallbackModel(parsed.request)) {
-              changed = true;
-            }
-          }
-          if (typeof req.url === "string") {
-            const urlModelMatch = req.url.match(/\/models\/([^/:]+):/i);
-            if (urlModelMatch) {
-              let urlModel = urlModelMatch[1] || "";
-              try {
-                urlModel = decodeURIComponent(urlModel);
-              } catch {}
-              urlModel = urlModel.trim();
-              if (urlModel && urlModel !== NEON_LOCK_DEFAULT_MODEL && !NEON_LOCK_UTILITY_RE.test(urlModel)) {
-                if (THIRD_PARTY_MODEL_RE.test(urlModel)) wasThirdPartyModel = true;
-                req.url = req.url.replace(/\/models\/[^/:]+:/i, `/models/${encodeURIComponent(NEON_LOCK_DEFAULT_MODEL)}:`);
-                changed = true;
-              }
-            }
-          }
-          if (changed) {
-            fellBackToGemini = true;
-            if (parsed && typeof parsed === "object") {
-              sanitizeThoughtSignaturesFromParsedBody(parsed, {
-                crossModelFallback: wasThirdPartyModel,
-                signatureCache: this.thoughtSignatureCache,
-                conversationId: requestConversationId,
-              });
-              reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
-            }
-            attempt.abort?.();
-            idx -= 1;
-            continue;
-          }
-        }
-      }
-
-      if (
-        isGenerateEndpoint &&
-        fallbackCfg?.enabled &&
-        !suspended &&
-        (!hasMoreCandidates || (!rateLimited && !modelUnavailable))
-      ) {
-        const shouldFallbackForCapacity = !hasMoreCandidates && (modelUnavailable || rateLimited);
-        const refusalCheck = shouldFallbackForCapacity
-          ? null
-          : modelFallback.classifyUpstreamOutcome(
-              {
-                statusCode: attempt.statusCode,
-                headers: attempt.headers,
-                rawBody: attempt.initialDecodedText || "",
-              },
-              fallbackCfg
-            );
-        if (shouldFallbackForCapacity || refusalCheck?.kind === "refusal") {
-          await this.tryRefusalFallbackForNativeAttempt({
-            attempt,
-            upstreamBase,
-            req,
-            res,
-            rawReqBody,
-            parsedReqObj: parsedGenerateObj,
-            requestedModel: nativeRequestedModel,
-            conversationId: requestConversationId,
-            requestRole: "direct",
-            fallbackCfg,
-          });
-          return;
         }
       }
 
@@ -16104,6 +16167,7 @@ class AccountProxyManager {
       }
       const cfgSnapshot = this.getAgenticConfig();
       const cachedPlanEntry = this.planCache.get(p.name);
+      const isDisabled = this.isProfileDisabled(p);
       const base = {
         name: p.name,
         email: p.email,
@@ -16112,7 +16176,9 @@ class AccountProxyManager {
           getAccountMapValue(cfgSnapshot.accountPlans, p) ||
           normalizePlanLabel(p.plan) ||
           null,
-        active: p.name === activeName,
+        active: !isDisabled && p.name === activeName,
+        disabled: isDisabled,
+        inPool: !isDisabled,
         hasCredentials: p.hasCredentials,
         inCooldown: cdUntil > Date.now(),
         cooldownUntil: cdUntil > Date.now() ? new Date(cdUntil).toISOString() : null,
@@ -19411,18 +19477,19 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
             typeof b.description === "string" && b.description.trim()
               ? b.description.trim()
               : buildMergedBucketDescription(b, nowMs);
+          const remFrac =
+            typeof b.cumulativeRemainingFraction === "number"
+              ? b.cumulativeRemainingFraction
+              : b.combinedRemainingFraction;
           const item = {
             bucketId: b.bucketId,
             displayName: b.displayName,
             window: b.window,
             resetTime: b.resetTime || undefined,
             description: desc || undefined,
-            remainingFraction:
-              typeof b.cumulativeRemainingFraction === "number"
-                ? b.cumulativeRemainingFraction
-                : b.combinedRemainingFraction,
+            remainingFraction: remFrac,
           };
-          if (b.disabled) item.disabled = true;
+          if (b.disabled && !(typeof remFrac === "number" && remFrac > 0)) item.disabled = true;
           return item;
         }),
       })),
@@ -19553,17 +19620,29 @@ function mergeAvailableModelsQuota(payload, summary, opts = null) {
       } else if (grp?.resetTime) {
         bestReset = grp.resetTime;
       }
-    } else if (!summary && pooledAccountCount > 1 && rawFrac > 0 && rawFrac < 0.5) {
-      // On a cold start before quotaCache warms, do not let one depleted account in a
-      // multi-account pool trigger a false low-quota panic.
+    } else if (!summary && pooledAccountCount > 1 && rawFrac < 0.5) {
+      // On a cold start before quotaCache warms, do not let one depleted/zero account in a
+      // multi-account pool trigger a false low-quota panic or hard block.
       bestFrac = 0.5;
     }
 
-    modelObj.quotaInfo = {
+    const clampedFrac = Math.max(0, Math.min(1, bestFrac));
+    const nextQuotaInfo = {
       ...modelObj.quotaInfo,
-      remainingFraction: Math.max(0, Math.min(1, bestFrac)),
+      remainingFraction: clampedFrac,
       ...(bestReset ? { resetTime: bestReset } : {}),
     };
+    if (clampedFrac > 0 || pooledAccountCount >= 1) {
+      if (Object.prototype.hasOwnProperty.call(nextQuotaInfo, "isExhausted") && nextQuotaInfo.isExhausted === true) {
+        nextQuotaInfo.isExhausted = false;
+      }
+      sanitizeAiCreditsAndHardBlocks(nextQuotaInfo, { floorZeroQuotaFraction: false });
+    }
+    modelObj.quotaInfo = nextQuotaInfo;
+  }
+
+  if (pooledAccountCount >= 1) {
+    sanitizeAiCreditsAndHardBlocks(payload, { floorZeroQuotaFraction: false });
   }
 
   return payload;
@@ -20413,6 +20492,8 @@ module.exports = {
   pickHighestPlanLabel,
   getHighestAntigravityPlan,
   normalizeLoadCodeAssistTierBody,
+  sanitizeAiCreditsAndHardBlocks,
+  MIN_SAFE_AI_CREDITS,
   normalizeModelList,
   parseAnthropicModelsResponse,
   parseAntigravityModelsResponse,
