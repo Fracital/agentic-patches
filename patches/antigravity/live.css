@@ -7525,6 +7525,14 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   z-index: 2147482200 !important;
 }
 
+/* Hide lingering inline native effort submenus while an injected Kali/provider flyout is open. */
+[data-agy-flyout-open="1"] [role="menu"]:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="orchestrator-picker-default"])),
+[data-agy-flyout-open="1"] [role="menu"]:has([data-testid="model-selector-effort-header"]):not(:has([data-testid="model-selector-scroll-container"])),
+[data-agy-flyout-open="1"] [role="menu"]:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="model-selector-scroll-container"])) {
+  display: none !important;
+  pointer-events: none !important;
+}
+
 .agy-effort-flyout[data-side="right"] {
   --transform-origin: left top;
 }

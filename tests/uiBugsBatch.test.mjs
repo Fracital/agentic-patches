@@ -475,3 +475,355 @@ test("reasoning effort selection closes flyout and parent popover synchronously 
   assert.match(LIVE_SRC, /pop\.dataset\.agyFlyoutHoverBound = "1"/);
   assert.match(LIVE_SRC, /pop\.addEventListener\("pointerover"/);
 });
+
+test("inline Orchestrator submenu keeps its own persona list and Kali Neon hover opens base-model flyout without effort flyout", async () => {
+  const makeFakeEl = (tag, attrsInit = {}) => {
+    const attrs = new Map(Object.entries(attrsInit).map(([k, v]) => [k, String(v)]));
+    const listeners = new Map();
+    const dispatched = [];
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      nodeType: 1,
+      className: "",
+      textContent: "",
+      innerHTML: "",
+      type: "",
+      dataset: {},
+      style: { cssText: "", maxHeight: "", zIndex: "", pointerEvents: "", cursor: "" },
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      isConnected: true,
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        if (child.parentNode) {
+          child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+        }
+        child.parentElement = el;
+        child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parentNode) {
+          child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+        }
+        child.parentElement = el;
+        child.parentNode = el;
+        if (!ref) {
+          el.children.push(child);
+          return child;
+        }
+        const idx = el.children.indexOf(ref);
+        if (idx >= 0) el.children.splice(idx, 0, child);
+        else el.children.push(child);
+        return child;
+      },
+      replaceWith(next) {
+        const p = el.parentNode;
+        if (!p) return;
+        const idx = p.children.indexOf(el);
+        if (idx < 0) return;
+        next.parentElement = p;
+        next.parentNode = p;
+        p.children.splice(idx, 1, next);
+        el.parentElement = null;
+        el.parentNode = null;
+        el.isConnected = false;
+      },
+      remove() {
+        el.isConnected = false;
+        if (el.parentNode) {
+          el.parentNode.children = el.parentNode.children.filter((c) => c !== el);
+          el.parentNode = null;
+          el.parentElement = null;
+        }
+      },
+      matches(sel) {
+        const parts = sel.split(",").map((s) => s.trim()).filter(Boolean);
+        return parts.some((part) => {
+          const attrMatches = [...part.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+          if (attrMatches.length === 0) return false;
+          return attrMatches.every(([, key, val]) => {
+            if (val === undefined) return attrs.has(key);
+            return attrs.get(key) === val;
+          });
+        });
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (cur.matches?.(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(node) {
+        let cur = node;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const visit = (node) => {
+          for (const ch of node.children || []) {
+            if (ch.matches?.(sel)) out.push(ch);
+            visit(ch);
+          }
+        };
+        visit(el);
+        return out;
+      },
+      querySelector(sel) {
+        return el.querySelectorAll(sel)[0] || null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const arr = listeners.get(type);
+        if (arr) listeners.set(type, arr.filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        const evt = { ...ev, target: ev.target || el, preventDefault() {}, stopPropagation() {} };
+        dispatched.push(evt.type);
+        const arr = [...(listeners.get(evt.type) || [])];
+        for (const fn of arr) fn(evt);
+        if (evt.bubbles && el.parentElement) el.parentElement.dispatchEvent(evt);
+      },
+      dispatched,
+    };
+    return el;
+  };
+
+  const body = makeFakeEl("body");
+  const pop1 = makeFakeEl("div", { role: "menu" });
+  const scrollContainer = makeFakeEl("div", { "data-testid": "model-selector-scroll-container" });
+  const orchTrigger = makeFakeEl("div", { "data-testid": "model-selector-orchestrator", role: "menuitem" });
+  const pop2 = makeFakeEl("div", { role: "menu" });
+  const nativeOrchRow = makeFakeEl("div", {
+    "data-testid": "orchestrator-picker-row",
+    "aria-expanded": "true",
+    role: "menuitem",
+  });
+  const nativeDefault = makeFakeEl("div", { "data-testid": "orchestrator-picker-default", role: "menuitem" });
+  pop2.appendChild(nativeDefault);
+  pop2.appendChild(nativeOrchRow);
+  scrollContainer.appendChild(orchTrigger);
+  scrollContainer.appendChild(pop2);
+  pop1.appendChild(scrollContainer);
+  body.appendChild(pop1);
+
+  const doc = {
+    body,
+    createElement: (tag) => makeFakeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+  };
+
+  const logoStart = LIVE_SRC.indexOf("  const MINIMAX_LOGO_SVG =");
+  const logoEnd = LIVE_SRC.indexOf("  let logoSvgSeq = 0;", logoStart);
+  const logoBlock = LIVE_SRC.slice(logoStart, logoEnd);
+  const enhanceFn = extractFunctionSource(LIVE_SRC, "enhanceOpenModelDropdown");
+  const closeKaliFn = extractFunctionSource(LIVE_SRC, "closeActiveKaliFlyout");
+  const closeAllFn = extractFunctionSource(LIVE_SRC, "closeAllModelFlyouts");
+  const getCatFn = extractFunctionSource(LIVE_SRC, "getProviderCatalog");
+  const getConnFn = extractFunctionSource(LIVE_SRC, "getConnectedProviderModels");
+  const humanizeFn = extractFunctionSource(LIVE_SRC, "humanizeModelId");
+
+  const ctx = vm.createContext({
+    document: doc,
+    PointerEvent: class FakePointerEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+    },
+    MouseEvent: class FakeMouseEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+    },
+    requestAnimationFrame: (fn) => fn(),
+  });
+
+  const harness = vm.runInContext(
+    `(() => {
+      ${logoBlock}
+      const uniqueLogoSvg = (s) => s;
+      const CHECK_ICON_SVG = '<svg data-check="1"></svg>';
+      const RIGHT_CHEVRON_SVG = '<svg data-chev="1"></svg>';
+      const NEW_BADGE_INFO_SVG = '<svg data-info="1"></svg>';
+      const MENU_ID = "agy-account-menu";
+      const APPEARANCE_PANEL_ID = "agy-appearance-panel";
+      const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
+      const MODS_VIEW_ID = "agy-settings-mods-view";
+      const MODEL_FLYOUT_SELECTOR =
+        '[data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout]';
+      const THINKING_LEVEL_LABELS = { low: "Low", medium: "Medium", high: "High" };
+      let activeKaliFlyout = null;
+      let activeEffortFlyout = null;
+      let suppressFlyoutHoverUntil = 0;
+      let suppressNativePersonaClearUntil = 0;
+      let cachedPersonaState = {
+        activeVariantId: "",
+        orchestratorVariantId: "",
+        personaBaseModels: { "kali-neon": "minimax:minimax-m3.1-flash" },
+        personas: [{ id: "kali-neon", name: "Kali Neon" }],
+        catalog: [{ id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash" }],
+      };
+      let cachedProvidersState = {};
+      const isModEnabled = () => true;
+      const hasOpenModelSelector = () => true;
+      const clearKaliFlyoutCloseTimer = () => {};
+      const clearEffortFlyoutCloseTimer = () => {};
+      const scheduleCloseKaliFlyout = () => {};
+      const scheduleCloseEffortFlyout = () => {};
+      const closeActiveEffortFlyout = () => {
+        if (activeEffortFlyout?.el) activeEffortFlyout.el.remove();
+        activeEffortFlyout = null;
+      };
+      const attachFlyoutLeaveGuards = () => () => {};
+      const positionEffortFlyout = () => {};
+      const stripRedundantThinkingLevelSuffixFromRow = () => {};
+      const stripRedundantThinkingSuffix = (s) => s;
+      const ensurePersonaStateLoaded = async () => cachedPersonaState;
+      const ensureProvidersStateLoaded = async () => cachedProvidersState;
+      const getAvailableThinkingLevels = () => ["low", "medium", "high"];
+      const getActiveThinkingLevel = () => "medium";
+      const getPersonaChosenBase = () => "minimax:minimax-m3.1-flash";
+      const getPersonaBaseLabel = (_st, base) => base;
+      const clickOrchestratorSelectFallback = () => {};
+      const clickNonOrchestratorSelectFallback = () => {};
+      const dismissModelSelectorPopover = () => {};
+      const syncComposerModelTriggerLabel = () => {};
+      const getActiveConversationId = () => "conv-1";
+      const savePersonaConfigPatch = async () => cachedPersonaState;
+      ${closeKaliFn}
+      ${closeAllFn}
+      ${getCatFn}
+      ${getConnFn}
+      ${humanizeFn}
+      ${enhanceFn}
+      return { enhanceOpenModelDropdown, closeAllModelFlyouts, closeActiveKaliFlyout };
+    })()`,
+    ctx
+  );
+
+  // First pass creates both pop2's orch list and pop1's direct list.
+  harness.enhanceOpenModelDropdown(true);
+  // Second forced pass must not let pop1 overwrite pop2's inline orch list.
+  harness.enhanceOpenModelDropdown(true);
+
+  const pop2List = pop2.children.find((c) => c.getAttribute("data-agy-persona-list") === "1");
+  const pop1List = scrollContainer.children.find((c) => c.getAttribute("data-agy-persona-list") === "1");
+  assert.ok(pop2List, "pop2 must have its own persona list");
+  assert.ok(pop1List, "pop1 must have its own persona list");
+  assert.notEqual(pop1List, pop2List, "pop1 and pop2 must not share a persona list element");
+  assert.match(pop2List.getAttribute("data-agy-persona-list-sig") || "", /^orch\|/);
+  assert.match(pop1List.getAttribute("data-agy-persona-list-sig") || "", /^direct\|/);
+  assert.equal(nativeDefault.dataset.agyPersonaBound, "1");
+
+  const neonRow = pop2List.querySelector('[data-agy-target-id="kali-neon@minimax:minimax-m3.1-flash"]');
+  assert.ok(neonRow, "Kali Neon row should be inside pop2's orch list");
+
+  // Hovering via pointerenter opens the Kali Neon base-model flyout, marks pop2, and leaves native row.
+  neonRow.dispatchEvent({ type: "pointerenter" });
+  assert.ok(body.querySelector('[data-agy-kali-base-flyout="kali-neon"]'), "Kali Neon base-model flyout must open on pointerenter");
+  assert.equal(body.querySelector('[data-agy-effort-flyout="1"]'), null, "Effort flyout must not open on Kali Neon row hover");
+  assert.equal(pop2.getAttribute("data-agy-flyout-open"), "1", "pop2 must be marked with data-agy-flyout-open=1");
+  assert.ok(nativeOrchRow.dispatched.includes("pointerout"), "expanded native orchestrator row must receive pointerout");
+  assert.ok(nativeOrchRow.dispatched.includes("pointerleave"), "expanded native orchestrator row must receive pointerleave");
+  assert.ok(nativeOrchRow.dispatched.includes("mouseout"), "expanded native orchestrator row must receive mouseout");
+  assert.ok(nativeOrchRow.dispatched.includes("mouseleave"), "expanded native orchestrator row must receive mouseleave");
+
+  // Closing the Kali flyout clears data-agy-flyout-open on pop2.
+  harness.closeActiveKaliFlyout();
+  assert.equal(pop2.getAttribute("data-agy-flyout-open"), null, "closeActiveKaliFlyout must clear data-agy-flyout-open");
+
+  // Re-opening via mouseenter marks pop2 again, and closeAllModelFlyouts clears it.
+  neonRow.dispatchEvent({ type: "mouseenter" });
+  assert.equal(pop2.getAttribute("data-agy-flyout-open"), "1");
+  harness.closeAllModelFlyouts();
+  assert.equal(pop2.getAttribute("data-agy-flyout-open"), null, "closeAllModelFlyouts must clear data-agy-flyout-open");
+});
+
+test("positionEffortFlyout flips left for inline Orchestrator submenus and live.css hides inline native effort menus", () => {
+  const posFn = extractFunctionSource(LIVE_SRC, "positionEffortFlyout");
+
+  // Case 1: pop2's parent positioner carries data-side="left".
+  const ctx1 = vm.createContext({ window: { innerWidth: 1280, innerHeight: 800 } });
+  const pos1 = vm.runInContext(`(${posFn})`, ctx1);
+  const fly1 = {
+    offsetWidth: 280,
+    offsetHeight: 200,
+    dataset: {},
+    style: {},
+    hasAttribute: (k) => k === "data-agy-kali-base-flyout",
+    getBoundingClientRect: () => ({ width: 280, height: 200 }),
+  };
+  const row1 = { getBoundingClientRect: () => ({ left: 500, right: 720, top: 200, bottom: 230 }) };
+  const pop1El = {
+    dataset: {},
+    parentElement: { dataset: { side: "left" } },
+    getBoundingClientRect: () => ({ left: 490, right: 730, top: 150, bottom: 400 }),
+  };
+  pos1(fly1, row1, pop1El);
+  assert.equal(fly1.dataset.side, "left", "parentElement.dataset.side='left' must flip flyout left");
+
+  // Case 2: inline pop2 inside mainPop positioned to the left of mainPop.
+  const mainScroll = {
+    closest: () => mainPop,
+    getBoundingClientRect: () => ({ left: 740, right: 1020, top: 150, bottom: 460 }),
+  };
+  const mainPop = {
+    contains: (el) => el === pop2Inline,
+    getBoundingClientRect: () => ({ left: 740, right: 1020, top: 150, bottom: 460 }),
+  };
+  const pop2Inline = {
+    dataset: {},
+    parentElement: { dataset: {} },
+    contains: () => false,
+    getBoundingClientRect: () => ({ left: 480, right: 730, top: 150, bottom: 400 }),
+  };
+  const ctx2 = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800 },
+    document: {
+      querySelector: (sel) => (sel.includes("model-selector-scroll-container") ? mainScroll : null),
+    },
+  });
+  const pos2 = vm.runInContext(`(${posFn})`, ctx2);
+  const fly2 = {
+    offsetWidth: 280,
+    offsetHeight: 200,
+    dataset: {},
+    style: {},
+    hasAttribute: (k) => k === "data-agy-kali-base-flyout",
+    getBoundingClientRect: () => ({ width: 280, height: 200 }),
+  };
+  pos2(fly2, { getBoundingClientRect: () => ({ left: 490, right: 720, top: 200, bottom: 230 }) }, pop2Inline);
+  assert.equal(fly2.dataset.side, "left", "inline submenu to the left of mainPop must flip flyout left");
+
+  assert.ok(
+    LIVE_CSS.includes('[data-agy-flyout-open="1"] [role="menu"]:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="orchestrator-picker-default"]))'),
+    "live.css must hide lingering inline orchestrator-picker-effort submenus while a Kali/provider flyout is open"
+  );
+});

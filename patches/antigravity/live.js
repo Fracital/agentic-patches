@@ -12581,8 +12581,9 @@ const OPENCODE_LOGO_SVG =
   function closeActiveKaliFlyout() {
     if (!activeKaliFlyout) return;
     clearKaliFlyoutCloseTimer();
-    const { el, row, onDocKey, removeLeaveGuards } = activeKaliFlyout;
+    const { el, row, popEl, onDocKey, removeLeaveGuards } = activeKaliFlyout;
     activeKaliFlyout = null;
+    popEl?.removeAttribute?.("data-agy-flyout-open");
     if (typeof removeLeaveGuards === "function") {
       removeLeaveGuards();
     }
@@ -12612,6 +12613,9 @@ const OPENCODE_LOGO_SVG =
         if (row && typeof row.setAttribute === "function") {
           row.setAttribute("aria-expanded", "false");
         }
+      }
+      for (const openPop of document.querySelectorAll('[data-agy-flyout-open="1"]') || []) {
+        openPop?.removeAttribute?.("data-agy-flyout-open");
       }
     }
   }
@@ -12751,11 +12755,18 @@ const OPENCODE_LOGO_SVG =
 
     // Continue in the same direction as the parent submenu when popEl already opened left,
     // or when popEl is a native submenu sitting to the left of the main model selector popover.
-    let preferLeft = popEl?.dataset?.side === "left";
+    let preferLeft =
+      popEl?.dataset?.side === "left" ||
+      popEl?.parentElement?.dataset?.side === "left";
     if (!preferLeft && typeof document !== "undefined" && typeof document.querySelector === "function") {
       const mainScroll = document.querySelector('[data-testid="model-selector-scroll-container"]');
       const mainPop = mainScroll?.closest?.('[role="listbox"], [role="menu"]') || mainScroll;
-      if (mainPop && mainPop !== popEl && typeof mainPop.contains === "function" && !mainPop.contains(popEl)) {
+      if (
+        mainPop &&
+        mainPop !== popEl &&
+        mainScroll !== popEl &&
+        !(typeof popEl?.contains === "function" && mainScroll && popEl.contains(mainScroll))
+      ) {
         const mainRect = mainPop.getBoundingClientRect?.();
         if (mainRect && Number.isFinite(mainRect.left) && mainRect.left >= popRect.right - 20) {
           preferLeft = true;
@@ -14810,16 +14821,48 @@ const OPENCODE_LOGO_SVG =
       }
       const listSig = sigParts.join("|");
 
+      const isOwnedByCurrentPop = (el) => {
+        if (!el) return false;
+        const ownerMenu = el.closest?.('[role="menu"], [role="listbox"]');
+        return !ownerMenu || ownerMenu === pop;
+      };
+      const dismissNativeEffortSubmenus = (popEl, nextTarget = null) => {
+        if (!popEl) return;
+        popEl.setAttribute?.("data-agy-flyout-open", "1");
+        if (typeof popEl.querySelectorAll !== "function") return;
+        const openNativeTriggers = popEl.querySelectorAll(
+          '[data-testid="orchestrator-picker-row"][aria-expanded="true"], [data-testid="orchestrator-picker-row"][data-popup-open], [data-testid="model-selector-effort-group-row"][aria-expanded="true"], [data-testid="model-selector-effort-group-row"][data-popup-open]'
+        );
+        for (const trig of openNativeTriggers || []) {
+          const ownerMenu = trig.closest?.('[role="menu"], [role="listbox"]');
+          if (ownerMenu && ownerMenu !== popEl) continue;
+          try {
+            if (typeof PointerEvent === "function") {
+              trig.dispatchEvent?.(new PointerEvent("pointerout", { bubbles: true, relatedTarget: nextTarget || null }));
+              trig.dispatchEvent?.(new PointerEvent("pointerleave", { bubbles: false, relatedTarget: nextTarget || null }));
+            }
+            if (typeof MouseEvent === "function") {
+              trig.dispatchEvent?.(new MouseEvent("mouseout", { bubbles: true, relatedTarget: nextTarget || null }));
+              trig.dispatchEvent?.(new MouseEvent("mouseleave", { bubbles: false, relatedTarget: nextTarget || null }));
+            }
+          } catch {}
+        }
+      };
+
       // Strip redundant "(Low)" / "(Medium)" suffix from native model rows that already render a thinking badge.
       const nativeBadgeRowSelector =
         '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="orchestrator-picker-row"]';
       for (const nativeRow of targetContainer.querySelectorAll(nativeBadgeRowSelector)) {
+        if (!isOwnedByCurrentPop(nativeRow)) continue;
         if (nativeRow.getAttribute("data-agy-persona-option") === "1") continue;
         if (nativeRow.closest?.('[data-agy-persona-list="1"]')) continue;
         stripRedundantThinkingLevelSuffixFromRow(nativeRow);
       }
 
-      const existingList = pop.querySelector('[data-agy-persona-list="1"]');
+      const existingList =
+        Array.from(targetContainer.children || []).find(
+          (ch) => ch?.getAttribute?.("data-agy-persona-list") === "1"
+        ) || null;
       if (existingList) {
         if (!forceRefresh || existingList.getAttribute("data-agy-persona-list-sig") === listSig) continue;
       }
@@ -14829,6 +14872,8 @@ const OPENCODE_LOGO_SVG =
         pop.dataset.agyFlyoutHoverBound = "1";
         pop.addEventListener("pointerover", (ev) => {
           if (!activeKaliFlyout && !activeEffortFlyout) return;
+          const eventMenu = ev.target?.closest?.('[role="menu"], [role="listbox"]');
+          if (eventMenu && eventMenu !== pop) return;
           const row = ev.target?.closest?.(
             '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="model-selector-view-usage"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [role="option"], [role="menuitem"]'
           );
@@ -14844,6 +14889,7 @@ const OPENCODE_LOGO_SVG =
       const nativeSelector =
         '[data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
       for (const opt of targetContainer.querySelectorAll(nativeSelector)) {
+        if (!isOwnedByCurrentPop(opt)) continue;
         if (opt.dataset?.agyPersonaBound === "1") continue;
         if (opt.getAttribute("data-agy-persona-option") === "1") continue;
         if (opt.closest?.('[data-agy-persona-list="1"]')) continue;
@@ -14895,11 +14941,16 @@ const OPENCODE_LOGO_SVG =
         if (Date.now() < suppressFlyoutHoverUntil) return;
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
+          if (typeof closeActiveEffortFlyout === "function") closeActiveEffortFlyout();
+          if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
+          else popEl.setAttribute?.("data-agy-flyout-open", "1");
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
           return;
         }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected) return;
+        if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
+        else popEl.setAttribute?.("data-agy-flyout-open", "1");
         const modelList = Array.isArray(models) ? models : [];
         const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[providerId] : null;
         const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
@@ -15101,6 +15152,10 @@ const OPENCODE_LOGO_SVG =
         right.appendChild(chevWrap);
         row.appendChild(right);
 
+        row.addEventListener("pointerenter", () => {
+          clearKaliFlyoutCloseTimer();
+          openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
+        });
         row.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();
           openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
@@ -15166,11 +15221,16 @@ const OPENCODE_LOGO_SVG =
         if (Date.now() < suppressFlyoutHoverUntil) return;
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
+          if (typeof closeActiveEffortFlyout === "function") closeActiveEffortFlyout();
+          if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
+          else popEl.setAttribute?.("data-agy-flyout-open", "1");
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
           return;
         }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected) return;
+        if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
+        else popEl.setAttribute?.("data-agy-flyout-open", "1");
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
         flyEl.setAttribute("aria-label", `${persona.name} base model`);
@@ -15322,6 +15382,10 @@ const OPENCODE_LOGO_SVG =
           pEffortLbl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
           pEffortLbl.addEventListener("click", (ev) => openPersonaEffort(ev, false));
         }
+        pRow.addEventListener("pointerenter", () => {
+          clearKaliFlyoutCloseTimer();
+          openKaliBaseModelFlyout(pRow, persona, pop);
+        });
         pRow.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();
           openKaliBaseModelFlyout(pRow, persona, pop);
