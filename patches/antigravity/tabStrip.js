@@ -637,6 +637,7 @@
     let lsConversations = [];
     let knownPinnedTabs = loadKnownPinnedTabs();
     let pendingRemovedTabs = new Map();
+    let locallyUnpinnedTabs = new Map();
     let pendingRenames = new Map();
     let lastPinnedCacheSig = "";
     let lastTitleFetchAt = 0;
@@ -979,17 +980,46 @@
             ? fetch
             : null;
       if (!fetchFn) return Promise.resolve(null);
+      const ep =
+        typeof window !== "undefined" && window.__agyLsEndpoint && typeof window.__agyLsEndpoint === "object"
+          ? window.__agyLsEndpoint
+          : null;
       const headers = {
         "Content-Type": "application/json",
         "Connect-Protocol-Version": "1",
       };
-      const csrf = getLsCsrfToken();
+      if (ep?.headers && typeof ep.headers === "object") {
+        for (const [k, v] of Object.entries(ep.headers)) {
+          if (typeof v !== "string" || !v) continue;
+          const lk = k.toLowerCase();
+          if (
+            lk === "authorization" ||
+            lk === "x-codeium-session-id" ||
+            lk === "x-codeium-csrf-token" ||
+            lk === "x-antigravity-csrf-token"
+          ) {
+            headers[lk] = v;
+          }
+        }
+      }
+      const csrf =
+        headers["x-codeium-csrf-token"] ||
+        headers["x-antigravity-csrf-token"] ||
+        getLsCsrfToken();
       if (csrf) {
         headers["x-codeium-csrf-token"] = String(csrf);
         headers["x-antigravity-csrf-token"] = String(csrf);
       }
+      const locOrigin = typeof window !== "undefined" ? String(window.location?.origin || "") : "";
+      const basePrefix =
+        ep?.origin &&
+        typeof ep.origin === "string" &&
+        /^https?:\/\//i.test(ep.origin) &&
+        (!locOrigin || locOrigin !== ep.origin)
+          ? ep.origin
+          : "";
       return Promise.resolve(
-        fetchFn(`/product.v1.ConversationService/${method}`, {
+        fetchFn(`${basePrefix}/product.v1.ConversationService/${method}`, {
           method: "POST",
           credentials: "same-origin",
           headers,
@@ -998,7 +1028,7 @@
       ).then((res) => {
         if (res && res.ok) return res.json();
         if (method === "UpdateConversation" && body?.conversationId && body?.annotations) {
-          return fetchFn("/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", {
+          return fetchFn(`${basePrefix}/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`, {
             method: "POST",
             credentials: "same-origin",
             headers,
@@ -1085,7 +1115,51 @@
         .catch(() => {});
     }
 
-    const PENDING_REMOVE_TTL_MS = 8000;
+    const PENDING_REMOVE_TTL_MS = 30000;
+
+    function isLocallyUnpinned(convId, lsConv = null) {
+      const id = normalizeId(convId);
+      if (!id || locallyUnpinnedTabs.size === 0) return false;
+      const entry = locallyUnpinnedTabs.get(id);
+      if (!entry) return false;
+      if (lsConv?.pinned && entry.sawUnpinnedOnServer) {
+        return false;
+      }
+      return true;
+    }
+
+    function clearConversationFromLocalState(id) {
+      let changed = false;
+      const next = sanitizeTabStripState(state);
+      if (next.pinnedIds.includes(id)) {
+        next.pinnedIds = next.pinnedIds.filter((pid) => pid !== id);
+        changed = true;
+      }
+      if (next.tabOrder.includes(id)) {
+        next.tabOrder = next.tabOrder.filter((tid) => tid !== id);
+        changed = true;
+      }
+      if (next.tabGroupMap && Object.prototype.hasOwnProperty.call(next.tabGroupMap, id)) {
+        delete next.tabGroupMap[id];
+        changed = true;
+      }
+      stableSeenOrder = stableSeenOrder.filter((tid) => tid !== id);
+      if (changed) commitState(next);
+    }
+
+    function removeConversationFromSharedTabs(id) {
+      const source =
+        sharedTabsSnapshot && Array.isArray(sharedTabsSnapshot.tabs)
+          ? sharedTabsSnapshot
+          : loadSharedTabs();
+      if (source && Array.isArray(source.tabs)) {
+        const filtered = source.tabs.filter((t) => normalizeId(t?.id) !== id);
+        if (filtered.length !== source.tabs.length) {
+          sharedTabsSnapshot = { ...source, tabs: filtered, updatedAt: Date.now() };
+          publishSharedTabs(filtered);
+        }
+      }
+    }
 
     function markPendingRemoved(convId, kind) {
       const id = normalizeId(convId);
@@ -1109,22 +1183,69 @@
     function unpinConversation(convId) {
       const id = normalizeId(convId);
       if (!id) return;
+      locallyUnpinnedTabs.set(id, { at: Date.now(), sawUnpinnedOnServer: false });
       markPendingRemoved(id, "unpin");
       knownPinnedTabs.delete(id);
       persistKnownPinnedTabs();
       lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, pinned: false } : c));
+      lsConvVersion += 1;
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
           ...dataOverride,
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      clearConversationFromLocalState(id);
+      removeConversationFromSharedTabs(id);
+      const store = getConversationStore();
+      let nextRev = 0;
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, pinned: false, annotations: { pinned: false } }, nextRev);
+          if (typeof store.syncPrefetchPins === "function") {
+            store.syncPrefetchPins(lsConversations.filter((c) => c.pinned).map((c) => c.id));
+          }
+        } catch {}
+      }
+      try {
+        if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+          const escId = id.replace(/["\\]/g, "\\$&");
+          for (const row of document.querySelectorAll(
+            `[data-cascade-id="${escId}"], [data-conv-id="${escId}"], [data-conversation-id="${escId}"]`
+          )) {
+            if (row?.getAttribute?.("data-pinned") === "true") {
+              row.setAttribute?.("data-pinned", "false");
+            }
+          }
+        }
+      } catch {}
       lastRenderSignature = "";
+      cachedDomTabs = null;
       render();
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
         annotations: { pinned: false },
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res) {
+            try {
+              const mmBridge = typeof window !== "undefined" ? window.agyMultiMonitorBridge : null;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, pinned: false, annotations: { pinned: false } },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+            lastTitleFetchAt = 0;
+            maybeFetchConversations([], true);
+          }
+        })
+        .catch(() => {});
     }
 
     function archiveConversation(convId) {
@@ -1134,13 +1255,24 @@
       knownPinnedTabs.delete(id);
       persistKnownPinnedTabs();
       lsConversations = lsConversations.filter((c) => c.id !== id);
+      lsConvVersion += 1;
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
           ...dataOverride,
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      clearConversationFromLocalState(id);
+      removeConversationFromSharedTabs(id);
+      const store = getConversationStore();
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, deleted: true }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
+      cachedDomTabs = null;
       render();
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
@@ -1155,13 +1287,24 @@
       knownPinnedTabs.delete(id);
       persistKnownPinnedTabs();
       lsConversations = lsConversations.filter((c) => c.id !== id);
+      lsConvVersion += 1;
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
           ...dataOverride,
           tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
         };
       }
+      clearConversationFromLocalState(id);
+      removeConversationFromSharedTabs(id);
+      const store = getConversationStore();
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          const nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, deleted: true }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
+      cachedDomTabs = null;
       render();
       void callConversationRpc("DeleteConversation", {
         conversationId: id,
@@ -1224,7 +1367,15 @@
               ? parsedUpdated
               : 0;
         const pendingRem = getPendingRemoval(id);
-        const isPinned = Boolean(conv.annotations?.pinned || conv.pinned) && !pendingRem;
+        const rawPinned = Boolean(conv.annotations?.pinned || conv.pinned);
+        const localUnpin = locallyUnpinnedTabs.get(id);
+        if (!rawPinned) {
+          if (localUnpin) localUnpin.sawUnpinnedOnServer = true;
+          if (pendingRem && pendingRem.kind === "unpin") pendingRemovedTabs.delete(id);
+        } else if (localUnpin && localUnpin.sawUnpinnedOnServer) {
+          locallyUnpinnedTabs.delete(id);
+        }
+        const isPinned = rawPinned && !pendingRem && !(localUnpin && !localUnpin.sawUnpinnedOnServer);
         if (!isPinned) {
           knownPinnedTabs.delete(id);
         }
@@ -2492,6 +2643,7 @@
         }
         const isPinned = Boolean(
           !pendingRem &&
+            !isLocallyUnpinned(id, lsConv) &&
             (lsConv?.pinned ||
               row.getAttribute?.("data-pinned") === "true" ||
               isInsidePinnedSidebarSection(row) ||
@@ -2580,6 +2732,7 @@
           }
           const isPinned = Boolean(
             !pendingRem &&
+              !isLocallyUnpinned(id, lsConv) &&
               (lsConv?.pinned ||
                 el.getAttribute?.("data-pinned") === "true" ||
                 isInsidePinnedSidebarSection(el) ||
@@ -2652,6 +2805,7 @@
         if (getPendingRemoval(pid)) continue;
         const lsConv = lsById.get(pid);
         if (lsConv && !lsConv.pinned) continue;
+        if (isLocallyUnpinned(pid, lsConv)) continue;
         seen.add(pid);
         const updatedAt = Number(lsConv?.updatedAt || known.updatedAt || 0);
         tabs.push({
@@ -2709,7 +2863,9 @@
         if (shared && Array.isArray(shared.tabs) && (shared.tabs.length > 0 || localPinned.length === 0)) {
           const localById = new Map();
           for (const t of tabs) localById.set(normalizeId(t.id), t);
-          const mergedShared = shared.tabs.map((st) => {
+          const mergedShared = shared.tabs
+            .filter((st) => !getPendingRemoval(st.id) && !isLocallyUnpinned(st.id, localById.get(st.id)))
+            .map((st) => {
             const local = localById.get(st.id);
             const title =
               local && isRealTitle(local.title)
@@ -3515,9 +3671,7 @@
     function handleCloseTab(tab) {
       if (typeof callbacks.onCloseTab === "function") {
         callbacks.onCloseTab(tab.id, tab);
-        if (typeof window.__agyTabStripRpc === "function" || tab.pinned) {
-          unpinConversation(tab.id);
-        }
+        unpinConversation(tab.id);
         return;
       }
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
@@ -4343,6 +4497,25 @@
         tabEl.appendChild(closeBtn);
       }
 
+      tabEl.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 1) return;
+        if (ev.target?.closest?.("input, textarea")) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      tabEl.addEventListener("auxclick", (ev) => {
+        if (ev.button !== 1) return;
+        if (ev.target?.closest?.(".agy-tab-close, input, textarea")) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const curTab = tabRef.current;
+        if (!curTab || !curTab.id) return;
+        if (tabEl.dataset.splitPane === "1") {
+          handleRemoveFromSplitView(curTab);
+        } else {
+          handleCloseTab(curTab);
+        }
+      });
       tabEl.addEventListener("click", (ev) => handleSelectTab(tabRef.current, ev));
       tabEl.addEventListener("dblclick", (ev) => {
         const curTab = tabRef.current;
@@ -6963,6 +7136,7 @@
       cachedLeftTrackWidth = 0;
       measuredTabWidths.clear();
       pendingRemovedTabs.clear();
+      locallyUnpinnedTabs.clear();
       pendingRenames.clear();
       tabRefsById.clear();
       cachedSidebarShell = null;

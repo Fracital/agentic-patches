@@ -4200,3 +4200,167 @@ test("tabStrip never hides virtualized sidebar list or scroll container when onl
 
   env.api.destroy();
 });
+
+test("middle-click closes and unpins tabs, prevents autoscroll, and removes split-view tabs without unpinning", async () => {
+  const env = createMockDomEnv();
+  const rpcCalls = [];
+  const splitClosed = [];
+  env.window.fetch = (url, init) => {
+    const u = String(url);
+    if (u.includes("UpdateConversation")) {
+      rpcCalls.push({ url: u, body: JSON.parse(init?.body || "{}") });
+    }
+    if (u.includes("ListConversations")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            { id: "mc-1", annotations: { title: "Mid Tab", pinned: true }, state: { runState: "IDLE" } },
+            { id: "mc-2", annotations: { title: "Split Tab", pinned: true }, state: { runState: "IDLE" } },
+          ],
+        }),
+      });
+    }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  };
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", tabOrder: ["mc-1", "mc-2"] },
+    callbacks: {
+      onCloseSplitPane: (id) => splitClosed.push(id),
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  env.api.refresh();
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const tab1 = root.querySelector('[data-conv-id="mc-1"]');
+  assert.ok(tab1);
+
+  let mdPrevented = false;
+  let mdStopped = false;
+  tab1.dispatch("mousedown", {
+    button: 1,
+    preventDefault: () => { mdPrevented = true; },
+    stopPropagation: () => { mdStopped = true; },
+  });
+  assert.equal(mdPrevented, true);
+  assert.equal(mdStopped, true);
+
+  let auxPrevented = false;
+  tab1.dispatch("auxclick", {
+    button: 1,
+    preventDefault: () => { auxPrevented = true; },
+    stopPropagation: () => {},
+  });
+  assert.equal(auxPrevented, true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.api.getState().tabOrder.includes("mc-1"), false);
+  assert.ok(
+    rpcCalls.some((c) => c.body?.conversationId === "mc-1" && c.body?.annotations?.pinned === false),
+    "middle-click must send UpdateConversation pinned=false"
+  );
+
+  // Split-view tab middle-click removes from split view without unpinning.
+  rpcCalls.length = 0;
+  env.window.history.pushState({}, "", "/c/mc-2+other-split");
+  env.api.refresh();
+  const tab2 = root.querySelector('[data-conv-id="mc-2"]');
+  assert.ok(tab2);
+  tab2.dataset.splitPane = "1";
+  tab2.dispatch("auxclick", {
+    button: 1,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(splitClosed, ["mc-2"]);
+  assert.equal(rpcCalls.length, 0, "split-view middle-click must not unpin");
+
+  env.api.destroy();
+});
+
+test("unpin uses captured __agyLsEndpoint headers, updates conversation store, clears local state with onCloseTab, and resists stale DOM resurrection", async () => {
+  const env = createMockDomEnv();
+  const fetched = [];
+  const deltas = [];
+  let serverPinned = true;
+  env.window.location.origin = "http://127.0.0.1:3000";
+  env.window.__agyLsEndpoint = {
+    origin: "http://127.0.0.1:46077",
+    headers: {
+      "x-codeium-csrf-token": "cap-csrf-123",
+      "x-antigravity-csrf-token": "cap-csrf-123",
+    },
+  };
+  env.window.__agyConversationStore = {
+    getList: () => [{ id: "up-1", title: "Pin One", pinned: serverPinned }],
+    getRev: () => 5,
+    applySnapshot: () => true,
+    applyDelta: (d, rev) => { deltas.push({ d, rev }); return true; },
+    subscribe: () => () => {},
+    isFresh: () => false,
+    syncPrefetchPins: () => {},
+  };
+  env.window.fetch = (url, init) => {
+    const u = String(url);
+    fetched.push({ url: u, headers: init?.headers || {}, body: JSON.parse(init?.body || "{}") });
+    if (u.includes("UpdateConversation")) {
+      serverPinned = false;
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    }
+    if (u.includes("ListConversations")) {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          conversations: [
+            { id: "up-1", annotations: { title: "Pin One", pinned: serverPinned }, state: { runState: "IDLE" } },
+          ],
+        }),
+      });
+    }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  };
+
+  const nav = env.document.createElement("nav");
+  nav.setAttribute("aria-label", "Sidebar");
+  const row = env.document.createElement("div");
+  row.setAttribute("data-testid", "conversation-row-sidebar");
+  row.setAttribute("data-cascade-id", "up-1");
+  row.setAttribute("data-pinned", "true");
+  row.textContent = "Pin One";
+  nav.appendChild(row);
+  env.document.body.appendChild(nav);
+
+  const closedCallbacks = [];
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", tabOrder: ["up-1"], pinnedIds: ["up-1"] },
+    callbacks: { onCloseTab: (id) => closedCallbacks.push(id) },
+  });
+  await new Promise((r) => setImmediate(r));
+  env.api.refresh();
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const tab = root.querySelector('[data-conv-id="up-1"]');
+  assert.ok(tab);
+  tab.querySelector(".agy-tab-close").dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.deepEqual(closedCallbacks, ["up-1"]);
+  assert.equal(env.api.getState().tabOrder.includes("up-1"), false);
+  assert.equal(env.api.getState().pinnedIds.includes("up-1"), false);
+  assert.ok(deltas.some((x) => x.d?.id === "up-1" && x.d?.pinned === false), "must update conversationStore");
+
+  const updateCall = fetched.find((f) => f.url.includes("UpdateConversation"));
+  assert.ok(updateCall, "must call UpdateConversation");
+  assert.equal(updateCall.url, "http://127.0.0.1:46077/product.v1.ConversationService/UpdateConversation");
+  assert.equal(updateCall.headers["x-codeium-csrf-token"], "cap-csrf-123");
+  assert.equal(updateCall.headers["x-antigravity-csrf-token"], "cap-csrf-123");
+
+  // Simulate stale sidebar DOM re-setting data-pinned="true" after server confirmed pinned=false.
+  row.setAttribute("data-pinned", "true");
+  env.api.refresh();
+  assert.equal(root.querySelector('[data-conv-id="up-1"]'), null, "stale DOM row must not resurrect unpinned tab");
+
+  env.api.destroy();
+});

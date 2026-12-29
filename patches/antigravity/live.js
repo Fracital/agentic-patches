@@ -24633,7 +24633,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (
         method === "POST" &&
         parsedUrl &&
-        pathname.includes(LS_SERVICE_PREFIX) &&
+        (pathname.includes(LS_SERVICE_PREFIX) || pathname.includes("/product.v1.ConversationService/")) &&
         !pathname.endsWith(LS_PATH_JETBOX_WRITE_STATE)
       ) {
         const nextHeaders = extractLsRequestHeaders(input, init);
@@ -24643,6 +24643,11 @@ html.agy-custom-theme-active .agy-btn-primary {
         const nextKey = `${parsedUrl.origin}|${nextHeaders["x-codeium-csrf-token"] || ""}|${nextHeaders["x-antigravity-csrf-token"] || ""}|${nextHeaders.authorization || ""}`;
         const endpointChanged = !capturedLsEndpoint || prevKey !== nextKey;
         capturedLsEndpoint = { origin: parsedUrl.origin, headers: nextHeaders };
+        try {
+          window.__agyLsEndpoint = capturedLsEndpoint;
+          const capCsrf = nextHeaders["x-codeium-csrf-token"] || nextHeaders["x-antigravity-csrf-token"] || "";
+          if (capCsrf) window.__agyCsrfToken = capCsrf;
+        } catch {}
         if (endpointChanged || !lastSwarmCustomModelsSig) {
           const triggerSync = () => {
             void syncSwarmPersonaCustomModels(cachedPersonaState, cachedProvidersState);
