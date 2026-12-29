@@ -49,6 +49,7 @@ const RUNTIME_ASSETS = [
   "freebuffProvider.js",
   "realBrowserAuth.js",
   "remoteSyncHub.js",
+  "darkmatterIpcBridge.js",
   "customPatches.js",
   "package.json",
   "icon-2.0.png",

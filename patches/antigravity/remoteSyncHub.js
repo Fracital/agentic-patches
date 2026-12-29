@@ -8,6 +8,12 @@ const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
 const { URL } = require("url");
+let DarkmatterIpcBridge = null;
+try {
+  ({ DarkmatterIpcBridge } = require("./darkmatterIpcBridge.js"));
+} catch {
+  DarkmatterIpcBridge = null;
+}
 
 const SYNC_STORAGE_PREFIXES = [
   "antigravity-multi-conversation-layout-v3-",
@@ -41,12 +47,73 @@ const SSE_PING_INTERVAL_MS = 20_000;
 const WATCH_DEBOUNCE_MS = 120;
 const CLAUDE_WATCH_DEBOUNCE_MS = 250;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const QR_REDEEM_MAX_BODY_BYTES = 4096;
+const DAEMON_META_MAX_LEN = 128;
 const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
 const DELTA_RING_BUFFER_SIZE = 64;
 const DEBUG_ERROR_MAX_ENTRIES = 200;
 const MAX_RECONNECT_BACKOFF_MS = 30_000;
 const DEFAULT_DAEMON_HUB_PORT = 29414;
+const DEFAULT_DARKMATTER_DAEMON_PORT = 29415;
+const DARKMATTER_DAEMON_PROBE_TIMEOUT_MS = 250;
+const DARKMATTER_SESSION_VERSION = "1.0.0";
+const DARKMATTER_SYNC_CAPABILITIES = Object.freeze([
+  "chat",
+  "sync",
+  "qr",
+  "mcp",
+  "terminal",
+  "voice",
+  "accounts",
+]);
+const QR_CODE_TTL_MS = 300_000;
+const QR_CODE_TTL_SECONDS = 300;
+const QR_MAX_PENDING = 64;
+const QR_REDEEM_MAX_FAILURES = 5;
+const QR_REDEEM_LOCKOUT_MS = 60_000;
+const QR_REDEEM_MAX_BUCKETS = 1024;
+const SYNC_CHAIN_STATE_FILE = "darkmatter-sync-chain.json";
+const DEFAULT_ALLOWED_LOOPBACK_HOSTS = Object.freeze(["127.0.0.1", "localhost", "::1"]);
+const SYNC_WORD_COUNT = 25;
+const DARKMATTER_ROUTES = new Set([
+  "/v1/sync/health",
+  "/v1/sync/sessions",
+  "/api/sync/sessions",
+  "/api/sync/qr-code",
+  "/v1/sync/qr-code",
+  "/api/sync/qr-redeem",
+  "/v1/trust/qr-redeem",
+]);
+const SYNC_WORDLIST = Object.freeze([
+  "able", "acid", "acre", "aged", "aide", "airy", "also", "alto", "arch", "area", "army", "atom",
+  "aunt", "auto", "avid", "away", "axis", "baby", "back", "bail", "bake", "bald", "ball", "band",
+  "bank", "bare", "bark", "barn", "base", "bath", "bead", "beam", "bean", "bear", "beat", "bell",
+  "belt", "bend", "best", "bike", "bind", "bird", "bite", "blog", "blot", "blue", "blur", "boat",
+  "body", "boil", "bold", "bolt", "bond", "bone", "book", "boom", "boot", "born", "both", "bowl",
+  "bulk", "bull", "bump", "burn", "busy", "byte", "cafe", "cage", "cake", "calm", "came", "camp",
+  "cane", "cape", "card", "care", "cart", "case", "cash", "cast", "cave", "cell", "cent", "chat",
+  "chef", "chin", "chip", "chop", "city", "clad", "clam", "clan", "clap", "clay", "clip", "club",
+  "clue", "coal", "coat", "code", "coil", "coin", "cold", "comb", "come", "cone", "cook", "cool",
+  "copy", "cord", "core", "cork", "corn", "cost", "cozy", "crab", "crew", "crop", "crow", "cube",
+  "cure", "curl", "cute", "cyan", "dark", "dart", "dash", "data", "date", "dawn", "deal", "dear",
+  "deck", "deep", "deer", "demo", "desk", "dial", "dice", "diet", "dime", "dine", "dirt", "disc",
+  "dish", "disk", "dive", "dock", "does", "doll", "dome", "done", "door", "dose", "dove", "down",
+  "draw", "drop", "drum", "dual", "duck", "duct", "duet", "dull", "dune", "dusk", "dust", "duty",
+  "each", "earn", "ease", "east", "easy", "echo", "edge", "edit", "else", "emit", "epic", "even",
+  "ever", "exam", "exit", "face", "fact", "fade", "fail", "fair", "fake", "fall", "fame", "farm",
+  "fast", "fate", "fear", "feed", "feel", "felt", "fern", "fest", "file", "fill", "film", "find",
+  "fine", "fire", "firm", "fish", "fist", "five", "flag", "flat", "flaw", "flea", "flew", "flex",
+  "flip", "flow", "foam", "fold", "folk", "fond", "font", "food", "foot", "ford", "fork", "form",
+  "fort", "foul", "four", "free", "frog", "from", "fuel", "full", "fund", "fury", "fuse", "gain",
+  "gale", "game", "gang", "gate", "gave", "gaze", "gear", "gene", "gift", "girl", "give", "glad",
+  "glow", "glue", "goal", "goat",
+]);
 const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
+const PAGES_DEV_SUBDOMAIN_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.darkmatter-8v9\.pages\.dev$/;
+const HOST_PORT_RE = /^\d{1,5}$/;
+const ASCII_WORD_RE = /^[a-z]+$/;
+const SHA256_BYTES_LEN = 32;
 
 const SYNCABLE_PATCH_FILES = Object.freeze([
   "live.js",
@@ -606,27 +673,390 @@ function extractSyncedStorage(fullObj) {
   return out;
 }
 
-function constantTimeTokenMatch(headerValue, expectedToken) {
-  if (typeof headerValue !== "string" || typeof expectedToken !== "string" || !expectedToken) {
-    return false;
-  }
-  const m = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
-  if (!m) return false;
-  const providedBuf = Buffer.from(m[1], "utf8");
-  const expectedBuf = Buffer.from(expectedToken, "utf8");
-  if (providedBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+function sha256Digest(value) {
+  return crypto.createHash("sha256").update(String(value), "utf8").digest();
 }
 
-function readJsonBody(req) {
+function timingSafeEqualString(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) {
+    return false;
+  }
+  const bufA = sha256Digest(a);
+  const bufB = sha256Digest(b);
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function extractBearerToken(headerValue) {
+  if (typeof headerValue !== "string") return null;
+  const m = /^Bearer\s+(\S+)$/i.exec(headerValue.trim());
+  return m ? m[1] : null;
+}
+
+function constantTimeTokenMatch(headerValue, expectedToken) {
+  const provided = extractBearerToken(headerValue);
+  if (!provided || typeof expectedToken !== "string" || !expectedToken) {
+    return false;
+  }
+  return timingSafeEqualString(provided, expectedToken);
+}
+
+function parseHostHeader(rawHost) {
+  if (typeof rawHost !== "string") return null;
+  const trimmed = rawHost.trim();
+  if (!trimmed || trimmed.length > 255) return null;
+  if (/[\s\/\\@,?#'"%\x00-\x1f\x7f]/.test(trimmed)) return null;
+
+  let hostPart = "";
+  let portPart = "";
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx <= 1) return null;
+    hostPart = trimmed.slice(1, closeIdx);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest) {
+      if (!rest.startsWith(":")) return null;
+      portPart = rest.slice(1);
+    }
+    if (net.isIP(hostPart) !== 6) return null;
+  } else {
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx !== -1) {
+      if (trimmed.indexOf(":", colonIdx + 1) !== -1) return null;
+      hostPart = trimmed.slice(0, colonIdx);
+      portPart = trimmed.slice(colonIdx + 1);
+    } else {
+      hostPart = trimmed;
+    }
+  }
+
+  if (portPart) {
+    if (!HOST_PORT_RE.test(portPart)) return null;
+    const portNum = Number(portPart);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+  }
+
+  const normalized = hostPart.toLowerCase();
+  if (!normalized) return null;
+  return normalized;
+}
+
+function buildAllowedHostSet(extraHosts = []) {
+  const set = new Set(DEFAULT_ALLOWED_LOOPBACK_HOSTS);
+  const envRaw = process.env.AGY_SYNC_ALLOWED_HOSTS;
+  if (typeof envRaw === "string" && envRaw.trim()) {
+    for (const part of envRaw.split(",")) {
+      const parsed = parseHostHeader(part);
+      if (parsed) set.add(parsed);
+    }
+  }
+  if (Array.isArray(extraHosts)) {
+    for (const entry of extraHosts) {
+      const parsed = parseHostHeader(String(entry || ""));
+      if (parsed) set.add(parsed);
+    }
+  }
+  return set;
+}
+
+function isAllowedHostHeader(rawHost, allowedHostSet) {
+  const host = parseHostHeader(rawHost);
+  if (!host) return false;
+  return allowedHostSet.has(host);
+}
+
+function isLoopbackRemoteAddress(addr) {
+  if (typeof addr !== "string") return false;
+  const clean = addr.trim().toLowerCase();
+  if (clean === "::1" || clean === "127.0.0.1" || clean === "::ffff:127.0.0.1") {
+    return true;
+  }
+  const v4 = clean.startsWith("::ffff:") ? clean.slice(7) : clean;
+  if (net.isIP(v4) === 4 && v4.startsWith("127.")) {
+    return true;
+  }
+  return false;
+}
+
+function hasValidCsrfHeader(req) {
+  const raw = req?.headers?.["x-csg-csrf"];
+  if (typeof raw !== "string") return false;
+  return timingSafeEqualString(raw.trim(), "1");
+}
+
+function parseExactOrigin(rawOrigin) {
+  if (typeof rawOrigin !== "string") return null;
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === "null" || /[\s\x00-\x1f\x7f]/.test(trimmed)) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    return null;
+  }
+  if (trimmed !== parsed.origin) return null;
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+  }
+  return parsed;
+}
+
+function buildAllowedUiOriginSet(extraOrigins = []) {
+  const set = new Set();
+  const envRaw = process.env.AGY_SYNC_ALLOWED_UI_ORIGINS;
+  if (typeof envRaw === "string" && envRaw.trim()) {
+    for (const part of envRaw.split(",")) {
+      const parsed = parseExactOrigin(part);
+      if (parsed) set.add(parsed.origin);
+    }
+  }
+  if (Array.isArray(extraOrigins)) {
+    for (const entry of extraOrigins) {
+      const parsed = parseExactOrigin(String(entry || ""));
+      if (parsed) set.add(parsed.origin);
+    }
+  }
+  return set;
+}
+
+function isLoopbackHostname(hostname) {
+  const lower = String(hostname || "").toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]";
+}
+
+function normalizeOriginHeader(rawOrigin, allowedUiOriginSet = null) {
+  const parsed = parseExactOrigin(rawOrigin);
+  if (!parsed) return null;
+  if (allowedUiOriginSet && allowedUiOriginSet.has(parsed.origin)) {
+    return parsed.origin;
+  }
+
+  const proto = parsed.protocol;
+  const hostname = parsed.hostname.toLowerCase();
+  const port = parsed.port;
+
+  if (proto === "https:" && !port) {
+    if (hostname === "kali.best" || PAGES_DEV_SUBDOMAIN_RE.test(hostname)) {
+      return parsed.origin;
+    }
+    return null;
+  }
+  if (proto === "http:" && isLoopbackHostname(hostname)) {
+    return parsed.origin;
+  }
+  return null;
+}
+
+function isSameOriginLoopbackRequest(req, parsedOrigin, configuredPort = 0) {
+  if (!parsedOrigin || parsedOrigin.protocol !== "http:") return false;
+  if (!isLoopbackHostname(parsedOrigin.hostname)) return false;
+  if (!parsedOrigin.port) return false;
+  const localPort = configuredPort > 0 ? configuredPort : Number(req?.socket?.localPort || 0);
+  if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) return false;
+  if (Number(parsedOrigin.port) !== localPort) return false;
+  const hostHeader = typeof req?.headers?.host === "string" ? req.headers.host.trim().toLowerCase() : "";
+  if (!hostHeader) return false;
+  return hostHeader === parsedOrigin.host.toLowerCase();
+}
+
+function isDarkmatterRoute(pathname) {
+  return DARKMATTER_ROUTES.has(pathname);
+}
+
+function buildCorsHeaders(allowedOrigin, isPreflight = false) {
+  const headers = {};
+  if (!allowedOrigin) return headers;
+  headers["Access-Control-Allow-Origin"] = allowedOrigin;
+  headers["Access-Control-Allow-Credentials"] = "true";
+  headers["Vary"] = isPreflight
+    ? "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+    : "Origin, Authorization";
+  if (isPreflight) {
+    headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+    headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSG-CSRF";
+    headers["Access-Control-Max-Age"] = "600";
+  }
+  return headers;
+}
+
+function buildMintCorsHeaders(allowedOrigin, isPreflight = false) {
+  const headers = {};
+  if (!allowedOrigin) return headers;
+  headers["Access-Control-Allow-Origin"] = allowedOrigin;
+  headers["Vary"] = isPreflight
+    ? "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+    : "Origin, Authorization";
+  if (isPreflight) {
+    headers["Access-Control-Allow-Methods"] = "POST, OPTIONS";
+    headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSG-CSRF";
+    headers["Access-Control-Max-Age"] = "600";
+  }
+  return headers;
+}
+
+function generateSyncWords() {
+  const bytes = crypto.randomBytes(SYNC_WORD_COUNT);
+  const words = [];
+  for (let i = 0; i < SYNC_WORD_COUNT; i += 1) {
+    words.push(SYNC_WORDLIST[bytes[i]]);
+  }
+  return words;
+}
+
+function normalizeSyncPhrase(input) {
+  let parts;
+  if (Array.isArray(input)) {
+    parts = input.map((w) => (typeof w === "string" ? w.trim().toLowerCase() : ""));
+  } else if (typeof input === "string") {
+    const trimmed = input.trim().toLowerCase();
+    if (!trimmed) return null;
+    parts = trimmed.split(/\s+/);
+  } else {
+    return null;
+  }
+  if (parts.length !== SYNC_WORD_COUNT) return null;
+  for (let i = 0; i < parts.length; i += 1) {
+    if (!ASCII_WORD_RE.test(parts[i])) return null;
+  }
+  return parts.join(" ");
+}
+
+function resolveHubVersion(patchDir) {
+  if (!patchDir) return DARKMATTER_SESSION_VERSION;
+  const pkg = readJsonObjectSafe(path.join(patchDir, "package.json"));
+  if (pkg && typeof pkg.version === "string" && pkg.version.trim()) {
+    return pkg.version.trim();
+  }
+  return DARKMATTER_SESSION_VERSION;
+}
+
+function capMetaString(value, fallback, maxLen = DAEMON_META_MAX_LEN) {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLen);
+}
+
+function sanitizeDaemonSession(ds, fallbackPort = 0) {
+  if (!ds || typeof ds !== "object") return null;
+  const p = Number.isInteger(ds.port) && ds.port > 0 && ds.port <= 65535 ? ds.port : fallbackPort;
+  const caps = Array.isArray(ds.capabilities)
+    ? ds.capabilities.filter((c) => typeof c === "string" && c.length <= 32).slice(0, 16)
+    : ["sync", "qr"];
+  return {
+    id: capMetaString(ds.id, `darkmatter-daemon:${p}`),
+    kind: capMetaString(ds.kind, "darkmatter-daemon"),
+    name: capMetaString(ds.name, "darkmatter-daemon"),
+    host: capMetaString(ds.host, "127.0.0.1"),
+    port: p,
+    pid: Number.isInteger(ds.pid) ? ds.pid : null,
+    version: typeof ds.version === "string" && ds.version.trim()
+      ? ds.version.trim().slice(0, DAEMON_META_MAX_LEN)
+      : null,
+    capabilities: caps,
+    qrReady: ds.qrReady !== false,
+    ts: Number.isFinite(Number(ds.ts)) ? Number(ds.ts) : Date.now(),
+  };
+}
+
+function probeLocalDarkmatterDaemon(port, timeoutMs = DARKMATTER_DAEMON_PROBE_TIMEOUT_MS) {
+  const p = Number(port);
+  if (!Number.isInteger(p) || p <= 0 || p > 65535) {
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (sessions) => {
+      if (settled) return;
+      settled = true;
+      resolve(sessions);
+    };
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: p,
+        path: "/v1/sync/health",
+        method: "GET",
+        headers: { Accept: "application/json" },
+        agent: false,
+      },
+      (res) => {
+        if ((res.statusCode || 0) !== 200) {
+          res.resume();
+          finish([]);
+          return;
+        }
+        const chunks = [];
+        let total = 0;
+        res.on("data", (chunk) => {
+          total += chunk.length;
+          if (total > 64 * 1024) {
+            req.destroy();
+            finish([]);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if (!parsed || parsed.ok !== true) {
+              finish([]);
+              return;
+            }
+            const sanitized = sanitizeDaemonSession(
+              {
+                id: parsed.id,
+                kind: "darkmatter-daemon",
+                name: parsed.service,
+                host: parsed.host,
+                port: p,
+                pid: parsed.pid,
+                version: parsed.version,
+                capabilities: parsed.capabilities,
+                qrReady: parsed.qrReady,
+                ts: Date.now(),
+              },
+              p
+            );
+            finish(sanitized ? [sanitized] : []);
+          } catch {
+            finish([]);
+          }
+        });
+        res.on("error", () => finish([]));
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      finish([]);
+    });
+    req.on("error", () => finish([]));
+    req.end();
+  });
+}
+
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  const cap = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_BODY_BYTES;
   return new Promise((resolve, reject) => {
+    const rawContentLength = req?.headers?.["content-length"];
+    if (typeof rawContentLength === "string" && /^\d+$/.test(rawContentLength.trim())) {
+      if (Number(rawContentLength.trim()) > cap) {
+        reject(Object.assign(new Error("Request body too large"), { statusCode: 413 }));
+        return;
+      }
+    }
     const chunks = [];
     let total = 0;
     let settled = false;
     req.on("data", (chunk) => {
       if (settled) return;
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > cap) {
         settled = true;
         req.destroy();
         reject(Object.assign(new Error("Request body too large"), { statusCode: 413 }));
@@ -656,13 +1086,15 @@ function readJsonBody(req) {
   });
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   if (!res || res.headersSent || res.destroyed || res.writableEnded) return;
   const body = Buffer.from(JSON.stringify(payload), "utf8");
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": String(body.length),
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -739,6 +1171,15 @@ class RemoteSyncHubServer {
     hostName = os.hostname(),
     onLocalStorageUpdate = null,
     daemon = false,
+    allowedHosts = [],
+    allowedUiOrigins = [],
+    darkmatterDaemonPort = DEFAULT_DARKMATTER_DAEMON_PORT,
+    enableDarkmatterDaemonProbe = process.env.AGY_DISABLE_DARKMATTER_PROBE !== "1",
+    darkmatterDaemonProbeFn = null,
+    hubPublicUrl = null,
+    disableDarkmatterIpc = process.env.AGY_DISABLE_DARKMATTER_IPC === "1",
+    darkmatterIpcSocketPath = process.env.DARKMATTER_IPC_SOCK || "",
+    darkmatterIpcKeyPath = process.env.DARKMATTER_IPC_KEY || "",
   } = {}) {
     this.accountManager = accountManager;
     this.storagePath = path.resolve(storagePath);
@@ -751,6 +1192,19 @@ class RemoteSyncHubServer {
     this.hostName = hostName || os.hostname();
     this.onLocalStorageUpdate = typeof onLocalStorageUpdate === "function" ? onLocalStorageUpdate : null;
     this.isDaemon = Boolean(daemon) || process.env.AGY_PROXY_DAEMON === "1";
+    this.allowedHostSet = buildAllowedHostSet(allowedHosts);
+    this.allowedUiOriginSet = buildAllowedUiOriginSet(allowedUiOrigins);
+    this.darkmatterDaemonPort = Number(darkmatterDaemonPort) > 0 ? Number(darkmatterDaemonPort) : 0;
+    this.enableDarkmatterDaemonProbe = Boolean(enableDarkmatterDaemonProbe);
+    this.darkmatterDaemonProbeFn =
+      typeof darkmatterDaemonProbeFn === "function" ? darkmatterDaemonProbeFn : null;
+    this.hubPublicUrl =
+      typeof hubPublicUrl === "string" && hubPublicUrl.trim() ? hubPublicUrl.trim() : null;
+    this.pendingQrCodes = new Map();
+    this.qrRateLimits = new Map();
+    this.syncChainId = null;
+    this.enrolledDevices = new Map();
+    this.syncChainLoaded = false;
 
     this.server = null;
     this.port = 0;
@@ -778,6 +1232,10 @@ class RemoteSyncHubServer {
     this.watchDebounceTimer = null;
     this.pingTimer = null;
     this.started = false;
+    this.disableDarkmatterIpc = Boolean(disableDarkmatterIpc);
+    this.darkmatterIpcSocketPath = String(darkmatterIpcSocketPath || "").trim();
+    this.darkmatterIpcKeyPath = String(darkmatterIpcKeyPath || "").trim();
+    this.darkmatterIpc = null;
 
     if (this.accountManager && typeof this.accountManager.setSyncHub === "function") {
       this.accountManager.setSyncHub(this);
@@ -1008,6 +1466,11 @@ class RemoteSyncHubServer {
     const frame = formatSseFrame(eventName, data, rev);
     if (rev !== null && rev > 0) {
       this.recordDeltaFrame(rev, frame);
+    }
+    if (this.darkmatterIpc && this.darkmatterIpc.isConnected()) {
+      try {
+        this.darkmatterIpc.pushDelta(eventName, data);
+      } catch {}
     }
     if (this.sseClients.size === 0) return;
     for (const res of this.sseClients) {
@@ -1415,9 +1878,442 @@ class RemoteSyncHubServer {
     watchIfExists(path.join(cosBase, "Partitions", "cos-browser"), (name) => name === "Cookies");
   }
 
+  getSyncChainStatePath() {
+    return path.join(this.stateDir, SYNC_CHAIN_STATE_FILE);
+  }
+
+  ensureSyncChainLoaded() {
+    if (this.syncChainLoaded) return;
+    this.syncChainLoaded = true;
+    const saved = readJsonObjectSafe(this.getSyncChainStatePath());
+    if (saved && typeof saved.syncChainId === "string" && /^[0-9a-f]{32}$/i.test(saved.syncChainId)) {
+      this.syncChainId = saved.syncChainId.toLowerCase();
+    } else {
+      this.syncChainId = crypto.randomBytes(16).toString("hex");
+    }
+    this.enrolledDevices.clear();
+    if (saved && Array.isArray(saved.devices)) {
+      for (const dev of saved.devices) {
+        if (
+          dev &&
+          typeof dev.deviceId === "string" &&
+          dev.deviceId &&
+          typeof dev.tokenHashHex === "string" &&
+          SHA256_HEX_RE.test(dev.tokenHashHex)
+        ) {
+          this.enrolledDevices.set(dev.deviceId, {
+            deviceId: dev.deviceId,
+            tokenHashHex: dev.tokenHashHex.toLowerCase(),
+            label: typeof dev.label === "string" ? dev.label.slice(0, 80) : "darkmatter-device",
+            createdAt: Number.isFinite(Number(dev.createdAt)) ? Number(dev.createdAt) : Date.now(),
+            lastSeenAt: Number.isFinite(Number(dev.lastSeenAt)) ? Number(dev.lastSeenAt) : Date.now(),
+          });
+        }
+      }
+    }
+  }
+
+  persistSyncChainState() {
+    this.ensureSyncChainLoaded();
+    try {
+      writeJsonAtomic(
+        this.getSyncChainStatePath(),
+        {
+          syncChainId: this.syncChainId,
+          devices: [...this.enrolledDevices.values()],
+        },
+        0o600
+      );
+    } catch {}
+  }
+
+  isHubTokenAuthorized(req) {
+    return constantTimeTokenMatch(req?.headers?.authorization, this.token);
+  }
+
+  verifyEnrolledToken(req) {
+    const rawToken = extractBearerToken(req?.headers?.authorization);
+    if (!rawToken) return null;
+    this.ensureSyncChainLoaded();
+    if (this.enrolledDevices.size === 0) return null;
+    const providedHash = sha256Digest(rawToken);
+    let matched = null;
+    for (const entry of this.enrolledDevices.values()) {
+      const expectedHash = Buffer.from(entry.tokenHashHex, "hex");
+      if (
+        expectedHash.length === SHA256_BYTES_LEN &&
+        crypto.timingSafeEqual(providedHash, expectedHash)
+      ) {
+        matched = entry;
+      }
+    }
+    if (matched) {
+      matched.lastSeenAt = Date.now();
+    }
+    return matched;
+  }
+
+  pruneExpiredQrCodes(now = Date.now()) {
+    for (const [id, entry] of this.pendingQrCodes.entries()) {
+      if (!entry || entry.expiresAt <= now) {
+        this.pendingQrCodes.delete(id);
+      }
+    }
+    while (this.pendingQrCodes.size >= QR_MAX_PENDING) {
+      const oldestKey = this.pendingQrCodes.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.pendingQrCodes.delete(oldestKey);
+    }
+  }
+
+  resolveHubEndpointUrl(req) {
+    if (this.hubPublicUrl) return this.hubPublicUrl;
+    if (this.port > 0) return `http://127.0.0.1:${this.port}`;
+    const hostHeader = req?.headers?.host;
+    if (typeof hostHeader === "string" && isAllowedHostHeader(hostHeader, this.allowedHostSet)) {
+      return `http://${hostHeader.trim()}`;
+    }
+    return "http://127.0.0.1";
+  }
+
+  mintQrEnrollment(req) {
+    this.ensureSyncChainLoaded();
+    const now = Date.now();
+    this.pruneExpiredQrCodes(now);
+    const id = crypto.randomBytes(12).toString("hex");
+    const code = crypto.randomBytes(16).toString("hex");
+    const words = generateSyncWords();
+    const phrase = words.join(" ");
+    const expiresAt = now + QR_CODE_TTL_MS;
+    const exp = Math.floor(expiresAt / 1000);
+    const hub = this.resolveHubEndpointUrl(req);
+    const uri = `darkmatter://sync?code=${encodeURIComponent(code)}&hub=${encodeURIComponent(hub)}`;
+
+    this.pendingQrCodes.set(id, {
+      id,
+      codeHash: sha256Digest(code),
+      phraseHash: sha256Digest(phrase),
+      createdAt: now,
+      expiresAt,
+    });
+
+    return {
+      ok: true,
+      v: 2,
+      code,
+      phrase,
+      words,
+      uri,
+      syncChainId: this.syncChainId,
+      hub,
+      expiresAt,
+      exp,
+      ttlSeconds: QR_CODE_TTL_SECONDS,
+    };
+  }
+
+  getClientIpKey(req) {
+    const addr = req?.socket?.remoteAddress;
+    return typeof addr === "string" && addr.trim() ? addr.trim().toLowerCase() : "unknown";
+  }
+
+  getQrRateLimitStatus(ipKey, now = Date.now()) {
+    const bucket = this.qrRateLimits.get(ipKey);
+    if (!bucket) return { locked: false, retryAfterSeconds: 0 };
+    if (bucket.lockedUntil > now) {
+      return {
+        locked: true,
+        retryAfterSeconds: Math.max(1, Math.ceil((bucket.lockedUntil - now) / 1000)),
+      };
+    }
+    if (bucket.lockedUntil > 0 && bucket.lockedUntil <= now) {
+      this.qrRateLimits.delete(ipKey);
+    }
+    return { locked: false, retryAfterSeconds: 0 };
+  }
+
+  recordQrFailure(ipKey, now = Date.now()) {
+    if (this.qrRateLimits.size >= QR_REDEEM_MAX_BUCKETS && !this.qrRateLimits.has(ipKey)) {
+      for (const [k, v] of this.qrRateLimits.entries()) {
+        if (v.lockedUntil <= now && now - v.lastSeenAt > QR_REDEEM_LOCKOUT_MS) {
+          this.qrRateLimits.delete(k);
+        }
+      }
+      if (this.qrRateLimits.size >= QR_REDEEM_MAX_BUCKETS) {
+        const oldestKey = this.qrRateLimits.keys().next().value;
+        if (oldestKey !== undefined) this.qrRateLimits.delete(oldestKey);
+      }
+    }
+    const existing = this.qrRateLimits.get(ipKey);
+    const baseFailures =
+      existing && (existing.lockedUntil === 0 || existing.lockedUntil > now) ? existing.failures : 0;
+    const failures = baseFailures + 1;
+    const lockedUntil = failures >= QR_REDEEM_MAX_FAILURES ? now + QR_REDEEM_LOCKOUT_MS : 0;
+    this.qrRateLimits.set(ipKey, { failures, lockedUntil, lastSeenAt: now });
+  }
+
+  consumeMatchingQrCode(rawCode, rawPhraseInput, now = Date.now()) {
+    this.pruneExpiredQrCodes(now);
+    const cleanCode = typeof rawCode === "string" ? rawCode.trim().toLowerCase() : "";
+    const normalizedPhrase = normalizeSyncPhrase(rawPhraseInput);
+    if (!cleanCode && !normalizedPhrase) return null;
+
+    const providedCodeHash = cleanCode ? sha256Digest(cleanCode) : null;
+    const providedPhraseHash = normalizedPhrase ? sha256Digest(normalizedPhrase) : null;
+    let matchedId = null;
+
+    for (const [id, entry] of this.pendingQrCodes.entries()) {
+      if (!entry || entry.expiresAt <= now) continue;
+      let codeMatch = false;
+      let phraseMatch = false;
+      if (providedCodeHash && entry.codeHash.length === SHA256_BYTES_LEN) {
+        codeMatch = crypto.timingSafeEqual(providedCodeHash, entry.codeHash);
+      }
+      if (providedPhraseHash && entry.phraseHash.length === SHA256_BYTES_LEN) {
+        phraseMatch = crypto.timingSafeEqual(providedPhraseHash, entry.phraseHash);
+      }
+      if ((codeMatch || phraseMatch) && matchedId === null) {
+        matchedId = id;
+      }
+    }
+
+    if (matchedId === null) return null;
+    this.pendingQrCodes.delete(matchedId);
+    return matchedId;
+  }
+
+  enrollSyncChainDevice(label = "darkmatter-device") {
+    this.ensureSyncChainLoaded();
+    const now = Date.now();
+    const token = crypto.randomBytes(32).toString("hex");
+    const deviceId = crypto.randomBytes(8).toString("hex");
+    const cleanLabel =
+      typeof label === "string" && label.trim() ? label.trim().slice(0, 80) : "darkmatter-device";
+    this.enrolledDevices.set(deviceId, {
+      deviceId,
+      tokenHashHex: sha256Digest(token).toString("hex"),
+      label: cleanLabel,
+      createdAt: now,
+      lastSeenAt: now,
+    });
+    this.persistSyncChainState();
+    return { token, deviceId, syncChainId: this.syncChainId };
+  }
+
+  async buildSyncSessionsResponse() {
+    this.ensureSyncChainLoaded();
+    const now = Date.now();
+    const agySession = {
+      id: `antigravity:${this.hostName}:${process.pid}`,
+      kind: "antigravity",
+      name: this.hostName,
+      host: this.hostName,
+      pid: process.pid,
+      version: resolveHubVersion(this.patchDir),
+      capabilities: [...DARKMATTER_SYNC_CAPABILITIES],
+      syncChainId: this.syncChainId,
+      qrReady: true,
+      ts: now,
+    };
+    const sessions = [agySession];
+    if (this.enableDarkmatterDaemonProbe && (this.darkmatterDaemonProbeFn || this.darkmatterDaemonPort > 0)) {
+      try {
+        const daemonSessions = this.darkmatterDaemonProbeFn
+          ? await this.darkmatterDaemonProbeFn(this.darkmatterDaemonPort)
+          : await probeLocalDarkmatterDaemon(this.darkmatterDaemonPort);
+        if (Array.isArray(daemonSessions)) {
+          for (const ds of daemonSessions) {
+            const sanitized = sanitizeDaemonSession(ds, this.darkmatterDaemonPort);
+            if (sanitized) {
+              sessions.push(sanitized);
+            }
+          }
+        }
+      } catch {}
+    }
+    return {
+      ok: true,
+      syncChainId: this.syncChainId,
+      sessions,
+      ts: now,
+    };
+  }
+
+  isTrustedQrMintOrigin(req, parsedOrigin) {
+    if (!parsedOrigin) return false;
+    if (this.allowedUiOriginSet.has(parsedOrigin.origin)) return true;
+    return isSameOriginLoopbackRequest(req, parsedOrigin, this.port);
+  }
+
+  async handleDarkmatterRequest(req, res, method, pathname) {
+    const isQrMintRoute = pathname === "/api/sync/qr-code" || pathname === "/v1/sync/qr-code";
+
+    if (isQrMintRoute) {
+      if (method !== "POST" && method !== "OPTIONS") {
+        sendJson(res, 405, { error: "Method not allowed" }, { Allow: "POST" });
+        return;
+      }
+
+      const hasOwnerBearer = this.isHubTokenAuthorized(req);
+      let mintAllowedOrigin = null;
+      let isPinnedOrSameOrigin = false;
+
+      if (req.headers.origin !== undefined) {
+        const parsedOrigin = parseExactOrigin(req.headers.origin);
+        if (!parsedOrigin) {
+          sendJson(res, 403, { error: "Forbidden origin" });
+          return;
+        }
+        isPinnedOrSameOrigin = this.isTrustedQrMintOrigin(req, parsedOrigin);
+        const allowKaliForBearer =
+          parsedOrigin.origin === "https://kali.best" && (method === "OPTIONS" || hasOwnerBearer);
+        if (!isPinnedOrSameOrigin && !allowKaliForBearer) {
+          sendJson(res, 403, { error: "Forbidden origin" });
+          return;
+        }
+        mintAllowedOrigin = parsedOrigin.origin;
+      } else if (req.headers.referer !== undefined && method === "POST") {
+        let parsedRefererOrigin = null;
+        try {
+          parsedRefererOrigin = parseExactOrigin(new URL(String(req.headers.referer)).origin);
+        } catch {
+          parsedRefererOrigin = null;
+        }
+        const refTrusted = this.isTrustedQrMintOrigin(req, parsedRefererOrigin);
+        const refKaliBearer = parsedRefererOrigin?.origin === "https://kali.best" && hasOwnerBearer;
+        if (!refTrusted && !refKaliBearer) {
+          sendJson(res, 403, { error: "Forbidden origin" });
+          return;
+        }
+      }
+
+      const mintCorsHeaders = buildMintCorsHeaders(mintAllowedOrigin, method === "OPTIONS");
+      if (method === "OPTIONS") {
+        if (res.headersSent || res.destroyed || res.writableEnded) return;
+        res.writeHead(204, {
+          "Content-Length": "0",
+          "X-Content-Type-Options": "nosniff",
+          ...mintCorsHeaders,
+        });
+        res.end();
+        return;
+      }
+
+      const rawFetchSite = req.headers["sec-fetch-site"];
+      if (!hasOwnerBearer && !isPinnedOrSameOrigin && typeof rawFetchSite === "string") {
+        const sfs = rawFetchSite.trim().toLowerCase();
+        if (sfs !== "same-origin" && sfs !== "none") {
+          sendJson(res, 403, { error: "Forbidden cross-site request" });
+          return;
+        }
+      }
+
+      const authorized =
+        hasOwnerBearer ||
+        (isLoopbackRemoteAddress(req.socket?.remoteAddress) && hasValidCsrfHeader(req));
+      if (!authorized) {
+        sendJson(res, 401, { error: "Unauthorized" }, mintCorsHeaders);
+        return;
+      }
+      sendJson(res, 200, this.mintQrEnrollment(req), mintCorsHeaders);
+      return;
+    }
+
+    let allowedOrigin = null;
+    if (req.headers.origin !== undefined) {
+      allowedOrigin = normalizeOriginHeader(req.headers.origin, this.allowedUiOriginSet);
+      if (!allowedOrigin) {
+        sendJson(res, 403, { error: "Forbidden origin" });
+        return;
+      }
+    }
+
+    const corsHeaders = buildCorsHeaders(allowedOrigin, method === "OPTIONS");
+    if (method === "OPTIONS") {
+      if (res.headersSent || res.destroyed || res.writableEnded) return;
+      res.writeHead(204, {
+        "Content-Length": "0",
+        "X-Content-Type-Options": "nosniff",
+        ...corsHeaders,
+      });
+      res.end();
+      return;
+    }
+
+    if (method === "GET" && pathname === "/v1/sync/health") {
+      sendJson(res, 200, { ok: true, service: "antigravity-sync-hub" }, corsHeaders);
+      return;
+    }
+
+    if (method === "GET" && (pathname === "/v1/sync/sessions" || pathname === "/api/sync/sessions")) {
+      if (!this.isHubTokenAuthorized(req) && !this.verifyEnrolledToken(req)) {
+        sendJson(res, 401, { error: "Unauthorized" }, corsHeaders);
+        return;
+      }
+      sendJson(res, 200, await this.buildSyncSessionsResponse(), corsHeaders);
+      return;
+    }
+
+    if (method === "POST" && (pathname === "/api/sync/qr-redeem" || pathname === "/v1/trust/qr-redeem")) {
+      const ipKey = this.getClientIpKey(req);
+      const now = Date.now();
+      const limit = this.getQrRateLimitStatus(ipKey, now);
+      if (limit.locked) {
+        sendJson(
+          res,
+          429,
+          { error: "Too many failed attempts", retryAfterSeconds: limit.retryAfterSeconds },
+          { ...corsHeaders, "Retry-After": String(limit.retryAfterSeconds) }
+        );
+        return;
+      }
+
+      let body;
+      try {
+        body = await readJsonBody(req, QR_REDEEM_MAX_BODY_BYTES);
+      } catch (err) {
+        this.recordQrFailure(ipKey, now);
+        const code = Number(err?.statusCode) || 400;
+        const extra = code === 413 ? { ...corsHeaders, Connection: "close" } : corsHeaders;
+        sendJson(res, code, { error: err?.message || "Invalid JSON body" }, extra);
+        return;
+      }
+
+      const rawCode = body && typeof body === "object" ? body.code ?? body.enroll_code ?? "" : "";
+      const rawPhrase =
+        body && typeof body === "object" ? body.words ?? body.phrase ?? body.syncWords ?? "" : "";
+      const matchedId = this.consumeMatchingQrCode(rawCode, rawPhrase, now);
+      if (!matchedId) {
+        this.recordQrFailure(ipKey, now);
+        sendJson(res, 401, { error: "Invalid or expired enrollment code" }, corsHeaders);
+        return;
+      }
+
+      this.qrRateLimits.delete(ipKey);
+      const enrolled = this.enrollSyncChainDevice(body?.label || body?.deviceLabel);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          token: enrolled.token,
+          tokenType: "Bearer",
+          deviceId: enrolled.deviceId,
+          syncChainId: enrolled.syncChainId,
+          persistent: true,
+          hub: this.resolveHubEndpointUrl(req),
+        },
+        corsHeaders
+      );
+      return;
+    }
+
+    sendJson(res, 405, { error: "Method not allowed" }, corsHeaders);
+  }
+
   async handleRequest(req, res) {
-    if (!constantTimeTokenMatch(req.headers.authorization, this.token)) {
-      sendJson(res, 401, { error: "Unauthorized" });
+    if (!isAllowedHostHeader(req.headers.host, this.allowedHostSet)) {
+      sendJson(res, 403, { error: "Forbidden host" });
       return;
     }
 
@@ -1431,6 +2327,16 @@ class RemoteSyncHubServer {
 
     const method = req.method || "GET";
     const pathname = url.pathname;
+
+    if (isDarkmatterRoute(pathname)) {
+      await this.handleDarkmatterRequest(req, res, method, pathname);
+      return;
+    }
+
+    if (!this.isHubTokenAuthorized(req)) {
+      sendJson(res, 401, { error: "Unauthorized" });
+      return;
+    }
 
     try {
       if (method === "GET" && pathname === "/sync/state") {
@@ -1755,12 +2661,68 @@ class RemoteSyncHubServer {
     this.startStorageWatcher();
     this.startClaudePoolWatcher();
     this.writeDiscoveryFile();
+    this.startDarkmatterIpcBridge();
 
     return { port: this.port, token: this.token, hostName: this.hostName };
   }
 
+  startDarkmatterIpcBridge() {
+    if (this.disableDarkmatterIpc || !DarkmatterIpcBridge || this.darkmatterIpc) return;
+    const opts = {
+      onConnect: () => {
+        Promise.resolve(this.getSnapshotAsync())
+          .then((snap) => {
+            if (this.darkmatterIpc && this.darkmatterIpc.isConnected()) {
+              this.darkmatterIpc.pushSnapshot(snap);
+            }
+          })
+          .catch(() => {});
+      },
+      onCommand: (cmd) => this.handleDarkmatterIpcCommand(cmd),
+    };
+    if (this.darkmatterIpcSocketPath) opts.socketPath = this.darkmatterIpcSocketPath;
+    if (this.darkmatterIpcKeyPath) opts.keyPath = this.darkmatterIpcKeyPath;
+    this.darkmatterIpc = new DarkmatterIpcBridge(opts);
+    this.darkmatterIpc.start();
+  }
+
+  async handleDarkmatterIpcCommand(cmd) {
+    if (!cmd || typeof cmd !== "object") {
+      return { status: 400, body: { ok: false, error: "invalid_command" } };
+    }
+    const action = String(cmd.action || "").trim().toLowerCase();
+    if (action === "ping") {
+      return { status: 200, body: { ok: true, pong: true, rev: this.rev, hostName: this.hostName } };
+    }
+    if (action === "state" || action === "snapshot") {
+      return { status: 200, body: { ok: true, snapshot: await this.getSnapshotAsync() } };
+    }
+    if (action === "storage") {
+      const result = await this.applyIncomingStorageAsync(cmd.changes, cmd.clientId || "darkmatter-web");
+      return { status: 200, body: result };
+    }
+    if (action === "draft") {
+      const result = this.receiveDraft({ ...(cmd.draft || cmd), clientId: cmd.clientId || "darkmatter-web" });
+      return { status: 200, body: result };
+    }
+    if (action === "conversation_delta") {
+      const result = this.publishConversationDelta({
+        ...(cmd.payload || cmd),
+        clientId: cmd.clientId || "darkmatter-web",
+      });
+      return { status: 200, body: result };
+    }
+    return { status: 400, body: { ok: false, error: `unknown_action:${action}` } };
+  }
+
   async stop() {
     this.started = false;
+    if (this.darkmatterIpc) {
+      try {
+        this.darkmatterIpc.stop();
+      } catch {}
+      this.darkmatterIpc = null;
+    }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -2758,7 +3720,6 @@ module.exports = {
   mergeThreadVariantMaps,
   filterIncomingPendingVariant,
   sanitizeIncomingPersonaMod,
-  isSyncedStorageKey,
   isValidSyncPatchFilename,
   resolveDefaultPatchDir,
   buildPatchManifest,
@@ -2773,6 +3734,19 @@ module.exports = {
   buildSshDiscoveryArgs,
   resolveSshControlPath,
   resolveRemoteHubCachePath,
+  DEFAULT_DARKMATTER_DAEMON_PORT,
+  DARKMATTER_SYNC_CAPABILITIES,
+  QR_CODE_TTL_MS,
+  QR_REDEEM_MAX_BODY_BYTES,
+  QR_REDEEM_MAX_FAILURES,
+  QR_REDEEM_LOCKOUT_MS,
+  DAEMON_META_MAX_LEN,
+  SYNC_WORDLIST,
+  isAllowedHostHeader,
+  normalizeOriginHeader,
+  normalizeSyncPhrase,
+  isDarkmatterRoute,
+  probeLocalDarkmatterDaemon,
   RemoteSyncClient,
   deepEqual,
 };
