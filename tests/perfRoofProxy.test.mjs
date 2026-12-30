@@ -376,3 +376,186 @@ test("getAgenticConfig avoids redundant fs.readFileSync on cache hit", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("isBareGoalClearRequest reuses preParsed payload without re-parsing buffer", () => {
+  const { isBareGoalClearRequest } = require(ACCOUNT_PROXY_PATH);
+  const badBuf = Buffer.from("{not-valid-json", "utf8");
+  const goalClearObj = {
+    request: {
+      contents: [{ role: "user", parts: [{ text: "/goal" }] }],
+    },
+  };
+  const normalObj = {
+    request: {
+      contents: [{ role: "user", parts: [{ text: "hello world" }] }],
+    },
+  };
+  assert.equal(isBareGoalClearRequest(badBuf, goalClearObj), true);
+  assert.equal(isBareGoalClearRequest(badBuf, normalObj), false);
+});
+
+test("loadSystemPromptsStore caches disk reads by mtime/size and invalidates on save", () => {
+  const { loadSystemPromptsStore, saveSystemPromptsStore } = require(ACCOUNT_PROXY_PATH);
+  const dir = makeTempDir("agy-perf-sysprompt-");
+  const storePath = path.join(dir, "system-prompts.json");
+  fs.writeFileSync(
+    storePath,
+    JSON.stringify({
+      version: 1,
+      providers: {
+        gemini: { builtinLines: ["line-1"], overrides: [], appended: [] },
+      },
+    }),
+    "utf8"
+  );
+
+  let readCalls = 0;
+  const origReadFileSync = fs.readFileSync;
+  fs.readFileSync = function patchedRead(target, ...rest) {
+    if (String(target) === storePath) readCalls += 1;
+    return origReadFileSync.call(this, target, ...rest);
+  };
+
+  try {
+    const s1 = loadSystemPromptsStore(storePath);
+    assert.deepEqual(s1.providers.gemini.builtinLines, ["line-1"]);
+    assert.equal(readCalls, 1);
+
+    for (let i = 0; i < 15; i += 1) {
+      const si = loadSystemPromptsStore(storePath);
+      assert.deepEqual(si.providers.gemini.builtinLines, ["line-1"]);
+    }
+    assert.equal(readCalls, 1, "expected zero redundant readFileSync calls on system-prompts cache hit");
+
+    s1.providers.gemini.builtinLines.push("line-2");
+    saveSystemPromptsStore(s1, storePath);
+    const s2 = loadSystemPromptsStore(storePath);
+    assert.deepEqual(s2.providers.gemini.builtinLines, ["line-1", "line-2"]);
+    assert.equal(readCalls, 2);
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduleSaveProxyState debounces and writes proxy-state.json asynchronously", async () => {
+  const dir = makeTempDir("agy-perf-pstate-");
+  const prevStateDir = process.env.AGY_ACCOUNT_STATE_DIR;
+  process.env.AGY_ACCOUNT_STATE_DIR = dir;
+  const stateFile = path.join(dir, "proxy-state.json");
+
+  try {
+    const proxy = Object.create(AccountProxyManager.prototype);
+    proxy.isDaemon = true;
+    proxy.autoSwitch = true;
+    proxy.activeProfileOverride = "acct-a";
+    proxy.disabledProfiles = new Set();
+    proxy.disabledEmails = new Set();
+    proxy.deletedProfiles = new Set();
+    proxy.deletedEmails = new Set();
+    proxy.suspended = new Map();
+    proxy.cooldowns = new Map();
+    proxy.modelCooldowns = new Map();
+    proxy.hasLiveDaemonDiscovery = () => false;
+
+    proxy.scheduleSaveProxyState(15);
+    proxy.activeProfileOverride = "acct-b";
+    proxy.scheduleSaveProxyState(15);
+    assert.equal(fs.existsSync(stateFile), false, "debounced write must not block synchronously");
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(fs.existsSync(stateFile), true, "debounced async write must land on disk");
+    const written = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    assert.equal(written.activeProfile, "acct-b");
+  } finally {
+    if (prevStateDir === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevStateDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("chatgptCos exposes keepAlive HTTPS agent, handles single-file cookie path, and preserves split UTF-8 SSE chunks", async () => {
+  const chatgptCos = require(path.join(REPO_ROOT, "patches/antigravity/chatgptCos.js"));
+  const { EventEmitter } = require("node:events");
+  const crypto = require("node:crypto");
+
+  assert.equal(chatgptCos.CHATGPT_HTTPS_AGENT?.keepAlive, true);
+
+  // Single-file path argument must not iterate characters of the string.
+  const dir = makeTempDir("agy-perf-cg-");
+  const fakeDb = path.join(dir, "Cookies");
+  fs.writeFileSync(fakeDb, "", "utf8");
+  try {
+    assert.equal(chatgptCos.readCosCookiesSafe(fakeDb), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Optimized PoW produces valid gAAAAAB token with 16-element JSON array matching difficulty.
+  const seed = "test-seed-42";
+  const token = chatgptCos.solveChatGptSentinelPow(seed, "00");
+  assert.ok(token.startsWith("gAAAAAB"));
+  const b64 = token.slice("gAAAAAB".length);
+  const decoded = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+  assert.equal(Array.isArray(decoded), true);
+  assert.equal(decoded.length, 16);
+  const hash = crypto.createHash("sha3-512").update(seed + b64).digest("hex");
+  assert.ok(hash.slice(0, 2) <= "00");
+
+  // Multi-byte UTF-8 emoji split across SSE TCP chunks must decode cleanly without U+FFFD.
+  const fullLine = Buffer.from(
+    `data: ${JSON.stringify({ o: "append", p: "/message/content/parts/0", v: "hi \u{1F680} ok" })}\n\n`,
+    "utf8"
+  );
+  const emojiOffset = fullLine.indexOf(Buffer.from("\u{1F680}", "utf8"));
+  const part1 = fullLine.subarray(0, emojiOffset + 2);
+  const part2 = fullLine.subarray(emojiOffset + 2);
+
+  const written = [];
+  const mockRes = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead() {
+      this.headersSent = true;
+    },
+    write(chunk) {
+      written.push(String(chunk));
+    },
+    end() {
+      this.writableEnded = true;
+    },
+    on() {},
+    off() {},
+  };
+  const fakeHttpsRequest = (_url, _opts, cb) => {
+    const req = new EventEmitter();
+    req.write = () => {};
+    req.end = () => {
+      const upRes = new EventEmitter();
+      upRes.statusCode = 200;
+      upRes.headers = { "content-type": "text/event-stream" };
+      cb(upRes);
+      upRes.emit("data", part1);
+      upRes.emit("data", part2);
+      upRes.emit("end");
+    };
+    req.destroy = () => {};
+    return req;
+  };
+
+  const result = await chatgptCos.handleChatGptProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqObj: { request: { contents: [{ role: "user", parts: [{ text: "ping" }] }] } },
+    modelId: "gpt-6.3-astra",
+    account: { id: "cg_1", accessToken: "tok_test" },
+    res: mockRes,
+    usageLogPath: "",
+    httpsRequestImpl: fakeHttpsRequest,
+    sentinelHeadersImpl: async () => ({}),
+  });
+  assert.equal(result.statusCode, 200);
+  const combined = written.join("");
+  assert.ok(combined.includes("hi \u{1F680} ok"), `expected intact UTF-8 emoji in SSE output, got: ${combined}`);
+  assert.equal(combined.includes("\uFFFD"), false, "expected zero UTF-8 replacement characters");
+});

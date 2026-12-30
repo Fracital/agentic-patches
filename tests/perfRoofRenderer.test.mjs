@@ -275,6 +275,7 @@ test("popupInstantObserver ignores streaming chat mutations and own-node mutatio
   assert.equal(usageCalls, 0, "streaming chat mutations must not trigger enhanceOpenUsagePopup");
   assert.equal(settingsCalls, 0, "streaming chat mutations must not trigger ensureSettingsAccountsTab");
   assert.equal(docQsaCalls, 0, "streaming chat mutations must not run full-document querySelectorAll");
+  assert.equal(docQsCalls, 0, "streaming chat mutations with no removedNodes must not run document.querySelector");
   assert.ok(elapsedMs < 80, `2000 streaming mutations should finish fast (took ${elapsedMs.toFixed(2)}ms)`);
 
   // Hidden document must skip even real SSH popover mutations.
@@ -568,4 +569,143 @@ test("live.css applies CSS containment to scrolling account/settings lists and a
     LIVE_CSS,
     /:is\(main, \[role="main"\], \.agy-inset-shell\) :is\(\.overflow-y-auto, \[class\*="overflow-y-auto"\]\):not\(pre\):not\(code\):not\(table\):has\(\.prose, \.markdown, article, \.surface-composer\)/
   );
+
+  // Opaque fixed tabstrip chrome must not force always-on full-width backdrop-filter blur and must isolate layout/style.
+  const tabstripRule = getRuleBodies("#agy-browser-tabstrip {");
+  assert.doesNotMatch(tabstripRule, /backdrop-filter:/);
+  assert.match(tabstripRule, /contain:\s*layout style/);
+  assert.doesNotMatch(getRuleBodies(".agy-tabstrip-scroll-btn {"), /backdrop-filter:/);
+  const restorePillRule = getRuleBodies("#agy-sidebar-restore-pill {");
+  assert.doesNotMatch(restorePillRule, /backdrop-filter:/);
+  assert.match(restorePillRule, /contain:\s*layout style/);
+});
+
+test("scanStickersInNode skips heavy subtree scans on plain streaming chunks and runs them on sticker hints", () => {
+  const fnSrc = extractFunction(LIVE_JS, "scanStickersInNode");
+  let jbCalls = 0;
+  let chipCalls = 0;
+  let tokenCalls = 0;
+  let styleCalls = 0;
+
+  const sandbox = {
+    HTMLImageElement: class FakeImg {},
+    replaceStickerTokensInTextNode: () => 0,
+    styleSticker: () => {
+      styleCalls += 1;
+    },
+    hideJohnBookArtifactPills: () => {
+      jbCalls += 1;
+    },
+    upgradeStickerChipElements: () => {
+      chipCalls += 1;
+    },
+    scanStickerTokensInRoot: () => {
+      tokenCalls += 1;
+    },
+  };
+  const scanStickersInNode = vm.runInNewContext(`${fnSrc}; scanStickersInNode`, sandbox);
+
+  const plainChunk = makeFakeElement({
+    tag: "P",
+    text: "Streaming a normal response token with plain markdown text.",
+  });
+  plainChunk.querySelectorAll = () => [];
+  scanStickersInNode(plainChunk);
+  assert.equal(jbCalls, 0, "plain streaming chunk must skip hideJohnBookArtifactPills");
+  assert.equal(chipCalls, 0, "plain streaming chunk must skip upgradeStickerChipElements");
+  assert.equal(tokenCalls, 0, "plain streaming chunk must skip scanStickerTokensInRoot");
+
+  const tokenChunk = makeFakeElement({ tag: "P", text: "Hello [sticker:7]" });
+  tokenChunk.querySelectorAll = () => [];
+  scanStickersInNode(tokenChunk);
+  assert.equal(tokenCalls, 1, "chunk with [sticker: must run scanStickerTokensInRoot");
+  assert.equal(chipCalls, 1, "chunk with sticker text may check sticker chip elements");
+  assert.equal(jbCalls, 0);
+
+  const jbChunk = makeFakeElement({ tag: "DIV", text: "john-book.html" });
+  jbChunk.querySelectorAll = () => [];
+  scanStickersInNode(jbChunk);
+  assert.equal(jbCalls, 1, "chunk mentioning john-book must run hideJohnBookArtifactPills");
+  assert.equal(styleCalls, 0);
+});
+
+test("ensureRightSidebarUsageUi throttles missing scans and checks metadata before getBoundingClientRect", () => {
+  const fnSrc = extractFunction(LIVE_JS, "ensureRightSidebarUsageUi");
+  let btnRectCalls = 0;
+  let qsaCalls = 0;
+  let nowVal = 10_000;
+
+  const chatBtn = makeFakeElement({ tag: "BUTTON", text: "Copy code" });
+  chatBtn.getBoundingClientRect = () => {
+    btnRectCalls += 1;
+    return { left: 100, right: 180, top: 200, bottom: 230, width: 80, height: 30 };
+  };
+
+  const fakeDoc = {
+    body: makeFakeElement({ tag: "BODY" }),
+    getElementById: () => null,
+    querySelectorAll: (sel) => {
+      qsaCalls += 1;
+      if (sel === "button") return [chatBtn];
+      return [];
+    },
+  };
+
+  const run = vm.runInNewContext(
+    `
+    let lastSidebarUsageScanAt = 0;
+    const SIDEBAR_USAGE_SCAN_INTERVAL_MS = 1200;
+    const SIDEBAR_USAGE_BTN_ID = "agy-sidebar-usage-btn";
+    const SIDEBAR_USAGE_SECTION_ID = "agy-sidebar-usage-section";
+    let lastRightClusterSyncSig = "";
+    const Date = { now: () => getNow() };
+    ${fnSrc}
+    ensureRightSidebarUsageUi
+    `,
+    {
+      document: fakeDoc,
+      window: { innerWidth: 1280 },
+      getNow: () => nowVal,
+      isSidebarUsageOpen: () => false,
+      setSidebarUsageOpen: () => {},
+      syncUsageRightClusterClearance: () => {},
+    }
+  );
+
+  // First call runs discovery but must not force layout via getBoundingClientRect on non-matching chat buttons.
+  run(false);
+  assert.equal(qsaCalls, 2, "initial missing scan queries button and heading sets once");
+  assert.equal(btnRectCalls, 0, "non-matching chat button must not trigger getBoundingClientRect");
+
+  // Rapid ticks within 1200ms with allowScan=false must skip document scans completely.
+  nowVal += 200;
+  run(false);
+  nowVal += 200;
+  run(false);
+  assert.equal(qsaCalls, 2, "throttled calls within 1200ms must skip full-document scans");
+});
+
+test("live.js and tabStrip.js enforce passive scroll/wheel, tracked cooldown badges, and cached storage parses", () => {
+  const TAB_STRIP_JS = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/tabStrip.js"), "utf8");
+
+  // Cooldown ticker uses tracked Set instead of polling document.querySelectorAll every second.
+  assert.match(LIVE_JS, /const activeCooldownBadges = new Set\(\);/);
+  assert.match(LIVE_JS, /if \(activeCooldownBadges\.size === 0\) return;/);
+
+  // runDomPass gates heavy full-document sweeps on shouldWalk / runUrgentPopups.
+  assert.match(LIVE_JS, /if \(isModEnabled\("onboardingBypass"\) && \(shouldWalk \|\| runUrgentPopups\)\)/);
+  assert.match(LIVE_JS, /if \(shouldWalk && getActiveAccountPlanLabel\(\) === "Ultra"\)/);
+  assert.match(LIVE_JS, /if \(shouldWalk\) enhanceEnvironmentPickerMenu\(\);/);
+  assert.match(LIVE_JS, /if \(shouldWalk\) debugErrorInspector\?\.scan\?\.\(\);/);
+
+  // onModelTriggerPrewarm short-circuits once warm and is cleaned up on teardown.
+  assert.match(LIVE_JS, /if \(\(cachedPersonaState && cachedProvidersState\) \|\| !isModEnabled\("personaMod"\)\) return;/);
+  assert.match(LIVE_JS, /document\.removeEventListener\("pointerenter", onModelTriggerPrewarm, true\);/);
+
+  // tabStrip uses passive capture listeners for wheel/scroll and skips chat buttons in syncRightClusterClearance.
+  assert.match(TAB_STRIP_JS, /document\.addEventListener\("wheel", onDocumentWheel, \{ capture: true, passive: true \}\);/);
+  assert.match(TAB_STRIP_JS, /document\.addEventListener\("scroll", onDocumentScroll, \{ capture: true, passive: true \}\);/);
+  assert.match(TAB_STRIP_JS, /cachedSidebarOrderRaw/);
+  assert.match(TAB_STRIP_JS, /lastDragStorageRaw/);
+  assert.match(TAB_STRIP_JS, /\.prose, \.markdown, article, \[data-testid="conversation-list-sidebar"\]/);
 });

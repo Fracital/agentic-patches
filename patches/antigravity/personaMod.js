@@ -2471,6 +2471,7 @@ function getPersonaPrimers(persona) {
 }
 
 const _personaLoadCache = new Map();
+const PERSONA_FILE_STAT_TTL_MS = 1000;
 
 function loadPersonas(dirs) {
   const searchDirs = Array.isArray(dirs)
@@ -2480,17 +2481,39 @@ function loadPersonas(dirs) {
       : getDefaultPersonaDirs();
 
   const cacheKey = searchDirs.join("\0");
+  const nowMs = Date.now();
+  const cached = _personaLoadCache.get(cacheKey);
+
+  // Fast path: check only directory mtimes within TTL to skip readdirSync + per-file statSync on hot calls.
+  if (cached && nowMs - cached.checkedAtMs < PERSONA_FILE_STAT_TTL_MS) {
+    const dirSigParts = [];
+    for (const dir of searchDirs) {
+      try {
+        const dirStat = fs.statSync(dir);
+        dirSigParts.push(`D:${dir}:${dirStat.mtimeMs}`);
+      } catch {
+        dirSigParts.push(`M:${dir}`);
+      }
+    }
+    if (dirSigParts.join("|") === cached.dirSig) {
+      return cached.personas;
+    }
+  }
+
+  const dirSigParts = [];
   const sigParts = [];
   for (const dir of searchDirs) {
     let entries;
     try {
       const dirStat = fs.statSync(dir);
+      const dPart = `D:${dir}:${dirStat.mtimeMs}`;
+      dirSigParts.push(dPart);
       entries = fs.readdirSync(dir, { withFileTypes: true });
       const jsonFiles = entries
         .filter((e) => e.isFile() && e.name.endsWith(".json"))
         .map((e) => e.name)
         .sort((a, b) => a.localeCompare(b));
-      sigParts.push(`D:${dir}:${dirStat.mtimeMs}`);
+      sigParts.push(dPart);
       for (const fileName of jsonFiles) {
         try {
           const st = fs.statSync(path.join(dir, fileName));
@@ -2498,12 +2521,16 @@ function loadPersonas(dirs) {
         } catch {}
       }
     } catch {
-      sigParts.push(`M:${dir}`);
+      const mPart = `M:${dir}`;
+      dirSigParts.push(mPart);
+      sigParts.push(mPart);
     }
   }
+  const dirSig = dirSigParts.join("|");
   const sig = sigParts.join("|");
-  const cached = _personaLoadCache.get(cacheKey);
   if (cached && cached.sig === sig) {
+    cached.dirSig = dirSig;
+    cached.checkedAtMs = nowMs;
     return cached.personas;
   }
 
@@ -2673,7 +2700,7 @@ function loadPersonas(dirs) {
   }
   const rest = Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
   const result = ordered.concat(rest);
-  _personaLoadCache.set(cacheKey, { sig, personas: result });
+  _personaLoadCache.set(cacheKey, { sig, dirSig, checkedAtMs: nowMs, personas: result });
   return result;
 }
 
@@ -3739,21 +3766,44 @@ function createMinimaxLoginManager({
     }
   }
 
+  let _accountsStoreCache = null;
+
   function readAccountsStore() {
+    let sig = "missing";
     try {
-      const parsed = JSON.parse(fs.readFileSync(resolvedAccountsPath, "utf8"));
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
-        return {
-          version: 1,
-          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
-          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
-        };
-      }
+      const st = fs.statSync(resolvedAccountsPath);
+      if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
     } catch {}
-    return { version: 1, activeId: "", accounts: [] };
+    if (_accountsStoreCache && _accountsStoreCache.sig === sig) {
+      return {
+        version: 1,
+        activeId: _accountsStoreCache.store.activeId,
+        accounts: _accountsStoreCache.store.accounts.map((a) => ({ ...a })),
+      };
+    }
+    let store = { version: 1, activeId: "", accounts: [] };
+    if (sig !== "missing") {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(resolvedAccountsPath, "utf8"));
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+          store = {
+            version: 1,
+            activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+            accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+          };
+        }
+      } catch {}
+    }
+    _accountsStoreCache = { sig, store };
+    return {
+      version: 1,
+      activeId: store.activeId,
+      accounts: store.accounts.map((a) => ({ ...a })),
+    };
   }
 
   function writeAccountsStore(store) {
+    _accountsStoreCache = null;
     return writeJsonFileAtomic0600(resolvedAccountsPath, {
       version: 1,
       activeId: store.activeId || "",
@@ -8241,15 +8291,24 @@ function createTokenmaxxingManager({
     return getLocalSummary();
   }
 
+  let _pendingUsageRowsCache = null;
+
   function countPendingUsageRows() {
     try {
+      const st = fs.statSync(usageLogPath);
+      const sig = `${st.mtimeMs}:${st.size}`;
+      if (_pendingUsageRowsCache && _pendingUsageRowsCache.sig === sig) {
+        return _pendingUsageRowsCache.count;
+      }
       const raw = fs.readFileSync(usageLogPath, "utf8");
       let count = 0;
       for (const line of raw.split("\n")) {
         if (line.trim()) count += 1;
       }
+      _pendingUsageRowsCache = { sig, count };
       return count;
     } catch {
+      _pendingUsageRowsCache = null;
       return 0;
     }
   }
@@ -10039,22 +10098,48 @@ function createGenericProviderManager({
     }
   }
 
+  let _providerStoreCache = null;
+
   function readStore() {
+    let sig = "missing";
     try {
-      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
-        return {
-          version: 1,
-          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
-          cliAutoImported: Boolean(parsed.cliAutoImported),
-          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
-        };
-      }
+      const st = fs.statSync(storePath);
+      if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
     } catch {}
-    return { version: 1, activeId: "", cliAutoImported: false, accounts: [] };
+    if (_providerStoreCache && _providerStoreCache.sig === sig) {
+      const s = _providerStoreCache.store;
+      return {
+        version: 1,
+        activeId: s.activeId,
+        cliAutoImported: s.cliAutoImported,
+        accounts: s.accounts.map((a) => ({ ...a })),
+      };
+    }
+    let store = { version: 1, activeId: "", cliAutoImported: false, accounts: [] };
+    if (sig !== "missing") {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+          store = {
+            version: 1,
+            activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+            cliAutoImported: Boolean(parsed.cliAutoImported),
+            accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+          };
+        }
+      } catch {}
+    }
+    _providerStoreCache = { sig, store };
+    return {
+      version: 1,
+      activeId: store.activeId,
+      cliAutoImported: store.cliAutoImported,
+      accounts: store.accounts.map((a) => ({ ...a })),
+    };
   }
 
   function writeStore(store) {
+    _providerStoreCache = null;
     return writeJsonFileAtomic0600(storePath, {
       version: 1,
       activeId: store.activeId || "",
@@ -12165,8 +12250,8 @@ async function handleGeminiWebProxyRequest({
   const isStream = String(reqUrl || "").includes("streamGenerateContent");
   const payload =
     reqObj && typeof reqObj.request === "object" && reqObj.request
-      ? JSON.parse(JSON.stringify(reqObj.request))
-      : JSON.parse(JSON.stringify(reqObj || {}));
+      ? { ...reqObj.request }
+      : { ...(reqObj || {}) };
   const systemParts = [];
   if (persona && typeof persona.system === "string" && persona.system.trim()) {
     systemParts.push(persona.system.trim());
@@ -12637,22 +12722,48 @@ function createOpencodeProviderManager({
   modelsJsonPath = getDefaultOpencodeModelsPath(),
   now = () => Date.now(),
 } = {}) {
+  let _providerStoreCache = null;
+
   function readStore() {
+    let sig = "missing";
     try {
-      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
-        return {
-          version: 1,
-          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
-          cliAutoImported: Boolean(parsed.cliAutoImported),
-          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
-        };
-      }
+      const st = fs.statSync(storePath);
+      if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
     } catch {}
-    return { version: 1, activeId: "", cliAutoImported: false, accounts: [] };
+    if (_providerStoreCache && _providerStoreCache.sig === sig) {
+      const s = _providerStoreCache.store;
+      return {
+        version: 1,
+        activeId: s.activeId,
+        cliAutoImported: s.cliAutoImported,
+        accounts: s.accounts.map((a) => ({ ...a })),
+      };
+    }
+    let store = { version: 1, activeId: "", cliAutoImported: false, accounts: [] };
+    if (sig !== "missing") {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+          store = {
+            version: 1,
+            activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+            cliAutoImported: Boolean(parsed.cliAutoImported),
+            accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+          };
+        }
+      } catch {}
+    }
+    _providerStoreCache = { sig, store };
+    return {
+      version: 1,
+      activeId: store.activeId,
+      cliAutoImported: store.cliAutoImported,
+      accounts: store.accounts.map((a) => ({ ...a })),
+    };
   }
 
   function writeStore(store) {
+    _providerStoreCache = null;
     return writeJsonFileAtomic0600(storePath, {
       version: 1,
       activeId: store.activeId || "",

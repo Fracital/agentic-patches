@@ -2075,7 +2075,13 @@
         const buttons = document.querySelectorAll("button");
         for (const btn of buttons) {
           if (!btn || btn === overlay || overlay.contains?.(btn)) continue;
-          if (btn.closest?.(`#${ROOT_ID}, [id^="agy-"]`)) continue;
+          if (
+            btn.closest?.(
+              `#${ROOT_ID}, [id^="agy-"], .prose, .markdown, article, [data-testid="conversation-list-sidebar"], [role="navigation"], .surface-composer-card, [role="dialog"]`
+            )
+          ) {
+            continue;
+          }
           const bRect = typeof btn.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
           if (!intersectsRightCluster(bRect)) continue;
           let cur = btn.parentElement;
@@ -3072,6 +3078,9 @@
       postMmSyncMessage({ type: "tab-drag-end", payload: {} });
     }
 
+    let lastDragStorageRaw = "";
+    let lastDragStorageParsed = null;
+
     function loadCrossWindowDragConvId() {
       const now = Date.now();
       const localOrigin =
@@ -3093,8 +3102,17 @@
       }
       try {
         const raw = window.localStorage?.getItem(DRAG_STATE_KEY);
-        if (!raw) return "";
-        const parsed = JSON.parse(raw);
+        if (!raw) {
+          lastDragStorageRaw = "";
+          lastDragStorageParsed = null;
+          return "";
+        }
+        let parsed = lastDragStorageParsed;
+        if (raw !== lastDragStorageRaw) {
+          lastDragStorageRaw = raw;
+          parsed = JSON.parse(raw);
+          lastDragStorageParsed = parsed;
+        }
         if (
           parsed &&
           parsed.convId &&
@@ -3105,6 +3123,8 @@
           return normalizeId(parsed.convId);
         }
       } catch (_err) {
+        lastDragStorageRaw = "";
+        lastDragStorageParsed = null;
         // Ignore malformed drag state.
       }
       return "";
@@ -3123,12 +3143,25 @@
       return loadCrossWindowDragConvId();
     }
 
+    let cachedSidebarOrderRaw = null;
+    let cachedSidebarOrderList = null;
+
     function loadSidebarOrder() {
       try {
         const raw = window.localStorage?.getItem(SIDEBAR_ORDER_KEY);
-        if (!raw) return [];
+        if (!raw) {
+          cachedSidebarOrderRaw = "";
+          cachedSidebarOrderList = [];
+          return [];
+        }
+        if (raw === cachedSidebarOrderRaw && Array.isArray(cachedSidebarOrderList)) {
+          return cachedSidebarOrderList.slice();
+        }
         const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? uniqueStringList(parsed) : [];
+        const list = Array.isArray(parsed) ? uniqueStringList(parsed) : [];
+        cachedSidebarOrderRaw = raw;
+        cachedSidebarOrderList = list;
+        return list.slice();
       } catch (_err) {
         return [];
       }
@@ -3153,7 +3186,10 @@
           ? Math.floor(Number(opts.updatedAt))
           : Date.now();
       try {
-        window.localStorage?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(clean));
+        const serialized = JSON.stringify(clean);
+        cachedSidebarOrderRaw = serialized;
+        cachedSidebarOrderList = clean.slice();
+        window.localStorage?.setItem(SIDEBAR_ORDER_KEY, serialized);
         window.localStorage?.setItem(SIDEBAR_ORDER_UPDATED_AT_KEY, String(ts));
       } catch (_err) {
         // Ignore storage errors.
@@ -5314,7 +5350,7 @@
           activePtrDragSyncScroll();
         }
         updateScrollIndicators();
-      });
+      }, { passive: true });
 
       viewportEl.appendChild(scrollLeftBtn);
       viewportEl.appendChild(tabsTrack);
@@ -7216,7 +7252,7 @@
       ) {
         return false;
       }
-      if (target?.closest?.(".prose, .markdown")) {
+      if (target?.closest?.(".prose, .markdown, article")) {
         return false;
       }
       if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
@@ -7261,6 +7297,7 @@
         );
       } else if (typeof MutationObserver === "function") {
         observer = new MutationObserver((mutations) => {
+          if (typeof document !== "undefined" && document.hidden) return;
           if (dataOverride && Array.isArray(dataOverride.tabs)) return;
           for (const m of mutations) {
             if (m.type !== "attributes") continue;
@@ -7288,8 +7325,8 @@
       document.addEventListener("click", onDocumentSidebarClick, true);
       document.addEventListener("pointerdown", onDocumentPointerDown, true);
       document.addEventListener("mousedown", onDocumentPointerDown, true);
-      document.addEventListener("wheel", onDocumentWheel, true);
-      document.addEventListener("scroll", onDocumentScroll, true);
+      document.addEventListener("wheel", onDocumentWheel, { capture: true, passive: true });
+      document.addEventListener("scroll", onDocumentScroll, { capture: true, passive: true });
       document.addEventListener("pointerdown", onDocumentMiddleClickGuard, true);
       document.addEventListener("mousedown", onDocumentMiddleClickGuard, true);
       document.addEventListener("pointerup", onDocumentMiddleClickGuard, true);
@@ -7354,8 +7391,8 @@
       document.removeEventListener("click", onDocumentSidebarClick, true);
       document.removeEventListener("pointerdown", onDocumentPointerDown, true);
       document.removeEventListener("mousedown", onDocumentPointerDown, true);
-      document.removeEventListener("wheel", onDocumentWheel, true);
-      document.removeEventListener("scroll", onDocumentScroll, true);
+      document.removeEventListener("wheel", onDocumentWheel, { capture: true });
+      document.removeEventListener("scroll", onDocumentScroll, { capture: true });
       document.removeEventListener("pointerdown", onDocumentMiddleClickGuard, true);
       document.removeEventListener("mousedown", onDocumentMiddleClickGuard, true);
       document.removeEventListener("pointerup", onDocumentMiddleClickGuard, true);

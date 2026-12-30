@@ -717,9 +717,37 @@ function normalizeProviderPromptState(raw) {
   };
 }
 
+const _systemPromptsStoreCache = new Map();
+
+function cloneSystemPromptsStore(store) {
+  const providers = {};
+  for (const p of SYSTEM_PROMPT_PROVIDERS) {
+    const entry = store?.providers?.[p];
+    providers[p] = entry
+      ? {
+          builtinLines: entry.builtinLines.slice(),
+          builtinHash: entry.builtinHash,
+          updatedAt: entry.updatedAt,
+          overrides: entry.overrides.map((o) => ({ ...o })),
+          appended: entry.appended.map((a) => ({ ...a })),
+        }
+      : normalizeProviderPromptState(null);
+  }
+  return { version: 1, providers };
+}
+
 function loadSystemPromptsStore(storePath = null) {
   const resolvedPath = getSystemPromptsStorePath(storePath);
-  const raw = readJsonSafe(resolvedPath, null);
+  let sig = "missing";
+  try {
+    const st = fs.statSync(resolvedPath);
+    if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
+  } catch {}
+  const cached = _systemPromptsStoreCache.get(resolvedPath);
+  if (cached && cached.sig === sig) {
+    return cloneSystemPromptsStore(cached.store);
+  }
+  const raw = sig === "missing" ? null : readJsonSafe(resolvedPath, null);
   const rawProviders =
     raw && typeof raw === "object" && raw.providers && typeof raw.providers === "object"
       ? raw.providers
@@ -730,7 +758,9 @@ function loadSystemPromptsStore(storePath = null) {
   for (const p of SYSTEM_PROMPT_PROVIDERS) {
     providers[p] = normalizeProviderPromptState(rawProviders[p]);
   }
-  return { version: 1, providers };
+  const store = { version: 1, providers };
+  _systemPromptsStoreCache.set(resolvedPath, { sig, store });
+  return cloneSystemPromptsStore(store);
 }
 
 function saveSystemPromptsStore(store, storePath = null) {
@@ -740,6 +770,7 @@ function saveSystemPromptsStore(store, storePath = null) {
     out.providers[p] = normalizeProviderPromptState(store?.providers?.[p]);
   }
   writeJsonAtomic(resolvedPath, out, 0o600);
+  _systemPromptsStoreCache.delete(resolvedPath);
   return resolvedPath;
 }
 
@@ -1804,21 +1835,23 @@ function extractSystemInstructionText(parsed) {
     .join("\n");
 }
 
-function isBareGoalClearRequest(buf) {
-  if (!buf || (Buffer.isBuffer(buf) ? buf.length === 0 : String(buf).length === 0)) return false;
-  let raw = buf;
-  if (Buffer.isBuffer(buf) && buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+function isBareGoalClearRequest(buf, preParsed = null) {
+  let parsed = preParsed && typeof preParsed === "object" ? preParsed : null;
+  if (!parsed) {
+    if (!buf || (Buffer.isBuffer(buf) ? buf.length === 0 : String(buf).length === 0)) return false;
+    let raw = buf;
+    if (Buffer.isBuffer(buf) && buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+      try {
+        raw = zlib.gunzipSync(buf);
+      } catch {
+        return false;
+      }
+    }
     try {
-      raw = zlib.gunzipSync(buf);
+      parsed = JSON.parse(Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw));
     } catch {
       return false;
     }
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw));
-  } catch {
-    return false;
   }
   const contents = Array.isArray(parsed?.request?.contents)
     ? parsed.request.contents
@@ -1923,8 +1956,14 @@ function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 
   }
 
   let totalBytes = 0;
-  for (const entry of contents) {
-    totalBytes += Buffer.byteLength(JSON.stringify(entry), "utf8");
+  const unitByteSizes = new Array(units.length);
+  for (let uIdx = 0; uIdx < units.length; uIdx += 1) {
+    let unitBytes = 0;
+    for (const e of units[uIdx]) {
+      unitBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
+    }
+    unitByteSizes[uIdx] = unitBytes;
+    totalBytes += unitBytes;
   }
   const baseRatio = limitTokens / actualTokens;
   const targetRatio =
@@ -1941,20 +1980,14 @@ function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 
   let dropEnd = 0;
   const maxDropEnd = Math.max(0, units.length - 1);
   while (droppedBytes < bytesToDrop && dropEnd < maxDropEnd) {
-    const unit = units[dropEnd];
-    let unitBytes = 0;
-    for (const e of unit) unitBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
-    droppedBytes += unitBytes;
-    droppedTurns += unit.length;
+    droppedBytes += unitByteSizes[dropEnd];
+    droppedTurns += units[dropEnd].length;
     dropEnd += 1;
   }
   // Never start remaining context with an orphan functionResponse turn.
   while (dropEnd < maxDropEnd && isFunctionResponseTurn(units[dropEnd]?.[0])) {
-    const unit = units[dropEnd];
-    let unitBytes = 0;
-    for (const e of unit) unitBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
-    droppedBytes += unitBytes;
-    droppedTurns += unit.length;
+    droppedBytes += unitByteSizes[dropEnd];
+    droppedTurns += units[dropEnd].length;
     dropEnd += 1;
   }
 
@@ -4170,10 +4203,7 @@ class AccountProxyManager {
     }
   }
 
-  saveProxyState() {
-    if (!this.isDaemon && this.hasLiveDaemonDiscovery()) {
-      return;
-    }
+  buildProxyStateSnapshot() {
     const now = Date.now();
     const cooldownObj = {};
     for (const [k, v] of this.cooldowns.entries()) {
@@ -4183,20 +4213,57 @@ class AccountProxyManager {
     for (const [k, v] of this.modelCooldowns.entries()) {
       if (v > now) modelCooldownObj[k] = v;
     }
+    return {
+      autoSwitch: this.autoSwitch,
+      activeProfile: this.activeProfileOverride,
+      disabledProfiles: [...this.disabledProfiles],
+      disabledEmails: [...this.disabledEmails],
+      deletedProfiles: [...this.deletedProfiles],
+      deletedEmails: [...this.deletedEmails],
+      suspended: Object.fromEntries([...this.suspended].filter(([, v]) => v > now)),
+      cooldowns: cooldownObj,
+      modelCooldowns: modelCooldownObj,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  saveProxyState() {
+    if (this._proxyStateSaveTimer) {
+      clearTimeout(this._proxyStateSaveTimer);
+      this._proxyStateSaveTimer = null;
+    }
+    if (!this.isDaemon && this.hasLiveDaemonDiscovery()) {
+      return;
+    }
     try {
-      writeJsonAtomic(getProxyStateFile(), {
-        autoSwitch: this.autoSwitch,
-        activeProfile: this.activeProfileOverride,
-        disabledProfiles: [...this.disabledProfiles],
-        disabledEmails: [...this.disabledEmails],
-        deletedProfiles: [...this.deletedProfiles],
-        deletedEmails: [...this.deletedEmails],
-        suspended: Object.fromEntries([...this.suspended].filter(([, v]) => v > now)),
-        cooldowns: cooldownObj,
-        modelCooldowns: modelCooldownObj,
-        updatedAt: new Date().toISOString(),
-      });
+      writeJsonAtomic(getProxyStateFile(), this.buildProxyStateSnapshot());
     } catch {}
+  }
+
+  scheduleSaveProxyState(delayMs = 50) {
+    if (!this.isDaemon && this.hasLiveDaemonDiscovery()) {
+      return;
+    }
+    if (this._proxyStateSaveTimer) {
+      clearTimeout(this._proxyStateSaveTimer);
+    }
+    this._proxyStateSaveTimer = setTimeout(() => {
+      this._proxyStateSaveTimer = null;
+      if (!this.isDaemon && this.hasLiveDaemonDiscovery()) return;
+      const targetPath = getProxyStateFile();
+      const payload = JSON.stringify(this.buildProxyStateSnapshot(), null, 2) + "\n";
+      const tmpPath = `${targetPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+      fs.promises
+        .mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 })
+        .then(() => fs.promises.writeFile(tmpPath, payload, { mode: 0o600 }))
+        .then(() => fs.promises.rename(tmpPath, targetPath))
+        .catch(() => {
+          fs.promises.unlink(tmpPath).catch(() => {});
+        });
+    }, Math.max(0, Number(delayMs) || 0));
+    if (typeof this._proxyStateSaveTimer.unref === "function") {
+      this._proxyStateSaveTimer.unref();
+    }
   }
 
   onStateChange(fn) {
@@ -5544,10 +5611,16 @@ class AccountProxyManager {
       ];
       for (const p of avatarCandidates) {
         try {
-          if (fs.existsSync(p)) {
+          const st = fs.statSync(p);
+          if (!st.isFile()) continue;
+          const sig = `${p}:${st.mtimeMs}:${st.size}`;
+          if (this._defaultAvatarCache && this._defaultAvatarCache.sig === sig) {
+            avatarDataUrl = this._defaultAvatarCache.dataUrl;
+          } else {
             avatarDataUrl = `data:image/png;base64,${fs.readFileSync(p).toString("base64")}`;
-            break;
+            this._defaultAvatarCache = { sig, dataUrl: avatarDataUrl };
           }
+          break;
         } catch {}
       }
     }
@@ -5636,13 +5709,16 @@ class AccountProxyManager {
       try {
         const ocBin = [path.join(home, ".local", "bin", "opencode"), path.join(home, "bin", "opencode")]
           .find((p) => fs.existsSync(p)) || "opencode";
-        const res = spawnSync(ocBin, ["models", "list", "--json"], {
-          encoding: "utf8",
-          timeout: 5000,
-          maxBuffer: 1024 * 1024,
+        const stdout = await new Promise((resolve) => {
+          execFile(
+            ocBin,
+            ["models", "list", "--json"],
+            { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024 },
+            (err, out) => resolve(err ? "" : out || "")
+          );
         });
-        if (res.status === 0 && res.stdout) {
-          const parsed = JSON.parse(res.stdout);
+        if (stdout) {
+          const parsed = JSON.parse(stdout);
           const models = normalizeModelList(
             Array.isArray(parsed) ? parsed : Array.isArray(parsed?.models) ? parsed.models : []
           );
@@ -6550,6 +6626,9 @@ class AccountProxyManager {
   }
 
   async stop() {
+    if (this._proxyStateSaveTimer) {
+      this.saveProxyState();
+    }
     if (this.remoteSyncTimer) {
       clearInterval(this.remoteSyncTimer);
       this.remoteSyncTimer = null;
@@ -13115,7 +13194,16 @@ class AccountProxyManager {
     let requestConversationId = "";
     let resolvedRequestModel = "";
     if (isGenerateEndpoint) {
-      if (isBareGoalClearRequest(reqBody)) {
+      let parsedReqObj = null;
+      if (reqBody && reqBody.length > 0) {
+        try {
+          const isGzip = Buffer.isBuffer(reqBody) && reqBody.length >= 2 && reqBody[0] === 0x1f && reqBody[1] === 0x8b;
+          const rawBuf = isGzip ? zlib.gunzipSync(reqBody) : reqBody;
+          parsedReqObj = JSON.parse(Buffer.isBuffer(rawBuf) ? rawBuf.toString("utf8") : String(rawBuf));
+          parsedGenerateObj = parsedReqObj;
+        } catch {}
+      }
+      if (isBareGoalClearRequest(reqBody, parsedReqObj)) {
         const clearMsg = "Goal cleared.\n\n<!-- GOAL_CANCELLED -->";
         const clearPayload = JSON.stringify({
           response: {
@@ -13139,11 +13227,6 @@ class AccountProxyManager {
         res.end(outBuf);
         return;
       }
-      let parsedReqObj = null;
-      try {
-        parsedReqObj = JSON.parse(reqBody.toString("utf8"));
-        parsedGenerateObj = parsedReqObj;
-      } catch {}
       const requestModelStr = resolveNativeRequestModel(earlyPath, parsedReqObj);
 
       const conversationId = personaMod.extractConversationId(parsedReqObj, req.headers || {});
@@ -15926,7 +16009,7 @@ class AccountProxyManager {
           stateChanged = true;
         }
         if (stateChanged) {
-          this.saveProxyState();
+          this.scheduleSaveProxyState();
           this.emitStateChange();
         }
       }
@@ -17095,7 +17178,7 @@ class AccountProxyManager {
         }
       }
       if (stateChanged) {
-        this.saveProxyState();
+        this.scheduleSaveProxyState();
       }
 
       const nowMs = Date.now();
@@ -19485,6 +19568,12 @@ function httpRequest(urlStr, opts = {}) {
       cleanupAbort();
       reject(err);
     };
+    const agent =
+      opts.agent !== undefined
+        ? opts.agent
+        : u.protocol === "https:"
+          ? NATIVE_HTTPS_AGENT
+          : NATIVE_HTTP_AGENT;
     const req = mod.request(
       {
         protocol: u.protocol,
@@ -19493,6 +19582,7 @@ function httpRequest(urlStr, opts = {}) {
         path: u.pathname + u.search,
         method: opts.method || "GET",
         headers: opts.headers || {},
+        agent,
       },
       (res) => {
         const chunks = [];

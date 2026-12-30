@@ -4882,8 +4882,7 @@ html.agy-theme-light {
   background: var(--agy-tabstrip-bg);
   color: var(--agy-tabstrip-fg);
   border: 0 solid var(--agy-tabstrip-border);
-  backdrop-filter: blur(22px) saturate(145%);
-  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  contain: layout style;
   font-family: "Google Sans", "Inter", system-ui, -apple-system, sans-serif;
   user-select: none;
 }
@@ -5270,9 +5269,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
   padding: 0;
   border: 1px solid var(--agy-tabstrip-border);
   border-radius: 7px;
-  background: color-mix(in srgb, var(--agy-tabstrip-bg) 82%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--agy-tabstrip-bg) 94%, transparent);
   color: var(--agy-tabstrip-fg);
   cursor: pointer;
   flex: 0 0 auto;
@@ -6385,7 +6382,7 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  backdrop-filter: blur(18px);
+  contain: layout style;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
 }
 

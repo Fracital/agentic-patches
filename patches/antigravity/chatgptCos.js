@@ -6,7 +6,16 @@ const fs = require("fs");
 const https = require("https");
 const os = require("os");
 const path = require("path");
+const { StringDecoder } = require("string_decoder");
 const toolCompat = require("./toolCompat.js");
+
+const CHATGPT_HTTPS_AGENT = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 1_000,
+  maxSockets: 32,
+  maxFreeSockets: 8,
+  timeout: 30_000,
+});
 
 const CHROME_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
@@ -287,8 +296,33 @@ function getCosCookiesLatestMtimeMs(dirs = getCosConfigDirs()) {
  * Copy COS SQLite Cookies DB (and WAL/SHM) into a private temp directory before
  * reading so we never lock or conflict with a live COS Chromium instance.
  */
-function readCosCookiesSafe(dirs = getCosConfigDirs()) {
-  const dbPaths = findCosCookieDbPaths(dirs);
+function readCosCookiesSafe(dirsOrDbPath = getCosConfigDirs()) {
+  let dbPaths = [];
+  if (typeof dirsOrDbPath === "string") {
+    const trimmed = dirsOrDbPath.trim();
+    if (trimmed) {
+      try {
+        const st = fs.statSync(trimmed);
+        if (st.isFile()) {
+          dbPaths = [trimmed];
+        } else if (st.isDirectory()) {
+          dbPaths = findCosCookieDbPaths([trimmed]);
+        }
+      } catch {}
+    }
+  } else if (Array.isArray(dirsOrDbPath)) {
+    for (const item of dirsOrDbPath) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      try {
+        const st = fs.statSync(item);
+        if (st.isFile()) {
+          dbPaths.push(item);
+        } else if (st.isDirectory()) {
+          dbPaths.push(...findCosCookieDbPaths([item]));
+        }
+      } catch {}
+    }
+  }
   let best = null;
   for (const dbPath of dbPaths) {
     const mtimeMs = getEffectiveDbMtimeMs(dbPath);
@@ -998,33 +1032,24 @@ function solveChatGptSentinelPow(seed, difficulty) {
   const s = String(seed || "");
   const diff = String(difficulty || "0");
   const diffLen = diff.length;
-  const config = [
-    3000,
-    new Date().toString(),
-    4294705152,
-    0,
-    CHROME_USER_AGENT,
-    "",
-    "",
-    "en-US",
-    "en-US",
-    0,
-    "webkitGetUserMedia",
-    "location",
-    "ontouchstart",
-    28,
-    Math.random(),
-    0,
-  ];
+  const dateStr = new Date().toString();
+  const randVal = Math.random();
+  // Pre-serialize static JSON segments around index 3 (counter) and index 9 (elapsed ms)
+  // to avoid rebuilding and JSON.stringify-ing the 16-element array on every iteration.
+  const prefix = `[3000,${JSON.stringify(dateStr)},4294705152,`;
+  const middle = `,${JSON.stringify(CHROME_USER_AGENT)},"","","en-US","en-US",`;
+  const suffix = `,"webkitGetUserMedia","location","ontouchstart",28,${JSON.stringify(randVal)},0]`;
   const t0 = Date.now();
+  let elapsed = 0;
+  let lastJson = "";
   for (let i = 0; i < 400000; i += 1) {
-    config[3] = i;
-    config[9] = Date.now() - t0;
-    const b64 = Buffer.from(JSON.stringify(config)).toString("base64");
+    if ((i & 63) === 0) elapsed = Date.now() - t0;
+    lastJson = `${prefix}${i}${middle}${elapsed}${suffix}`;
+    const b64 = Buffer.from(lastJson).toString("base64");
     const h = crypto.createHash("sha3-512").update(s + b64).digest("hex");
     if (h.slice(0, diffLen) <= diff) return `gAAAAAB${b64}`;
   }
-  return `gAAAAABwQ8Lk5FbGpA2NcR9dShT6gYjU7VxZ4D${Buffer.from(JSON.stringify(config)).toString("base64")}`;
+  return `gAAAAABwQ8Lk5FbGpA2NcR9dShT6gYjU7VxZ4D${Buffer.from(lastJson).toString("base64")}`;
 }
 
 async function fetchChatGptSentinelHeaders(accessToken, cookieHeader, oaiDid) {
@@ -1037,6 +1062,7 @@ async function fetchChatGptSentinelHeaders(accessToken, cookieHeader, oaiDid) {
         port: 443,
         path: "/backend-api/sentinel/chat-requirements",
         method: "POST",
+        agent: CHATGPT_HTTPS_AGENT,
         headers: {
           "Content-Type": "application/json",
           "Content-Length": String(bodyBuf.length),
@@ -1349,18 +1375,40 @@ function createChatGptProviderManager({
   let refreshModelsInFlight = null;
   const refreshSessionInFlightById = new Map();
 
+  let _storeCache = null;
+
   function readStore() {
+    let sig = "missing";
     try {
-      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
-        return {
-          version: 1,
-          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
-          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
-        };
-      }
+      const st = fs.statSync(storePath);
+      if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
     } catch {}
-    return { version: 1, activeId: "", accounts: [] };
+    if (_storeCache && _storeCache.sig === sig) {
+      return {
+        version: 1,
+        activeId: _storeCache.store.activeId,
+        accounts: _storeCache.store.accounts.map((a) => ({ ...a })),
+      };
+    }
+    let store = { version: 1, activeId: "", accounts: [] };
+    if (sig !== "missing") {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+          store = {
+            version: 1,
+            activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+            accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+          };
+        }
+      } catch {}
+    }
+    _storeCache = { sig, store };
+    return {
+      version: 1,
+      activeId: store.activeId,
+      accounts: store.accounts.map((a) => ({ ...a })),
+    };
   }
 
   function writeStore(store) {
@@ -1369,6 +1417,7 @@ function createChatGptProviderManager({
       activeId: store.activeId || "",
       accounts: Array.isArray(store.accounts) ? store.accounts : [],
     };
+    _storeCache = null;
     writeJsonFileAtomic0600(storePath, clean);
     syncAccountsToCosStorage(clean.accounts, cosDirs);
     return clean;
@@ -2179,6 +2228,7 @@ async function handleChatGptProxyRequest({
         CHATGPT_CONVERSATION_URL,
         {
           method: "POST",
+          ...(httpsRequestImpl === https.request ? { agent: CHATGPT_HTTPS_AGENT } : {}),
           headers: {
             "Content-Type": "application/json",
             "Content-Length": String(bodyBuf.length),
@@ -2303,44 +2353,56 @@ async function handleChatGptProxyRequest({
             });
           }
 
+          const decoder = new StringDecoder("utf8");
           let buf = "";
           let lastText = "";
           let nextConvId = effectiveStickyCtx?.conversationId || null;
           let nextAssistantId = effectiveStickyCtx?.parentMessageId || null;
 
+          const processSseLine = (rawLine) => {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) return;
+            const data = line.slice(5).trim();
+            if (!data || data === "[DONE]") return;
+            let ev;
+            try {
+              ev = JSON.parse(data);
+            } catch {
+              return;
+            }
+            const meta = extractChatGptThreadMeta(ev, nextConvId, nextAssistantId);
+            nextConvId = meta.conversationId;
+            nextAssistantId = meta.assistantMsgId;
+            const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
+            lastText = nextText;
+            if (isStream && delta && !res.writableEnded && !res.destroyed) {
+              const frame = {
+                response: {
+                  candidates: [{ content: { role: "model", parts: [{ text: delta }] } }],
+                  modelVersion: resolvedModel,
+                },
+              };
+              res.write(`data: ${JSON.stringify(frame)}\n\n`);
+            }
+          };
+
           upRes.on("data", (chunk) => {
-            buf += chunk.toString("utf8");
+            buf += Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
             const lines = buf.split("\n");
             buf = lines.pop() || "";
             for (const rawLine of lines) {
-              const line = rawLine.trim();
-              if (!line.startsWith("data:")) continue;
-              const data = line.slice(5).trim();
-              if (!data || data === "[DONE]") continue;
-              let ev;
-              try {
-                ev = JSON.parse(data);
-              } catch {
-                continue;
-              }
-              const meta = extractChatGptThreadMeta(ev, nextConvId, nextAssistantId);
-              nextConvId = meta.conversationId;
-              nextAssistantId = meta.assistantMsgId;
-              const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
-              lastText = nextText;
-              if (isStream && delta && !res.writableEnded && !res.destroyed) {
-                const frame = {
-                  response: {
-                    candidates: [{ content: { role: "model", parts: [{ text: delta }] } }],
-                    modelVersion: resolvedModel,
-                  },
-                };
-                res.write(`data: ${JSON.stringify(frame)}\n\n`);
-              }
+              processSseLine(rawLine);
             }
           });
 
           upRes.on("end", () => {
+            buf += decoder.end();
+            if (buf) {
+              for (const rawLine of buf.split("\n")) {
+                processSseLine(rawLine);
+              }
+              buf = "";
+            }
             if (stickyKey && nextConvId && nextAssistantId) {
               stickyThreads.delete(stickyKey);
               stickyThreads.set(stickyKey, { conversationId: nextConvId, parentMessageId: nextAssistantId });
@@ -2467,7 +2529,11 @@ async function handleChatGptProxyRequest({
       const rba = require("./realBrowserAuth.js");
       const projInj = rba.buildOncePerProjectInstructionsInjection({ conversationId, workspaceDir });
       if (projInj?.injected && projInj.text) {
-        effectiveReqObj = JSON.parse(JSON.stringify(reqObj));
+        if (reqObj.request && typeof reqObj.request === "object") {
+          effectiveReqObj = { ...reqObj, request: { ...reqObj.request } };
+        } else {
+          effectiveReqObj = { ...reqObj };
+        }
         const target = effectiveReqObj.request && typeof effectiveReqObj.request === "object"
           ? effectiveReqObj.request
           : effectiveReqObj;
@@ -2543,6 +2609,7 @@ async function handleChatGptProxyRequest({
 
 module.exports = {
   CHROME_USER_AGENT,
+  CHATGPT_HTTPS_AGENT,
   CHATGPT_MODELS_URL,
   CHATGPT_AUTH_SESSION_URL,
   CHATGPT_ACCOUNTS_CHECK_URL,
