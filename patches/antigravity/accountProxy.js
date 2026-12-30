@@ -4113,6 +4113,7 @@ class AccountProxyManager {
     this.availableModelsGen = 0;
     this.statusSeq = 0;
     this.remoteSyncTimer = null;
+    this.minimaxRefreshTimer = null;
     this.listeners = new Set();
     this.fallbackHistory = [];
     this.debugErrors = [];
@@ -6491,17 +6492,24 @@ class AccountProxyManager {
       void this.syncRemoteProfiles().catch(() => {});
     }, intervalMs);
     this.remoteSyncTimer.unref?.();
-    if (this.isDaemon && !this.minimaxRefreshTimer) {
-      this.minimaxRefreshTimer = setInterval(() => {
-        try {
-          const mgr = this.getMinimaxLoginManager();
-          if (typeof mgr?.refreshExpiringAccounts === "function") {
-            void mgr.refreshExpiringAccounts(this.getPersonaSettings().region, 60 * 60_000).catch(() => {});
-          }
-        } catch {}
-      }, 10 * 60_000);
-      this.minimaxRefreshTimer.unref?.();
+  }
+
+  scheduleMinimaxRefreshTimer() {
+    if (this.minimaxRefreshTimer) {
+      clearInterval(this.minimaxRefreshTimer);
+      this.minimaxRefreshTimer = null;
     }
+    if (!this.started || !this.isDaemon) return;
+    // Proactive OAuth refresh must run in daemon mode regardless of remoteSync state.
+    this.minimaxRefreshTimer = setInterval(() => {
+      try {
+        const mgr = this.getMinimaxLoginManager();
+        if (typeof mgr?.refreshExpiringAccounts === "function") {
+          void mgr.refreshExpiringAccounts(this.getPersonaSettings().region, 60 * 60_000).catch(() => {});
+        }
+      } catch {}
+    }, 10 * 60_000);
+    this.minimaxRefreshTimer.unref?.();
   }
 
   isPidAlive(pid) {
@@ -6682,6 +6690,7 @@ class AccountProxyManager {
         }, 15_000);
         this.decoupledHealTimer.unref?.();
       }
+      this.scheduleMinimaxRefreshTimer();
       this.scheduleRemoteSyncTimer();
       // Warm pooled quota cache immediately on startup so the first fetchAvailableModels
       // call reports pooled headroom without blocking cold sends.
@@ -13804,8 +13813,22 @@ class AccountProxyManager {
                   (pooledAccounts.length > 0 &&
                     pooledAccounts.every((a) => a.inCooldown && a.cooldownReason === "auth_expired"));
                 if (allAuthExpired) {
-                  const errMsg =
-                    "All MiniMax accounts returned HTTP 401 (invalid access token). Re-authenticate in Settings > Accounts.";
+                  const expiredReasons = [
+                    ...new Set(
+                      pooledAccounts
+                        .map((a) => (typeof a?.authExpiredReason === "string" ? a.authExpiredReason.trim() : ""))
+                        .filter(Boolean)
+                    ),
+                  ];
+                  const reasonSummary =
+                    expiredReasons.length > 0
+                      ? expiredReasons.join("; ")
+                      : typeof poolStatus?.authExpiredReason === "string" && poolStatus.authExpiredReason.trim()
+                        ? poolStatus.authExpiredReason.trim()
+                        : "";
+                  const errMsg = reasonSummary
+                    ? `All MiniMax accounts have expired authentication (${reasonSummary}). Re-authenticate in Settings > Accounts.`
+                    : "All MiniMax accounts returned HTTP 401 (invalid access token). Re-authenticate in Settings > Accounts.";
                   const ev = this.recordDebugError({
                     conversationId,
                     provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
@@ -13833,6 +13856,7 @@ class AccountProxyManager {
                       },
                       errorKind: "auth_expired",
                       errorCode: "MINIMAX_AUTH_EXPIRED",
+                      ...(reasonSummary ? { authExpiredReason: reasonSummary } : {}),
                       poolStatus,
                     })
                   );

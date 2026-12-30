@@ -597,3 +597,161 @@ test("bin/agentic-patches.mjs apply --live-only wires plugin sync and SIGHUP pro
   assert.ok(src.includes("proxy.json"), "apply must read agy-account proxy.json");
   assert.ok(src.includes('process.kill(pid, "SIGHUP")'), "apply must send non-fatal SIGHUP to live proxy PID");
 });
+
+test("minimaxRefreshTimer starts unconditionally in daemon mode with remoteSync disabled and cleans up on stop()", async () => {
+  const env = makeIsolatedEnv(["acct-a"]);
+  const cfgPath = path.join(env.cfgDir, "config.json");
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      accountMode: "local",
+      remoteSync: { enabled: false, host: "" },
+    }),
+    { mode: 0o600 }
+  );
+
+  const daemonMgr = new AccountProxyManager();
+  const nonDaemonMgr = new AccountProxyManager();
+  try {
+    // Non-daemon mode must not start the daemon refresh timer.
+    await nonDaemonMgr.ensureStarted({ preferredPort: 0, daemon: false });
+    assert.equal(nonDaemonMgr.isDaemon, false);
+    assert.equal(nonDaemonMgr.minimaxRefreshTimer, null);
+    await nonDaemonMgr.stop();
+
+    // Daemon mode must start minimaxRefreshTimer even when remoteSync.enabled is false and host is empty.
+    await daemonMgr.ensureStarted({ preferredPort: 0, daemon: true });
+    assert.equal(daemonMgr.isDaemon, true);
+    assert.equal(daemonMgr.remoteSyncTimer, null, "remoteSyncTimer stays null when remoteSync is disabled");
+    assert.ok(daemonMgr.minimaxRefreshTimer, "minimaxRefreshTimer must start unconditionally in daemon mode");
+
+    // Re-running scheduleRemoteSyncTimer with remoteSync disabled must not clear minimaxRefreshTimer.
+    daemonMgr.scheduleRemoteSyncTimer();
+    assert.ok(daemonMgr.minimaxRefreshTimer, "minimaxRefreshTimer must survive scheduleRemoteSyncTimer()");
+
+    await daemonMgr.stop();
+    assert.equal(daemonMgr.minimaxRefreshTimer, null, "minimaxRefreshTimer must be cleared in stop()");
+  } finally {
+    await nonDaemonMgr.stop().catch(() => {});
+    await daemonMgr.stop().catch(() => {});
+    env.cleanup();
+  }
+});
+
+test("MiniMax allAuthExpired response surfaces authExpiredReason when present", async () => {
+  const env = makeIsolatedEnv(["acct-a"]);
+  const mgr = new AccountProxyManager();
+  try {
+    await mgr.ensureStarted({ preferredPort: 0, daemon: false });
+
+    const sendMinimaxRequest = () =>
+      new Promise((resolve, reject) => {
+        const body = JSON.stringify({
+          model: "raw@minimax:MiniMax-M2.5",
+          request: { contents: [{ role: "user", parts: [{ text: "ping" }] }] },
+        });
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port: mgr.port,
+            path: "/v1internal:generateContent",
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Content-Length": Buffer.byteLength(body),
+            },
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (d) => chunks.push(d));
+            res.on("end", () => {
+              const raw = Buffer.concat(chunks).toString("utf8");
+              resolve({ status: res.statusCode, body: JSON.parse(raw || "{}") });
+            });
+          }
+        );
+        req.on("error", reject);
+        req.end(body);
+      });
+
+    // Case 1: authExpiredReason present on pooled account must be surfaced.
+    mgr.getMinimaxLoginManager = () => ({
+      getCandidateAccounts: async () => [],
+      getPoolStatus: () => ({
+        totalPooled: 1,
+        readyCount: 0,
+        coolingCount: 1,
+        exhaustedCount: 0,
+        authExpiredCount: 1,
+        earliestRetryAtMs: Date.now() + 60_000,
+        retryAfterMs: 60_000,
+        reason: "auth_expired",
+      }),
+      listAccounts: () => ({
+        accounts: [
+          {
+            id: "mm_1",
+            inPool: true,
+            inCooldown: true,
+            cooldownReason: "auth_expired",
+            authExpired: true,
+            authExpiredReason: "invalid_grant: refresh token revoked",
+          },
+        ],
+      }),
+    });
+
+    const resWithReason = await sendMinimaxRequest();
+    assert.equal(resWithReason.status, 400);
+    assert.equal(resWithReason.body.errorCode, "MINIMAX_AUTH_EXPIRED");
+    assert.equal(resWithReason.body.errorKind, "auth_expired");
+    assert.equal(resWithReason.body.authExpiredReason, "invalid_grant: refresh token revoked");
+    assert.ok(
+      resWithReason.body.error.message.includes("invalid_grant: refresh token revoked"),
+      `expected authExpiredReason in error.message, got: ${resWithReason.body.error.message}`
+    );
+    assert.ok(
+      !resWithReason.body.error.message.includes("invalid access token"),
+      "must not fall back to generic invalid access token message when authExpiredReason is set"
+    );
+
+    // Case 2: empty authExpiredReason falls back to the generic message.
+    mgr.getMinimaxLoginManager = () => ({
+      getCandidateAccounts: async () => [],
+      getPoolStatus: () => ({
+        totalPooled: 1,
+        readyCount: 0,
+        coolingCount: 1,
+        exhaustedCount: 0,
+        authExpiredCount: 1,
+        earliestRetryAtMs: Date.now() + 60_000,
+        retryAfterMs: 60_000,
+        reason: "auth_expired",
+      }),
+      listAccounts: () => ({
+        accounts: [
+          {
+            id: "mm_1",
+            inPool: true,
+            inCooldown: true,
+            cooldownReason: "auth_expired",
+            authExpired: true,
+            authExpiredReason: "",
+          },
+        ],
+      }),
+    });
+
+    const resFallback = await sendMinimaxRequest();
+    assert.equal(resFallback.status, 400);
+    assert.equal(resFallback.body.errorCode, "MINIMAX_AUTH_EXPIRED");
+    assert.equal(resFallback.body.authExpiredReason, undefined);
+    assert.ok(
+      resFallback.body.error.message.includes("HTTP 401 (invalid access token)"),
+      `expected fallback message, got: ${resFallback.body.error.message}`
+    );
+  } finally {
+    await mgr.stop().catch(() => {});
+    env.cleanup();
+  }
+});
