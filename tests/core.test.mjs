@@ -670,6 +670,18 @@ test("patchRemoteBootstrapJs, patchHostStoresJs, patchRemoteManagerJs, and patch
   assert.match(patchedBoot, new RegExp(REMOTE_BOOTSTRAP_MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.match(patchedBoot, /hub_\*\.json/);
   assert.match(patchedBoot, /--cloud_code_endpoint/);
+  assert.match(patchedBoot, /\$HOME\/src\/agentic-patches\/bin\/agentic-patches\.mjs" accounts proxy --daemon/);
+  assert.match(patchedBoot, /\$HOME\/src\/agentic-patches\/patches\/antigravity\/agy-account\.mjs" proxy --daemon/);
+  assert.equal(
+    (patchedBoot.match(/\$HOME\/src\/agentic-patches\/bin\/agentic-patches\.mjs" accounts proxy --daemon/g) || []).length,
+    2,
+    "both proxy exec and attach hook points must include the repo CLI fallback"
+  );
+  assert.equal(
+    (patchedBoot.match(/\$HOME\/src\/agentic-patches\/patches\/antigravity\/agy-account\.mjs" proxy --daemon/g) || []).length,
+    2,
+    "both proxy exec and attach hook points must include the agy-account.mjs fallback"
+  );
   assert.equal(patchRemoteBootstrapJs(patchedBoot), patchedBoot);
 
   const sampleHostStores = [

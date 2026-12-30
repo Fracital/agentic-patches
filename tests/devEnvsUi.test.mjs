@@ -987,3 +987,179 @@ test("refreshDevEnvsState sets loaded and enforces retry cooldown on failure", a
   await refreshDevEnvsState({ force: true, silent: true });
   assert.equal(fetchCalls, 2, "forced retry must bypass cooldown");
 });
+
+test("enhanceOpenSshDropdown does not inject into Open SSH Host modal dialog or portal backdrop", () => {
+  function extractFunction(src, name) {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `missing function ${name}`);
+    let depth = 0;
+    for (let i = src.indexOf("{", start); i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}" && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`unbalanced braces in ${name}`);
+  }
+
+  class FakeHTMLElement {
+    constructor(tag = "DIV", attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = new Map(Object.entries(attrs));
+      this.children = [];
+      this.parentElement = null;
+      this.className = "";
+      this.textContent = "";
+      this.title = "";
+      this.isConnected = true;
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    addEventListener() {}
+    matches(sel) {
+      for (const raw of String(sel).split(",")) {
+        const p = raw.trim();
+        if (!p) continue;
+        if (p.startsWith(".") && this.className.split(/\s+/).includes(p.slice(1))) return true;
+        const mChild = p.match(/^\[([^=\]]+)\]\s*>\s*([a-z0-9_-]+)$/i);
+        if (mChild) {
+          const [, parentAttr, childTag] = mChild;
+          if (
+            this.tagName.toLowerCase() === childTag.toLowerCase() &&
+            this.parentElement &&
+            this.parentElement.attrs.has(parentAttr)
+          ) {
+            return true;
+          }
+          continue;
+        }
+        const mAttr = p.match(/^\[([^=\]]+)(?:=["']?([^"'\]]+)["']?)?\]$/);
+        if (mAttr) {
+          const [, k, v] = mAttr;
+          if (v === undefined ? this.attrs.has(k) : this.attrs.get(k) === v) return true;
+        }
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (child.matches(sel)) return child;
+        const nested = child.querySelector(sel);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      for (const child of this.children) {
+        if (child.matches(sel)) out.push(child);
+        out.push(...child.querySelectorAll(sel));
+      }
+      return out;
+    }
+  }
+
+  const runWithRoot = (root) => {
+    const buildSectionsSrc = extractFunction(LIVE_SRC, "buildHolywispEnvSections");
+    const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
+    const enhanceSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
+    const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
+    const sandbox = {
+      HTMLElement: FakeHTMLElement,
+      KeyboardEvent: class KeyboardEvent {},
+      document: {
+        createElement: (tag) => new FakeHTMLElement(tag),
+        querySelectorAll: (sel) => root.querySelectorAll(sel),
+        dispatchEvent: () => {},
+      },
+      window: { open: () => {} },
+      setTimeout: () => 1,
+      DEV_ENVS_MODAL_BACKDROP_ID: "agy-dev-envs-backdrop",
+      MENU_ID: "agy-account-menu",
+      devEnvsInitialFetchStarted: true,
+      devEnvsState: {
+        loaded: true,
+        loading: false,
+        lastError: "",
+        lastErrorAt: 0,
+        envs: [{ id: "infra-1", sshHost: "hw-env-infra-1", repo: "infra" }],
+        profiles: [{ slug: "infra" }],
+      },
+      refreshDevEnvsState: () => Promise.resolve(),
+      copyTextToClipboard: () => Promise.resolve(),
+      destroyDevEnv: () => Promise.resolve(),
+      provisionDevEnv: () => Promise.resolve(),
+      openDevEnvsModal: () => {},
+      syncDevEnvsSshConfig: () => Promise.resolve(),
+    };
+    const api = vm.runInNewContext(
+      `${buildSectionsSrc}\n${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSrc}\n({ enhanceOpenSshDropdown })`,
+      sandbox
+    );
+    api.enhanceOpenSshDropdown();
+    return root.querySelectorAll('[data-agy-ssh-dev-envs="1"]');
+  };
+
+  // Case 1: Base UI portal backdrop wrapping a role="dialog" modal card.
+  {
+    const root = new FakeHTMLElement("BODY");
+    const portal = new FakeHTMLElement("DIV", { "data-base-ui-portal": "" });
+    const backdrop = new FakeHTMLElement("DIV");
+    const dialog = new FakeHTMLElement("DIV", { role: "dialog" });
+    const groupLabel = new FakeHTMLElement("DIV", { "data-testid": "ssh-connect-host-group-label" });
+    groupLabel.textContent = "Recent";
+    const hostOpt = new FakeHTMLElement("DIV", { "data-testid": "ssh-connect-host-option" });
+    hostOpt.textContent = "devbox";
+    dialog.appendChild(groupLabel);
+    dialog.appendChild(hostOpt);
+    backdrop.appendChild(dialog);
+    portal.appendChild(backdrop);
+    root.appendChild(portal);
+
+    assert.equal(runWithRoot(root).length, 0, "must not inject into role=dialog modal or its portal backdrop");
+  }
+
+  // Case 2: Portal backdrop containing a [data-modal-shell] sibling without role="dialog" on an ancestor of the row.
+  {
+    const root = new FakeHTMLElement("BODY");
+    const portal = new FakeHTMLElement("DIV", { "data-base-ui-portal": "" });
+    const backdrop = new FakeHTMLElement("DIV");
+    const shell = new FakeHTMLElement("DIV", { "data-modal-shell": "" });
+    const hostOpt = new FakeHTMLElement("DIV", { "data-testid": "ssh-connect-host-option" });
+    hostOpt.textContent = "devbox";
+    const searchEl = new FakeHTMLElement("INPUT", { "data-testid": "project-selector-ssh-host-search" });
+    backdrop.appendChild(shell);
+    backdrop.appendChild(hostOpt);
+    backdrop.appendChild(searchEl);
+    portal.appendChild(backdrop);
+    root.appendChild(portal);
+
+    assert.equal(
+      runWithRoot(root).length,
+      0,
+      "must not inject into a portal backdrop that contains a [data-modal-shell]"
+    );
+  }
+});

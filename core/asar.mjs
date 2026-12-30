@@ -317,6 +317,30 @@ export function patchPreloadJs(src) {
   return src + sep + PRELOAD_BRIDGE_SNIPPET;
 }
 
+function buildProxyDaemonStartLines(indent) {
+  return [
+    `${indent}if [ -x "$HOME/.local/bin/agy-account" ]; then`,
+    `${indent}  "$HOME/.local/bin/agy-account" proxy --daemon </dev/null >/dev/null 2>&1 &`,
+    `${indent}elif [ -x "$HOME/bin/agentic-patches" ]; then`,
+    `${indent}  "$HOME/bin/agentic-patches" accounts proxy --daemon </dev/null >/dev/null 2>&1 &`,
+    `${indent}else`,
+    `${indent}  agy_node=`,
+    `${indent}  if [ -x "$HOME/.local/bin/node" ]; then`,
+    `${indent}    agy_node="$HOME/.local/bin/node"`,
+    `${indent}  elif command -v node >/dev/null 2>&1; then`,
+    `${indent}    agy_node=$(command -v node)`,
+    `${indent}  elif [ -x /usr/bin/node ]; then`,
+    `${indent}    agy_node=/usr/bin/node`,
+    `${indent}  fi`,
+    `${indent}  if [ -n "$agy_node" ] && [ -f "$HOME/src/agentic-patches/bin/agentic-patches.mjs" ]; then`,
+    `${indent}    "$agy_node" "$HOME/src/agentic-patches/bin/agentic-patches.mjs" accounts proxy --daemon </dev/null >/dev/null 2>&1 &`,
+    `${indent}  elif [ -n "$agy_node" ] && [ -f "$HOME/src/agentic-patches/patches/antigravity/agy-account.mjs" ]; then`,
+    `${indent}    "$agy_node" "$HOME/src/agentic-patches/patches/antigravity/agy-account.mjs" proxy --daemon </dev/null >/dev/null 2>&1 &`,
+    `${indent}  fi`,
+    `${indent}fi`,
+  ];
+}
+
 /** Patch dist/remote/bootstrapScript.js to attach to desktop hub_*.json and route headless LS through local proxy. */
 export function patchRemoteBootstrapJs(src) {
   if (src.includes(REMOTE_BOOTSTRAP_MARKER)) return src;
@@ -345,11 +369,7 @@ export function patchRemoteBootstrapJs(src) {
     `${ind1}  return 0`,
     `${ind1}}`,
     `${ind1}if ! agy_read_proxy; then`,
-    `${ind1}  if [ -x "$HOME/.local/bin/agy-account" ]; then`,
-    `${ind1}    "$HOME/.local/bin/agy-account" proxy --daemon </dev/null >/dev/null 2>&1 &`,
-    `${ind1}  elif [ -x "$HOME/bin/agentic-patches" ]; then`,
-    `${ind1}    "$HOME/bin/agentic-patches" accounts proxy --daemon </dev/null >/dev/null 2>&1 &`,
-    `${ind1}  fi`,
+    ...buildProxyDaemonStartLines(`${ind1}  `),
     `${ind1}  agy_pw=0`,
     `${ind1}  while [ "$agy_pw" -lt 10 ]; do`,
     `${ind1}    agy_nap`,
@@ -495,11 +515,7 @@ export function patchRemoteBootstrapJs(src) {
     `${ind2}    fi`,
     `${ind2}  fi`,
     `${ind2}  if [ "$agy_pdead" = 1 ]; then`,
-    `${ind2}    if [ -x "$HOME/.local/bin/agy-account" ]; then`,
-    `${ind2}      "$HOME/.local/bin/agy-account" proxy --daemon </dev/null >/dev/null 2>&1 &`,
-    `${ind2}    elif [ -x "$HOME/bin/agentic-patches" ]; then`,
-    `${ind2}      "$HOME/bin/agentic-patches" accounts proxy --daemon </dev/null >/dev/null 2>&1 &`,
-    `${ind2}    fi`,
+    ...buildProxyDaemonStartLines(`${ind2}    `),
     `${ind2}  fi`,
     `${ind2}  if [ -r "/proc/$agy_dpid/cmdline" ] && [ -r /proc/net/tcp ]; then`,
     `${ind2}    agy_dcmd=$({ tr '\\000' ' ' <"/proc/$agy_dpid/cmdline"; } 2>/dev/null) || agy_dcmd=`,

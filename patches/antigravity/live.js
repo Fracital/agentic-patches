@@ -4356,7 +4356,7 @@
     try {
       const anchorEls = [];
       const seenParents = new Set();
-      const ownBackdropSel = `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-own="1"]`;
+      const ownBackdropSel = `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-own="1"], [role="dialog"], [role="alertdialog"], [data-modal-shell]`;
 
       const pushAnchor = (el) => {
         if (!(el instanceof HTMLElement) || !el.parentElement) return;
@@ -4527,15 +4527,25 @@
       '[data-testid="project-selector-connect-ssh-host"], [data-testid="project-selector-ssh-host-search"], [data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]'
     );
     if (!anchors || anchors.length === 0) return;
+    const dialogSel = '[role="dialog"], [role="alertdialog"], [data-modal-shell]';
+    const menuOnlySel = '[role="menu"], [role="listbox"], .agy-overlay';
+    const isDialogContainer = (el) =>
+      Boolean(el?.matches?.(dialogSel) || el?.querySelector?.(dialogSel));
     // Map each resolved host container to an optional insertBefore node (e.g. + Connect to SSH Host...).
     const containers = new Map();
     for (const anchor of anchors) {
       if (!(anchor instanceof HTMLElement)) continue;
-      if (anchor.closest?.(`#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-ssh-dev-envs="1"]`)) continue;
+      if (
+        anchor.closest?.(
+          `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-ssh-dev-envs="1"], ${dialogSel}`
+        )
+      ) {
+        continue;
+      }
       const testId = anchor.getAttribute?.("data-testid") || "";
       if (testId === "project-selector-connect-ssh-host") {
         const hostContainer = anchor.parentElement;
-        if (hostContainer && hostContainer instanceof HTMLElement) {
+        if (hostContainer && hostContainer instanceof HTMLElement && !isDialogContainer(hostContainer)) {
           containers.set(hostContainer, anchor);
         }
         continue;
@@ -4545,9 +4555,27 @@
           anchor.closest?.(
             '[role="menu"], [role="listbox"], .agy-overlay, [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div'
           ) || anchor.parentElement;
-        if (hostContainer && hostContainer instanceof HTMLElement && !containers.has(hostContainer)) {
+        if (
+          hostContainer &&
+          hostContainer instanceof HTMLElement &&
+          !isDialogContainer(hostContainer) &&
+          !containers.has(hostContainer)
+        ) {
           const connectBtn = hostContainer.querySelector?.('[data-testid="project-selector-connect-ssh-host"]') || null;
           containers.set(hostContainer, connectBtn && connectBtn.parentElement === hostContainer ? connectBtn : null);
+        }
+        continue;
+      }
+      // Open SSH Host modal shares ssh-connect-host-* testids; only attach inside a real menu container.
+      if (testId === "ssh-connect-host-option" || testId === "ssh-connect-host-group-label") {
+        const hostContainer = anchor.closest?.(menuOnlySel);
+        if (
+          hostContainer &&
+          hostContainer instanceof HTMLElement &&
+          !isDialogContainer(hostContainer) &&
+          !containers.has(hostContainer)
+        ) {
+          containers.set(hostContainer, null);
         }
         continue;
       }
@@ -4557,7 +4585,12 @@
         ) ||
         anchor.closest?.('[role="group"]')?.parentElement ||
         anchor.parentElement;
-      if (hostContainer && hostContainer instanceof HTMLElement && !containers.has(hostContainer)) {
+      if (
+        hostContainer &&
+        hostContainer instanceof HTMLElement &&
+        !isDialogContainer(hostContainer) &&
+        !containers.has(hostContainer)
+      ) {
         containers.set(hostContainer, null);
       }
     }
@@ -14424,7 +14457,11 @@ const OPENCODE_LOGO_SVG =
       }
       if (!popEl || !popEl.isConnected) return;
 
-      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+      const currentLevel = getActiveThinkingLevel(
+        cachedPersonaState,
+        targetId,
+        isOrchestratorSubmenu ? "orchestrator" : "direct"
+      );
       const flyEl = document.createElement("div");
       flyEl.setAttribute("role", "menu");
       flyEl.setAttribute("aria-label", "Reasoning effort");
@@ -26817,7 +26854,8 @@ html.agy-custom-theme-active .agy-btn-primary {
             if (
               sshMenuCandidate &&
               !isOwnPopupNode(sshMenuCandidate) &&
-              !sshMenuCandidate.matches?.(MODEL_PICKER_SEL)
+              !sshMenuCandidate.matches?.(MODEL_PICKER_SEL) &&
+              !sshMenuCandidate.closest?.('[role="dialog"], [role="alertdialog"], [data-modal-shell]')
             ) {
               needSshMenu = true;
             }

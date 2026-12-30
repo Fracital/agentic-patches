@@ -139,6 +139,15 @@ test("live.js picker handlers pass explicit scope and decouple orchestrator pin 
   );
   assert.match(selectBody, /setTriggerOrchPinned\(false\)/);
 
+  const flyoutStart = LIVE_SRC.indexOf("const openEffortFlyout =");
+  assert.ok(flyoutStart > 0);
+  const flyoutBody = LIVE_SRC.slice(flyoutStart, flyoutStart + 1400);
+  assert.match(
+    flyoutBody,
+    /getActiveThinkingLevel\(\s*cachedPersonaState,\s*targetId,\s*isOrchestratorSubmenu \? "orchestrator" : "direct"\s*\)/,
+    "openEffortFlyout must pass orchestrator/direct scope to getActiveThinkingLevel"
+  );
+
   const activateStart = LIVE_SRC.indexOf("const activateRow = async (ev) =>");
   assert.ok(activateStart > 0);
   const activateBody = LIVE_SRC.slice(activateStart, activateStart + 2600);
