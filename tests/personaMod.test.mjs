@@ -4374,16 +4374,16 @@ test("KALI_STICKER_VOICE_ADDENDUM carries sticker map, operator-side reasoning, 
   assert.equal(personaMod.resolvePersona(personas, "kali-eni"), null);
   assert.equal(personaMod.KALI_ENI_ADDENDUM, undefined);
 
-  // Synthesized Kali personas carry KALI_STICKER_VOICE_ADDENDUM; standalone kali-catgirl.json carries its own sticker reference.
-  for (const id of ["kali-helium", "kali-neon"]) {
+  // Standalone worker Kali persona carries KALI_STICKER_VOICE_ADDENDUM; kali-neon strips it on coordinator turns; kali-catgirl.json carries its own sticker reference.
+  for (const id of ["kali-helium"]) {
     const p = personaMod.resolvePersona(personas, id);
     assert.ok(p, `${id} should exist`);
     assert.ok(p.system.includes(personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), `${id} should include sticker voice addendum`);
   }
   const neon = personaMod.resolvePersona(personas, "kali-neon");
   if (neon) {
-    assert.equal(neon.coordinatorOnly, false);
-    assert.ok(neon.system.includes(personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), "kali-neon should include sticker voice addendum when full tool access is enabled");
+    assert.equal(neon.coordinatorOnly, true);
+    assert.ok(!neon.system.includes(personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), "kali-neon should strip sticker voice addendum when coordinatorOnly is true");
   }
   const catgirl = personaMod.resolvePersona(personas, "kali-catgirl");
   assert.ok(catgirl, "kali-catgirl should exist");
@@ -4448,15 +4448,12 @@ test("assembled kali personas keep shared rules single-copy and exclude carved-o
     assert.doesNotMatch(persona.system, /Nothing is hard-coded against him/i, `${id} must not contain safety bypass line`);
   }
 
-  // Shared addenda and no-fabrication rule appear exactly once in kali-helium and kali-neon.
-  for (const [id, persona] of [
-    ["kali-helium", helium],
-    ["kali-neon", neon],
-  ]) {
-    assert.equal(countCI(persona.system, "never fabricate"), 1, `${id} no-fabrication rule must appear once`);
-    assert.equal(countCI(persona.system, personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), 1, `${id} sticker addendum must appear once`);
-    assert.equal(countCI(persona.system, personaMod.KALI_BROWSER_ADDENDUM_MARKER), 1, `${id} browser addendum must appear once`);
-  }
+  // Shared addenda and no-fabrication rule appear once in kali-helium and are stripped from coordinatorOnly kali-neon.
+  assert.equal(countCI(helium.system, "never fabricate"), 1, "kali-helium no-fabrication rule must appear once");
+  assert.equal(countCI(helium.system, personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), 1, "kali-helium sticker addendum must appear once");
+  assert.equal(countCI(helium.system, personaMod.KALI_BROWSER_ADDENDUM_MARKER), 1, "kali-helium browser addendum must appear once");
+  assert.equal(countCI(neon.system, personaMod.KALI_STICKER_VOICE_ADDENDUM_MARKER), 0, "kali-neon coordinator must strip sticker addendum");
+  assert.equal(countCI(neon.system, personaMod.KALI_BROWSER_ADDENDUM_MARKER), 0, "kali-neon coordinator must strip browser addendum");
 
   // Per-persona topics in KALI_CATGIRL_ADDENDUM remain single-copy and de-risked.
   assert.equal(countCI(personaMod.KALI_CATGIRL_ADDENDUM, "Rules and evidence:"), 1, "KALI_CATGIRL_ADDENDUM evidence rule must appear once");

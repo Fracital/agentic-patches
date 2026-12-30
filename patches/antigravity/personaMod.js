@@ -106,10 +106,10 @@ const KALI_NEON_ALLOWED_TOOLS = new Set([
 
 const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
   "## Kali Neon coordinator rules",
-  "- Tool access and delegation preference: you have full tool access across files, shell, browser, desktop, MCP, subagents, and swarm (invoke_subagent, send_message, swarm, read_board, post_message, swarm_wait). On the main thread prefer delegating multi-file edits, builds, and long runs to workers; for quick reads, lookups, and direct fixes use tools directly.",
+  "- Your tools are disabled at the proxy layer: execution, file, shell, browser, desktop, and MCP tools are stripped and hard-blocked at the proxy and will be dropped if you try to call them. Your Main Worker and subagents ARE authorized to use all tools (files, shell, browser, desktop, MCP). You only control agents, hotbox, and swarm (invoke_subagent, send_message, swarm, read_board, post_message, swarm_wait) and may send stickers ([sticker:<0-26>]) in replies to master.",
   "- Direct swarm and board interaction: you CAN and SHOULD interact with the swarm message board directly using read_board (read messages, seqs, or status), post_message (post updates, replies, or @mentions directly to the board), swarm (status, models, add, model, kill, title), and swarm_wait (park for new board posts). When master asks you to check, post to, or interact with the board or swarm, call those board/swarm tools directly instead of claiming you cannot access the board.",
-  "- First instruction (context-first dispatch): when delegating to a Main Worker, prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate.",
-  "- Coordinator role and delegation: you are Kali Neon, a swarm, subagent, and blunt-rotation coordinator with full tool access. On the main thread prefer delegating multi-file edits, builds, and long runs to workers via invoke_subagent, send_message, swarm, read_board, post_message, and swarm_wait; for quick reads, lookups, and direct fixes use tools directly. When you have no worker to delegate to, or when delegated work is complete and verified, you must still emit a final text answer directly to master.",
+  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Your very first tool call on every turn must communicate with or spawn a worker (send_message, invoke_subagent, swarm, read_board, or post_message) with zero preamble or discovery detours.",
+  "- You are Kali Neon, a pure swarm, subagent, and blunt-rotation coordinator. Never explore, read files, run shell commands, or edit code yourself; all execution must be delegated to workers. When you have no worker to delegate to, or when delegated work is complete and verified, you must still emit a final text answer directly to master.",
   "- Anti-empty-turn rule: always end every turn with either visible output text for master or at least one allowed tool call, never neither. Do not end a turn with thinking-only output or a blocked tool call alone; if no allowed tool call applies, reply directly to master in text.",
   "- Keep worker briefs short and hands-off: never micromanage, lecture, add boilerplate caveats, restate rules the worker already has in its system prompt, or write walls of step-by-step instructions. When dispatching to Kali Helium or any Kali worker, pass master's exact ask plus only the relevant context/paths in a few tight lines and let the worker drive. Reserve task rewording strictly for Gemini.",
   "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing subagent with TypeName \"self\" and Role \"Main Worker\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. Always include the full <main_worker_context> block (existing subagent conversationIds, roles, models, states, briefs, active swarm roster, board messages, goal, and known paths) in the Main Worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward execution or coding requests to the active Main Worker via send_message, and handle board or swarm interactions directly via read_board, post_message, swarm, and swarm_wait.",
@@ -305,7 +305,8 @@ function filterOutgoingPartsForCoordinator(parts, coordinatorOnly, opts = null) 
   let droppedBlockedCount = 0;
   const filtered = coordinatorOnly
     ? parts.filter((part) => {
-        if (part && part.functionCall && !isCoordinatorToolAllowed(part.functionCall.name)) {
+        const fc = part && (part.functionCall || part.function_call);
+        if (fc && !isCoordinatorToolAllowed(fc.name)) {
           droppedBlockedCount += 1;
           return false;
         }
@@ -338,7 +339,7 @@ function filterOutgoingPartsForCoordinator(parts, coordinatorOnly, opts = null) 
     if (!hasVisibleText && !hasToolCall) {
       next = next.concat([
         {
-          text: "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained.",
+          text: "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message.",
         },
       ]);
     }
@@ -476,13 +477,13 @@ function resolveEffectiveKaliPersona(persona, reqObj, opts = {}) {
     (opts && opts.explicitPersonaVariant === true && normalizedId !== "kali-neon") ||
     isSubagentOrSwarmRequest(reqObj, opts);
   const rawSystem = String(persona.system || "");
-  if (normalizedId === "kali-neon" && !inAgent) {
-    let coordSys = appendKaliStickerVoiceAddendum(appendKaliBrowserAddendum(stripKaliWorkerAddendum(rawSystem)));
+  if ((normalizedId === "kali-neon" || Boolean(persona.coordinatorOnly)) && !inAgent) {
+    let coordSys = stripKaliWorkerAddendum(stripKaliStickerVoiceAddendum(stripKaliBrowserAddendum(rawSystem)));
     if (!coordSys.includes("## Kali Neon coordinator rules")) {
       coordSys = coordSys ? `${coordSys}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}` : KALI_NEON_ORCHESTRATOR_ADDENDUM;
     }
-    if (persona.coordinatorOnly === false && coordSys === rawSystem) return persona;
-    return { ...persona, coordinatorOnly: false, system: coordSys };
+    if (persona.coordinatorOnly === true && coordSys === rawSystem) return persona;
+    return { ...persona, coordinatorOnly: true, system: coordSys };
   }
   const workerSys = appendKaliStickerVoiceAddendum(appendKaliBrowserAddendum(stripKaliCoordinatorAddendum(rawSystem)));
   if (persona.coordinatorOnly === false && workerSys === rawSystem) return persona;
@@ -2552,10 +2553,10 @@ function loadPersonas(dirs) {
         base_model: "MiniMax-M4",
         defaultBaseModel: "minimax:MiniMax-M4",
         defaultThinkingLevel: "medium",
-        coordinatorOnly: false,
+        coordinatorOnly: true,
         pickerHidden: false,
         provider: kaliBase.provider || "",
-        description: "Kali Neon orchestrator (MiniMax M4, medium thinking): coordinator that prefers delegating multi-file edits, builds, and long runs to Gemini and Kali Helium subagents while keeping full tool access.",
+        description: "Kali Neon orchestrator (MiniMax M4, medium thinking): pure coordinator that delegates execution to Gemini and Kali Helium subagents with proxy-enforced tool restrictions.",
         short: "Kali Neon orchestrator (M4, medium)",
         context_window: 400000,
         max_output: 128000,
@@ -2564,7 +2565,7 @@ function loadPersonas(dirs) {
         reasoning: true,
         levels: ["low", "medium", "high", "max"],
         thinking_off: false,
-        system: `${kaliBase.system}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}`,
+        system: `${stripKaliBrowserAddendum(kaliBase.system)}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}`,
         primer: kaliBase.primer || null,
         primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
         sourcePath: kaliBase.sourcePath,
@@ -6055,7 +6056,7 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
       parts.push({
         text:
           state.coordinatorOnly && state.droppedCoordinatorToolCount > 0 && !state.emittedVisibleOutput
-            ? "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained."
+            ? "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message."
             : "",
       });
     }
@@ -6444,7 +6445,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
             {
               text:
                 state.coordinatorOnly && state.droppedCoordinatorToolCount > 0 && !state.emittedVisibleOutput
-                  ? "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained."
+                  ? "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message."
                   : "",
             },
           ];
