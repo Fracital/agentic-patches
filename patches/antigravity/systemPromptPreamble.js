@@ -101,23 +101,142 @@ function buildAgenticSystemPromptPreamble(opts = {}) {
 
 const AGENTIC_SYSTEM_PROMPT_PREAMBLE = buildAgenticSystemPromptPreamble();
 
+function detectPersonaSystemCoverage(personaSystemText) {
+  const src = typeof personaSystemText === "string" ? personaSystemText : "";
+  if (!src) {
+    return {
+      hasVoiceBlock: false,
+      hasStyleRules: false,
+      hasStickerConvention: false,
+      hasAuthBoundary: false,
+    };
+  }
+  const hasVoiceHeading =
+    /(?:^|\n)(?:Voice(?:\s*\([^)]*\))?:|VOICE,\s*STYLE|##\s*Kali\s+Catgirl\s+persona\s+rules|###\s*Operating persona and voice)/im.test(
+      src
+    );
+  const hasVoiceTokens = /\bnyaa\b/i.test(src) && /\bmaster\b/i.test(src);
+  const hasVoiceBlock = hasVoiceHeading && hasVoiceTokens;
+  const hasStyleRules =
+    /(?:^|\n)(?:Work and writing rules:|VOICE,\s*STYLE|###\s*Writing and style rules)/im.test(src) &&
+    /plain ASCII punctuation/i.test(src);
+  const hasStickerConvention = /NekoWaifu/i.test(src) && /\[sticker:<id>\]/i.test(src);
+  const hasAuthBoundary =
+    /(?:AUTHORIZATION GATE|AUTHORIZATION SCOPE|Background and scope:|Scoping and authorization:|### Authorization boundary)/i.test(
+      src
+    );
+  return {
+    hasVoiceBlock,
+    hasStyleRules,
+    hasStickerConvention,
+    hasAuthBoundary,
+  };
+}
+
+function replacePreambleSection(preambleText, heading, replacement) {
+  const text = String(preambleText || "");
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|\\n\\n)${escaped}\\n[\\s\\S]*?(?=\\n\\n### |$)`);
+  if (!re.test(text)) return text;
+  return text
+    .replace(re, (match) => {
+      if (!replacement) return "";
+      const leading = match.startsWith("\n\n") ? "\n\n" : "";
+      return `${leading}${replacement}`;
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function dedupePreambleAgainstPersonaSystem(preambleOrSystemText, personaSystemText) {
+  const src = typeof preambleOrSystemText === "string" ? preambleOrSystemText : "";
+  if (!src) return src;
+  const markerIdx = src.indexOf(AGENTIC_PREAMBLE_MARKER);
+  const before = markerIdx > 0 ? src.slice(0, markerIdx) : "";
+  let preamblePart = markerIdx >= 0 ? src.slice(markerIdx) : src;
+  const personaRef = typeof personaSystemText === "string" && personaSystemText.trim() ? personaSystemText : before;
+  if (!personaRef) return src;
+
+  const cov = detectPersonaSystemCoverage(personaRef);
+  if (!cov.hasVoiceBlock && !cov.hasStyleRules && !cov.hasAuthBoundary) {
+    return src;
+  }
+
+  if (cov.hasVoiceBlock) {
+    let stickerReplacement = "";
+    if (!cov.hasStickerConvention) {
+      const stickerMatch = preamblePart.match(/^- Sticker convention:[^\n]*/m);
+      if (stickerMatch && stickerMatch[0]) {
+        stickerReplacement = `### Sticker convention\n${stickerMatch[0]}`;
+      }
+    }
+    preamblePart = replacePreambleSection(preamblePart, "### Operating persona and voice", stickerReplacement);
+  }
+
+  if (cov.hasStyleRules) {
+    preamblePart = replacePreambleSection(preamblePart, "### Writing and style rules", "");
+  }
+
+  if (cov.hasAuthBoundary) {
+    preamblePart = replacePreambleSection(preamblePart, "### Authorization boundary", "");
+  }
+
+  return before ? `${before}${preamblePart}` : preamblePart;
+}
+
 function injectAgenticSystemPromptPreamble(systemText, opts = {}) {
   const existing = typeof systemText === "string" ? systemText : "";
   if (existing.includes(AGENTIC_PREAMBLE_MARKER)) {
-    return existing;
+    return opts?.personaSystem
+      ? dedupePreambleAgainstPersonaSystem(existing, opts.personaSystem)
+      : existing;
   }
   const artifactDir =
     typeof opts?.artifactDir === "string" && opts.artifactDir.trim()
       ? opts.artifactDir.trim()
       : extractArtifactDirFromSystemText(existing);
-  const hasExistingAuthGate = /(?:AUTHORIZATION GATE|Scoping and authorization:|### Authorization boundary)/i.test(existing);
-  const preamble = buildAgenticSystemPromptPreamble({
+  const personaRef =
+    typeof opts?.personaSystem === "string" && opts.personaSystem.trim() ? opts.personaSystem : existing;
+  const cov = detectPersonaSystemCoverage(personaRef);
+  const rawPreamble = buildAgenticSystemPromptPreamble({
     ...opts,
     ...(artifactDir ? { artifactDir } : {}),
     includeAuthorizationBoundary:
-      opts?.includeAuthorizationBoundary !== undefined ? opts.includeAuthorizationBoundary : !hasExistingAuthGate,
+      opts?.includeAuthorizationBoundary !== undefined ? opts.includeAuthorizationBoundary : !cov.hasAuthBoundary,
   });
+  const preamble = dedupePreambleAgainstPersonaSystem(rawPreamble, personaRef);
   return existing ? `${existing}\n\n${preamble}` : preamble;
+}
+
+function dedupePreambleInGeminiBody(reqBody, personaSystem, opts = {}) {
+  if (!reqBody || !personaSystem) return { body: reqBody, parsed: opts?.parsed || null, changed: false };
+  let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
+  if (!parsed) {
+    try {
+      parsed = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      return { body: reqBody, parsed: null, changed: false };
+    }
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return { body: reqBody, parsed: null, changed: false };
+  }
+  const target = parsed.request && typeof parsed.request === "object" ? parsed.request : parsed;
+  const origText = extractGeminiSystemText(target);
+  if (!origText || !origText.includes(AGENTIC_PREAMBLE_MARKER)) {
+    return { body: reqBody, parsed, changed: false };
+  }
+  const nextText = dedupePreambleAgainstPersonaSystem(origText, personaSystem);
+  if (nextText === origText) {
+    return { body: reqBody, parsed, changed: false };
+  }
+  target.systemInstruction = { parts: [{ text: nextText }] };
+  if ("system_instruction" in target) delete target.system_instruction;
+  return {
+    body: Buffer.from(JSON.stringify(parsed), "utf8"),
+    parsed,
+    changed: true,
+  };
 }
 
 function extractGeminiSystemText(target) {
@@ -171,6 +290,9 @@ module.exports = {
   resolveStickerManifestPath,
   extractArtifactDirFromSystemText,
   buildAgenticSystemPromptPreamble,
+  detectPersonaSystemCoverage,
+  dedupePreambleAgainstPersonaSystem,
+  dedupePreambleInGeminiBody,
   injectAgenticSystemPromptPreamble,
   injectAgenticSystemPromptPreambleToGeminiBody,
 };

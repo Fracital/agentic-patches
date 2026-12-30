@@ -30,3 +30,11 @@
 - Root cause: Misapplied the explicit-authorization commit/push gate from `/home/user/src/infra/AGENTS.md` to `/home/user/src/agentic-patches`.
 - Fix or rule: Once local verification passes in `/home/user/src/agentic-patches`, commit and push to `origin/main` as `e9x` immediately without asking.
 - Prevention: Keep the no-commit-without-asking gate scoped strictly to `/home/user/src/infra`; ship verified `agentic-patches` work directly.
+
+## 2026-12-29 | Launched Chat On Steroids on desktop twice after it exited
+- Date: 2026-12-29
+- What went wrong: Relaunched `/home/user/src/Chat-On-Steroids-Linux-x64.AppImage --remote-debugging-port=9222` on `desktop` (`192.168.1.24`) twice after the original PID `2191638` exited.
+- Symptom: Master interrupted and ordered to stop opening Chat On Steroids on the desktop because it is on her laptop.
+- Root cause: Assumed COS on `desktop` should be relaunched with `--remote-debugging-port=9222` instead of stopping when the original process disappeared.
+- Fix or rule: Stop immediately, do not launch COS on `desktop` again, and wait for master's direction on the laptop instance.
+- Prevention: Never relaunch a GUI app on master's desktop without explicit go-ahead after it exits.

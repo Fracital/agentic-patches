@@ -673,6 +673,8 @@
   const SETUP_MODAL_ID = "agy-setup-modal";
   const ADD_ACCOUNT_BACKDROP_ID = "agy-add-account-backdrop";
   const ADD_ACCOUNT_MODAL_ID = "agy-add-account-modal";
+  const CONFIRM_MODAL_BACKDROP_ID = "agy-confirm-modal-backdrop";
+  const CONFIRM_MODAL_ID = "agy-confirm-modal";
 
   function syncThemeClass() {
     try {
@@ -2911,7 +2913,7 @@
 
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
   function getSidebarSettingsExcludeSelector() {
-    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${CONFIRM_MODAL_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
   }
   const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
 
@@ -5548,6 +5550,100 @@
     scheduleAccountUiRender();
   }
 
+  function showAgyConfirmModal({
+    title = "Confirm action",
+    message = "",
+    confirmLabel = "Delete",
+    cancelLabel = "Cancel",
+    danger = true,
+  } = {}) {
+    if (typeof document === "undefined" || !document.body || typeof document.createElement !== "function") {
+      return Promise.resolve(typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(message || title) : true);
+    }
+    const existing = document.getElementById?.(CONFIRM_MODAL_BACKDROP_ID);
+    if (existing && typeof existing.remove === "function") existing.remove();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const backdrop = document.createElement("div");
+      backdrop.id = CONFIRM_MODAL_BACKDROP_ID;
+      backdrop.setAttribute("data-agy-own", "1");
+
+      const modal = document.createElement("div");
+      modal.id = CONFIRM_MODAL_ID;
+      modal.setAttribute("role", "alertdialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-label", title);
+      modal.setAttribute("data-agy-own", "1");
+
+      const titleEl = document.createElement("div");
+      titleEl.className = "agy-confirm-title";
+      titleEl.textContent = title;
+      modal.appendChild(titleEl);
+
+      if (message) {
+        const bodyEl = document.createElement("div");
+        bodyEl.className = "agy-confirm-body";
+        bodyEl.textContent = message;
+        modal.appendChild(bodyEl);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "agy-confirm-actions";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "agy-confirm-btn agy-confirm-cancel";
+      cancelBtn.textContent = cancelLabel;
+
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.className = danger ? "agy-confirm-btn agy-confirm-ok agy-confirm-danger" : "agy-confirm-btn agy-confirm-ok";
+      okBtn.textContent = confirmLabel;
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(okBtn);
+      modal.appendChild(actions);
+      backdrop.appendChild(modal);
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (typeof document.removeEventListener === "function") {
+          document.removeEventListener("keydown", onKeyDown, true);
+        }
+        if (typeof backdrop.remove === "function") backdrop.remove();
+        resolve(Boolean(result));
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          finish(false);
+        }
+      };
+
+      backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) finish(false);
+      });
+      modal.addEventListener("click", (ev) => ev.stopPropagation());
+      cancelBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        finish(false);
+      });
+      okBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        finish(true);
+      });
+      if (typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", onKeyDown, true);
+      }
+      document.body.appendChild(backdrop);
+      if (typeof okBtn.focus === "function") okBtn.focus();
+    });
+  }
+
   function buildAccountRow(profile, opts = {}) {
     const bridge = window.agyAccountBridge;
     const inPool = profile.inPool !== false;
@@ -5759,7 +5855,13 @@
     rmBtn.disabled = typeof bridge?.removeProfile !== "function";
     rmBtn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      const ok = typeof window.confirm === "function" ? window.confirm(`Delete ${label}? This removes its saved login and cannot be undone.`) : true;
+      const ok = await showAgyConfirmModal({
+        title: `Delete ${label}?`,
+        message: "This removes its saved login from the account list and cannot be undone.",
+        confirmLabel: "Delete",
+        cancelLabel: "Cancel",
+        danger: true,
+      });
       if (!ok) return;
       rmBtn.disabled = true;
       applyOptimisticProfileMutation(profile, { inPool: false, active: false });
@@ -5898,9 +6000,13 @@
       '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M7 7v3.5M9 7v3.5"/></svg>';
     rmBtn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      const ok = typeof window.confirm === "function"
-        ? window.confirm(`Delete ${displayLabel}? This removes its saved MiniMax login and cannot be undone.`)
-        : true;
+      const ok = await showAgyConfirmModal({
+        title: `Delete ${displayLabel}?`,
+        message: "This removes its saved MiniMax login and cannot be undone.",
+        confirmLabel: "Delete",
+        cancelLabel: "Cancel",
+        danger: true,
+      });
       if (!ok) return;
       rmBtn.disabled = true;
       try {
@@ -6393,6 +6499,7 @@
       const needsScopeFix =
         aisErrCode === "insufficient_scopes" ||
         aisErrCode === "reauth_required" ||
+        aisErrStatus === 401 ||
         (aisErrStatus === 403 && /insufficient authentication scopes|lacks the generative-language scope/i.test(aisErrMsg));
       if (needsScopeFix) {
         const badgeLabel = "Re-auth";
@@ -6542,9 +6649,14 @@
     delBtn.setAttribute("aria-label", `Remove ${displayLabel}`);
     delBtn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      if (typeof window.confirm === "function" && !window.confirm(`Remove ${displayLabel}?`)) {
-        return;
-      }
+      const ok = await showAgyConfirmModal({
+        title: `Remove ${displayLabel}?`,
+        message: "This removes the saved account from this provider.",
+        confirmLabel: "Remove",
+        cancelLabel: "Cancel",
+        danger: true,
+      });
+      if (!ok) return;
       delBtn.disabled = true;
       try {
         await personaApiFetch(`/_agy/providers/${providerId}/accounts/remove`, {
@@ -6721,9 +6833,14 @@
     delBtn.setAttribute("aria-label", `Disconnect ${displayLabel}`);
     delBtn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      if (typeof window.confirm === "function" && !window.confirm(`Disconnect ${displayLabel}?`)) {
-        return;
-      }
+      const ok = await showAgyConfirmModal({
+        title: `Disconnect ${displayLabel}?`,
+        message: "This disconnects Tokenmaxxing sync for this account.",
+        confirmLabel: "Disconnect",
+        cancelLabel: "Cancel",
+        danger: true,
+      });
+      if (!ok) return;
       delBtn.disabled = true;
       try {
         if (acctId) {
@@ -11403,10 +11520,16 @@
           thinkingLevel: out.thinkingLevel,
           updatedAtMs: hostPendingTs,
         };
-      } else if (!String(st.activeVariantId || "").trim() && !Object.prototype.hasOwnProperty.call(st, "threadUpdatedAtMs") && typeof pm.activeVariantId === "string") {
+      } else if (!String(st.activeVariantId || "").trim() && !Object.prototype.hasOwnProperty.call(st, "threadUpdatedAtMs") && typeof pm.activeVariantId === "string" && pm.activeVariantId.trim()) {
         out.activeVariantId = pm.activeVariantId.trim();
         if (typeof pm.thinkingLevel === "string") {
           out.thinkingLevel = pm.thinkingLevel.trim();
+        }
+      } else if (!String(st.activeVariantId || "").trim() && !Object.prototype.hasOwnProperty.call(st, "threadUpdatedAtMs") && !String(pm.activeVariantId || "").trim()) {
+        const fallbackVariant = getDefaultPersonaVariant(out);
+        if (fallbackVariant) {
+          out.activeVariantId = fallbackVariant;
+          if (!String(out.thinkingLevel || "").trim()) out.thinkingLevel = "medium";
         }
       }
       const rawOrchPending =
@@ -11728,6 +11851,13 @@
       : null;
     if (persona?.defaultBaseModel) return persona.defaultBaseModel;
     return "minimax:MiniMax-M4";
+  }
+
+  function getDefaultPersonaVariant(state) {
+    const personas = Array.isArray(state?.personas) ? state.personas : [];
+    const catgirl = personas.find((p) => String(p?.id || "").trim().toLowerCase() === "kali-catgirl");
+    const base = catgirl?.defaultBaseModel || "native:gemini-4-neon-medium";
+    return `kali-catgirl@${base}`;
   }
 
   function getPersonaBaseLabel(state, baseValue) {
@@ -15051,6 +15181,7 @@ const OPENCODE_LOGO_SVG =
             providerId === "aistudio" &&
             (entry?.catalogErrorCode === "insufficient_scopes" ||
               entry?.catalogErrorCode === "reauth_required" ||
+              Number(entry?.catalogErrorStatus) === 401 ||
               /insufficient authentication scopes|lacks the generative-language scope/i.test(
                 String(entry?.catalogError || "")
               ))

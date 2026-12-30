@@ -17,7 +17,13 @@ import { loadGhAppConfig, ghAppApiRequest } from "./gh-app-auth.mjs";
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_CHAT_ID = "63c7b80c-4ae1-44d1-ac1d-c45396c0879d";
-export const DEFAULT_COS_PROJECTS_PATH = path.join(os.homedir(), ".config", "chat-on-steroids", "state", "projects.json");
+export const DEFAULT_COS_PROJECTS_PATH = path.join(
+  process.env.CHAT_ON_STEROIDS_CONFIG_DIR ||
+    process.env.COS_CONFIG_DIR ||
+    path.join(os.homedir(), ".config", "chat-on-steroids"),
+  "state",
+  "projects.json"
+);
 
 export function resolveCosProjectForRepo(repo, { projectsPath = DEFAULT_COS_PROJECTS_PATH } = {}) {
   const parts = String(repo || "").split("/");
@@ -43,7 +49,8 @@ export function resolveCosProjectForRepo(repo, { projectsPath = DEFAULT_COS_PROJ
     return null;
   }
 }
-export const DEFAULT_COS_AUDIT_MODEL = "gpt-instant-fallback";
+export const DEFAULT_COS_AUDIT_MODEL = "gpt-6";
+export const FALLBACK_COS_AUDIT_MODELS = Object.freeze(["gpt-6", "gpt-5-6"]);
 export const DEFAULT_COS_AUDIT_EFFORT = "none";
 export const DEFAULT_AUDIT_CONTEXT = "chatgpt-audit/signoff";
 export const DEFAULT_AUDIT_TIMEOUT_MS = 90_000;
@@ -186,6 +193,12 @@ export function formatCosModelLabel(model = DEFAULT_COS_AUDIT_MODEL, effort = DE
     return "ChatGPT (default)";
   }
   const effortLabel = e === "none" || !e ? "instant" : e;
+  if (m === "gpt-6") {
+    return `ChatGPT 6 (${effortLabel})`;
+  }
+  if (m === "gpt-5-6") {
+    return `ChatGPT 5.6 (${effortLabel})`;
+  }
   if (m === "gpt-6-2-thinking-wm") {
     return `ChatGPT 6.2 Sol (${effortLabel})`;
   }
@@ -698,6 +711,27 @@ function isModelsNotLoadedError(err) {
   return (status === 409 || /\b409\b/.test(msg)) && /has not read this account's models/i.test(msg);
 }
 
+function isModelUnknownError(err) {
+  const status = err?.statusCode;
+  const msg = String(err?.message || err || "");
+  return (status === 409 || /\b409\b/.test(msg)) && /model_unknown|unknown model/i.test(msg);
+}
+
+function pickFallbackCosModel(modelsResp, failedModel) {
+  const list = Array.isArray(modelsResp?.models) ? modelsResp.models : [];
+  const ids = list
+    .map((m) => String(typeof m === "string" ? m : m?.id || "").trim())
+    .filter(Boolean);
+  const failed = String(failedModel || "").trim().toLowerCase();
+  for (const preferred of FALLBACK_COS_AUDIT_MODELS) {
+    if (preferred.toLowerCase() === failed) continue;
+    const match = ids.find((id) => id.toLowerCase() === preferred.toLowerCase());
+    if (match) return match;
+  }
+  const firstOther = ids.find((id) => id.toLowerCase() !== failed);
+  return firstOther || "";
+}
+
 function extractLastAssistantMessage(events = []) {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i];
@@ -731,6 +765,9 @@ function mapDirectChatGptModel(model) {
   return m;
 }
 
+const COS_CONTROL_API_HINT =
+  "Enable controlApi.enabled=true and controlApi.allowActions=true in Chat-on-Steroids config.json, start COS, and point this host at it with COS_CONTROL_API_ENDPOINT + COS_CONTROL_API_TOKEN (e.g. over an SSH tunnel) or COS_CONFIG_DIR.";
+
 export async function dispatchDirectChatGptAudit(
   prompt,
   {
@@ -739,6 +776,7 @@ export async function dispatchDirectChatGptAudit(
     timeoutMs = DEFAULT_AUDIT_TIMEOUT_MS,
     accountsPath = process.env.CHATGPT_ACCOUNTS_PATH ||
       path.join(os.homedir(), ".config", "agentic-patches", "chatgpt-accounts.json"),
+    handleProxyRequest = null,
   } = {}
 ) {
   if (!fs.existsSync(accountsPath)) {
@@ -746,6 +784,7 @@ export async function dispatchDirectChatGptAudit(
       ok: false,
       skipped: true,
       reason: "cos_unavailable",
+      actionableHint: COS_CONTROL_API_HINT,
       model,
       effort: reasoningEffort,
       modelLabel: formatCosModelLabel(model, reasoningEffort),
@@ -759,6 +798,7 @@ export async function dispatchDirectChatGptAudit(
       ok: false,
       skipped: true,
       reason: "cos_unavailable",
+      actionableHint: COS_CONTROL_API_HINT,
       model,
       effort: reasoningEffort,
       modelLabel: formatCosModelLabel(model, reasoningEffort),
@@ -773,23 +813,47 @@ export async function dispatchDirectChatGptAudit(
       ok: false,
       skipped: true,
       reason: "cos_unavailable",
+      actionableHint: COS_CONTROL_API_HINT,
       model,
       effort: reasoningEffort,
       modelLabel: formatCosModelLabel(model, reasoningEffort),
     };
   }
 
-  const require = createRequire(import.meta.url);
-  const chatgptCos = require("../patches/antigravity/chatgptCos.js");
+  const proxyFn =
+    typeof handleProxyRequest === "function"
+      ? handleProxyRequest
+      : createRequire(import.meta.url)("../patches/antigravity/chatgptCos.js").handleChatGptProxyRequest;
   const acctKey = String(active.id || active.email || "default");
-  // ChatGPT's backend-api accepts the session cookie directly; sending the JWT from
-  // /api/auth/session as Authorization: Bearer triggers HTTP 401 unauthorized_unknown.
-  const accessToken = active.cookieHeader ? "" : String(active.accessToken || "").trim();
+  // When an account has a live accessToken (from /api/auth/session or stored OAuth),
+  // send it with sentinel headers; omitting Bearer causes POST /backend-api/conversation
+  // to fail with HTTP 403 ("Unusual activity has been detected from your device").
+  // Refresh lazily if the stored token is empty and a cookieHeader is present.
+  let accessToken = String(active.accessToken || "").trim();
+  if (!accessToken && active.cookieHeader) {
+    const cached = directChatGptTokenCache.get(acctKey);
+    if (cached && cached.expiresAtMs > Date.now() && cached.accessToken) {
+      accessToken = cached.accessToken;
+    } else {
+      try {
+        const { fetchChatGptAuthSession } = createRequire(import.meta.url)("../patches/antigravity/chatgptCos.js");
+        const sess = await fetchChatGptAuthSession(active.cookieHeader);
+        if (sess?.accessToken && !sess.error) {
+          accessToken = sess.accessToken;
+          directChatGptTokenCache.set(acctKey, {
+            accessToken,
+            expiresAtMs: Date.now() + DIRECT_CHATGPT_TOKEN_TTL_MS,
+          });
+        }
+      } catch {}
+    }
+  }
   if (!accessToken && !active.cookieHeader) {
     return {
       ok: false,
       skipped: true,
       reason: "cos_unavailable",
+      actionableHint: COS_CONTROL_API_HINT,
       model,
       effort: reasoningEffort,
       modelLabel: formatCosModelLabel(model, reasoningEffort),
@@ -824,7 +888,7 @@ export async function dispatchDirectChatGptAudit(
   };
 
   try {
-    const proxyPromise = chatgptCos.handleChatGptProxyRequest({
+    const proxyPromise = proxyFn({
       reqUrl: `/v1beta/models/${resolvedModel}:generateContent`,
       reqObj: { contents: [{ role: "user", parts: [{ text: String(prompt || "") }] }] },
       modelId: resolvedModel,
@@ -853,9 +917,28 @@ export async function dispatchDirectChatGptAudit(
     if (collector.statusCode === 401) {
       directChatGptTokenCache.delete(acctKey);
     }
+    const cleanDetail = sanitizeAscii(bodyText).slice(0, 240);
+    if (collector.statusCode === 403) {
+      const isDeviceCheck = /unusual activity|cf-chl|cloudflare|device/i.test(cleanDetail);
+      const actionableHint = isDeviceCheck
+        ? `ChatGPT blocked direct HTTP requests with HTTP 403 (device/anti-bot check). Raw cookie replay will not bypass this. ${COS_CONTROL_API_HINT}`
+        : `ChatGPT rejected direct HTTP request with HTTP 403. ${COS_CONTROL_API_HINT}`;
+      return {
+        ok: false,
+        skipped: true,
+        reason: "direct_chatgpt_blocked_403",
+        statusCode: 403,
+        error: `${actionableHint} Detail: ${cleanDetail}`,
+        actionableHint,
+        model,
+        effort: reasoningEffort,
+        modelLabel: formatCosModelLabel(model, reasoningEffort),
+        transport: "chatgpt-direct",
+      };
+    }
     return {
       ok: false,
-      error: `ChatGPT direct HTTP ${collector.statusCode}: ${sanitizeAscii(bodyText).slice(0, 240)}`,
+      error: `ChatGPT direct HTTP ${collector.statusCode}: ${cleanDetail}`,
       statusCode: collector.statusCode,
       model,
       effort: reasoningEffort,
@@ -868,8 +951,9 @@ export async function dispatchDirectChatGptAudit(
   try {
     parsed = JSON.parse(bodyText);
   } catch {}
-  const rawText = Array.isArray(parsed?.candidates?.[0]?.content?.parts)
-    ? parsed.candidates[0].content.parts
+  const candidates = parsed?.response?.candidates || parsed?.candidates;
+  const rawText = Array.isArray(candidates?.[0]?.content?.parts)
+    ? candidates[0].content.parts
         .map((p) => (p && typeof p.text === "string" ? p.text : ""))
         .join("")
         .trim()
@@ -901,7 +985,11 @@ export async function dispatchAndCollectCosAudit(
     readCreds = readCosControlApiCreds,
     request = cosRequest,
     streamEvents = streamCosSessionEvents,
-    model = process.env.CI_FIREHOSE_COS_AUDIT_MODEL || process.env.CI_FIREHOSE_COS_MODEL || DEFAULT_COS_AUDIT_MODEL,
+    model =
+      process.env.COS_AUDIT_MODEL ||
+      process.env.CI_FIREHOSE_COS_AUDIT_MODEL ||
+      process.env.CI_FIREHOSE_COS_MODEL ||
+      DEFAULT_COS_AUDIT_MODEL,
     reasoningEffort = process.env.CI_FIREHOSE_COS_AUDIT_EFFORT || process.env.CI_FIREHOSE_COS_EFFORT || DEFAULT_COS_AUDIT_EFFORT,
     wait = true,
     timeoutMs = DEFAULT_AUDIT_TIMEOUT_MS,
@@ -925,6 +1013,7 @@ export async function dispatchAndCollectCosAudit(
       ok: false,
       skipped: true,
       reason: "cos_unavailable",
+      actionableHint: COS_CONTROL_API_HINT,
       model,
       effort: reasoningEffort,
       modelLabel: formatCosModelLabel(model, reasoningEffort),
@@ -936,6 +1025,26 @@ export async function dispatchAndCollectCosAudit(
   let usedEffort = reasoningEffort;
   let inputId = crypto.randomUUID();
   let sendResp = null;
+
+  // Read live model list from Control API when available so requests use a model COS actually offers.
+  let advertisedModels = null;
+  if (usedModel && usedModel !== "default") {
+    try {
+      const mResp = await request("GET", "/v1/models", null, reqOpts);
+      if (mResp && Array.isArray(mResp.models) && mResp.models.length > 0) {
+        advertisedModels = mResp;
+        const advertisedIds = mResp.models
+          .map((m) => String(typeof m === "string" ? m : m?.id || "").trim())
+          .filter(Boolean);
+        if (!advertisedIds.some((id) => id.toLowerCase() === usedModel.toLowerCase())) {
+          const picked = pickFallbackCosModel(mResp, usedModel);
+          if (picked) {
+            usedModel = picked;
+          }
+        }
+      }
+    } catch {}
+  }
 
   const buildInputBody = (id, opts = {}) => {
     const body = { id, text: prompt };
@@ -970,7 +1079,7 @@ export async function dispatchAndCollectCosAudit(
       sendResp = await request(
         "POST",
         "/v1/inputs",
-        buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
+        buildInputBody(inputId, { model: usedModel, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
         reqOpts
       );
     } catch (err) {
@@ -982,7 +1091,7 @@ export async function dispatchAndCollectCosAudit(
           sendResp = await request(
             "POST",
             "/v1/inputs",
-            buildInputBody(inputId, { model, reasoningEffort, projectId: targetProjectId }),
+            buildInputBody(inputId, { model: usedModel, reasoningEffort, projectId: targetProjectId }),
             reqOpts
           );
         } catch (projErr) {
@@ -992,7 +1101,7 @@ export async function dispatchAndCollectCosAudit(
           sendResp = await request(
             "POST",
             "/v1/inputs",
-            buildInputBody(inputId, { model, reasoningEffort }),
+            buildInputBody(inputId, { model: usedModel, reasoningEffort }),
             reqOpts
           );
         }
@@ -1004,9 +1113,32 @@ export async function dispatchAndCollectCosAudit(
         sendResp = await request(
           "POST",
           "/v1/inputs",
-          buildInputBody(inputId, { model, reasoningEffort }),
+          buildInputBody(inputId, { model: usedModel, reasoningEffort }),
           reqOpts
         );
+      } else if (isModelUnknownError(err)) {
+        const modelsResp = advertisedModels || (await request("GET", "/v1/models", null, reqOpts).catch(() => null));
+        const fallbackModel = pickFallbackCosModel(modelsResp, usedModel);
+        inputId = crypto.randomUUID();
+        if (fallbackModel) {
+          usedModel = fallbackModel;
+          usedEffort = reasoningEffort;
+          sendResp = await request(
+            "POST",
+            "/v1/inputs",
+            buildInputBody(inputId, { model: fallbackModel, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
+            reqOpts
+          );
+        } else {
+          usedModel = "default";
+          usedEffort = "default";
+          sendResp = await request(
+            "POST",
+            "/v1/inputs",
+            buildInputBody(inputId, { sessionId: targetSessionId, projectId: targetProjectId }),
+            reqOpts
+          );
+        }
       } else if (isModelsNotLoadedError(err)) {
         await request("GET", "/v1/models", null, reqOpts).catch(() => null);
         inputId = crypto.randomUUID();
@@ -1014,7 +1146,7 @@ export async function dispatchAndCollectCosAudit(
           sendResp = await request(
             "POST",
             "/v1/inputs",
-            buildInputBody(inputId, { model, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
+            buildInputBody(inputId, { model: usedModel, reasoningEffort, sessionId: targetSessionId, projectId: targetProjectId }),
             reqOpts
           );
         } catch (retryErr) {
@@ -2279,6 +2411,34 @@ export async function auditCommit({
     projectId: resolvedProject?.projectId || "",
     sessionId: sessionId || "",
   });
+  if (!auditRes || !auditRes.ok || auditRes.skipped || auditRes.reason) {
+    const modelLabel =
+      auditRes?.modelLabel || formatCosModelLabel(auditRes?.model || model, auditRes?.effort || reasoningEffort);
+    return {
+      ok: false,
+      skipped: Boolean(auditRes?.skipped),
+      reason: auditRes?.reason || "audit_failed",
+      repo,
+      sha,
+      branch,
+      ownerAgentId,
+      model: auditRes?.model || model,
+      effort: auditRes?.effort || reasoningEffort,
+      modelLabel,
+      verdict: null,
+      safeToShip: null,
+      summary: null,
+      insights: [],
+      followUpTasks: [],
+      followUpDispatches: [],
+      status: null,
+      checkRun: null,
+      checkRunUrl: "",
+      comment: null,
+      notifications: [],
+      auditRes,
+    };
+  }
   const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
   const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
@@ -2731,7 +2891,7 @@ export async function runAuditorCli(argv = process.argv.slice(2)) {
       notify: !flags["no-notify"],
     });
     console.log(JSON.stringify(res, null, 2));
-    return 0;
+    return res && res.ok === false ? 1 : 0;
   }
   if (cmd === "audit-pr") {
     if (!flags.repo || !flags.pr) {

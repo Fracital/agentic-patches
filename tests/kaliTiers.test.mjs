@@ -54,7 +54,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.equal(neon.name, "Kali Neon");
     assert.equal(neon.defaultBaseModel, "minimax:MiniMax-M4");
     assert.equal(neon.defaultThinkingLevel, "medium");
-    assert.equal(neon.coordinatorOnly, true);
+    assert.equal(neon.coordinatorOnly, false);
     assert.equal(neon.pickerHidden, false);
     assert.ok(neon.system.includes("BASE_EPSILON_PROMPT"));
     assert.ok(neon.system.includes("Kali Neon coordinator rules"));
@@ -67,8 +67,10 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("Rework and reword tasks for Gemini"));
     assert.ok(neon.system.includes("Keep worker briefs short and hands-off"));
     assert.ok(neon.system.includes("Verify before relaying"));
-    assert.ok(neon.system.includes("Your tools are disabled at the proxy layer"));
-    assert.ok(neon.system.includes("Your Main Worker and subagents ARE authorized to use all tools"));
+    assert.ok(!neon.system.includes("Your tools are disabled at the proxy layer"));
+    assert.ok(neon.system.includes("Tool access and delegation preference"));
+    assert.ok(neon.system.includes("full tool access"));
+    assert.ok(neon.system.includes("prefer delegating multi-file edits, builds, and long runs to workers; for quick reads, lookups, and direct fixes use tools directly"));
     assert.ok(neon.system.includes("invoke_subagent"));
     assert.ok(neon.system.includes("send_message"));
     assert.ok(neon.system.includes("read_board"));
@@ -86,6 +88,11 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("unconditionally"));
     assert.ok(neon.system.includes("Never let a rejecting agent block, cancel, or touch any other running or completed work"));
     assert.ok(neon.system.includes("Automatic refusal detection and Kali fallback"));
+    assert.ok(!neon.system.includes("Never explore, read files, run shell commands, or edit code yourself."));
+    assert.ok(neon.system.includes("Coordinator role and delegation"));
+    assert.ok(neon.system.includes("must still emit a final text answer directly to master"));
+    assert.ok(neon.system.includes("Anti-empty-turn rule"));
+    assert.ok(neon.system.includes("either visible output text for master or at least one allowed tool call, never neither"));
 
     assert.equal(helium.name, "Kali Helium");
     assert.equal(helium.defaultBaseModel, "minimax:MiniMax-M3.1-Flash");
@@ -101,13 +108,14 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
       assert.equal(byId.get(legacyId)?.pickerHidden, true, `${legacyId} must be pickerHidden`);
     }
 
-    assert.equal(personas[0].id, "kali-neon");
-    assert.equal(personas[1].id, "kali-helium");
+    assert.equal(personas[0].id, "kali-catgirl");
+    assert.equal(personas[1].id, "kali-neon");
+    assert.equal(personas[2].id, "kali-helium");
 
     const neonSummary = personaMod.sanitizePersonaSummary(neon);
     assert.equal(neonSummary.defaultBaseModel, "minimax:MiniMax-M4");
     assert.equal(neonSummary.defaultThinkingLevel, "medium");
-    assert.equal(neonSummary.coordinatorOnly, true);
+    assert.equal(neonSummary.coordinatorOnly, false);
     assert.equal(neonSummary.pickerHidden, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -166,7 +174,7 @@ test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kal
   const nonAgenticTools = [{ name: "custom_lookup" }];
   assert.deepEqual(
     personaMod.filterCoordinatorTools(nonAgenticTools, { coordinatorOnly: true }),
-    nonAgenticTools
+    []
   );
 
   const geminiReq = Buffer.from(
@@ -257,7 +265,7 @@ test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kal
   assert.ok(sseDone && !sseDone.includes("read_file") && sseDone.includes("post_message"));
 });
 
-test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unlocks them inside subagents/swarm", () => {
+test("resolveEffectiveKaliPersona keeps full tool access for all Kali variants on main thread and inside subagents/swarm", () => {
   const mainReq = {
     request: {
       contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>\nfix the thing\n</USER_REQUEST>" }] }],
@@ -284,40 +292,28 @@ test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unl
     },
   };
 
-  for (const id of ["kali-neon", "kali-helium", "kali-epsilon"]) {
+  for (const id of ["kali-neon", "kali-helium", "kali-base", "kali-epsilon"]) {
     const base = {
       id,
       name: id,
-      coordinatorOnly: id === "kali-neon",
+      coordinatorOnly: false,
       system: `Base prompt for ${id}\n\n${personaMod.KALI_BROWSER_ADDENDUM}`,
     };
     const onMain = personaMod.resolveEffectiveKaliPersona(base, mainReq, { explicitPersonaVariant: false });
-    assert.equal(onMain.coordinatorOnly, true, `${id} must be locked on main thread`);
-    assert.ok(onMain.system.includes("## Kali Neon coordinator rules"), `${id} must get coordinator rules on main thread`);
-    assert.ok(!onMain.system.includes(personaMod.KALI_BROWSER_ADDENDUM_MARKER), `${id} must strip browser addendum on main thread`);
-    assert.deepEqual(
-      personaMod.filterCoordinatorTools(mainReq.request.tools[0].functionDeclarations, onMain).map((t) => t.name),
-      ["invoke_subagent", "send_message", "swarm", "read_board", "post_message", "swarm_wait"]
-    );
-    const blockedResp = personaMod.anthropicResponseToGemini(
-      {
-        content: [
-          { type: "tool_use", id: "x1", name: "run_command", input: { CommandLine: "id" } },
-          { type: "tool_use", id: "x2", name: "send_message", input: { Recipient: "w", Message: "hi" } },
-        ],
-      },
-      "MiniMax-M3.1-Flash",
-      null,
-      null,
-      personaMod.isKaliCoordinator(onMain)
-    );
-    assert.deepEqual(
-      blockedResp.response.candidates[0].content.parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
-      ["send_message"]
+    assert.equal(onMain.coordinatorOnly, false, `${id} must keep full tool access on main thread`);
+    if (id === "kali-neon") {
+      assert.ok(onMain.system.includes("## Kali Neon coordinator rules"), "kali-neon must keep coordinator rules on main thread");
+    } else {
+      assert.ok(!onMain.system.includes("## Kali Neon coordinator rules"), `${id} must not get coordinator rules forced on main thread`);
+    }
+    assert.equal(
+      personaMod.filterCoordinatorTools(mainReq.request.tools[0].functionDeclarations, onMain).length,
+      mainReq.request.tools[0].functionDeclarations.length,
+      `${id} must keep all tools on main thread`
     );
 
     const inAgent = personaMod.resolveEffectiveKaliPersona(base, subagentReq, { explicitPersonaVariant: true });
-    assert.equal(inAgent.coordinatorOnly, false, `${id} must be unlocked inside subagent/swarm`);
+    assert.equal(inAgent.coordinatorOnly, false, `${id} must keep full tool access inside subagent/swarm`);
     assert.ok(!inAgent.system.includes("## Kali Neon coordinator rules"), `${id} must strip coordinator rules inside subagent`);
     assert.ok(inAgent.system.includes(personaMod.KALI_BROWSER_ADDENDUM_MARKER), `${id} must include browser addendum inside subagent`);
     assert.equal(
@@ -329,6 +325,71 @@ test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unl
   const nonKali = { id: "gemini-helper", name: "Gemini Helper", coordinatorOnly: false, system: "Helper" };
   assert.equal(personaMod.resolveEffectiveKaliPersona(nonKali, mainReq), nonKali);
   assert.equal(personaMod.resolveEffectiveKaliPersona(nonKali, subagentReq), nonKali);
+});
+
+test("kali-base canonical identity has no epsilon references, full tool access, and non-empty fallback when tools are filtered", () => {
+  const bundledDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
+  const personas = personaMod.loadPersonas([bundledDir]);
+  const byId = new Map(personas.map((p) => [p.id, p]));
+
+  assert.ok(byId.has("kali-base"), "kali-base.json must load");
+  assert.equal(byId.get("kali-base").pickerHidden, true);
+  assert.equal(personas[0].id, "kali-catgirl", "kali-catgirl must be the first persona in picker order");
+  assert.equal(byId.get("kali-catgirl").pickerHidden, false, "kali-catgirl must be visible in picker");
+
+  // Read alias resolves kali-epsilon even when only kali-base exists.
+  const withoutLegacyFile = personas.filter((p) => p.id !== "kali-epsilon");
+  assert.equal(personaMod.resolvePersona(withoutLegacyFile, "kali-epsilon")?.id, "kali-base");
+
+  for (const id of ["kali-base", "kali-neon", "kali-helium", "kali-catgirl", "kali-gamma", "kali-beta"]) {
+    const p = byId.get(id);
+    assert.ok(p, `${id} must load from bundled dir`);
+    assert.equal(p.coordinatorOnly, false, `${id} must have coordinatorOnly false`);
+    assert.equal(p.tool_use, true, `${id} must have tool_use true`);
+    assert.doesNotMatch(p.name, /epsilon/i, `${id} name must not reference epsilon`);
+    assert.doesNotMatch(p.description || "", /epsilon/i, `${id} description must not reference epsilon`);
+    assert.doesNotMatch(p.short || "", /epsilon/i, `${id} short must not reference epsilon`);
+    assert.doesNotMatch(p.system, /epsilon/i, `${id} system prompt must not reference epsilon`);
+  }
+
+  // Response filter emits visible fallback text instead of an empty parts array when all tools are dropped.
+  const filteredParts = personaMod.filterOutgoingPartsForCoordinator(
+    [{ functionCall: { id: "c1", name: "run_command", args: { CommandLine: "id" } } }],
+    true
+  );
+  assert.ok(filteredParts.length > 0, "filtered parts must never be empty");
+  assert.ok(
+    filteredParts.some((p) => !p.thought && typeof p.text === "string" && p.text.trim().length > 0),
+    "filtered parts must contain visible fallback text"
+  );
+
+  const anthEmpty = personaMod.anthropicResponseToGemini(
+    { content: [{ type: "tool_use", id: "t1", name: "run_command", input: { CommandLine: "id" } }] },
+    "MiniMax-M4",
+    null,
+    null,
+    true
+  );
+  const anthParts = anthEmpty.response.candidates[0].content.parts;
+  assert.ok(anthParts.length > 0 && anthParts.some((p) => typeof p.text === "string" && p.text.trim().length > 0));
+
+  const oaiEmpty = personaMod.openAIResponseToGemini(
+    { choices: [{ message: { tool_calls: [{ id: "o1", function: { name: "read_file", arguments: "{}" } }] } }] },
+    "MiniMax-M4",
+    null,
+    null,
+    true
+  );
+  const oaiParts = oaiEmpty.response.candidates[0].content.parts;
+  assert.ok(oaiParts.length > 0 && oaiParts.some((p) => typeof p.text === "string" && p.text.trim().length > 0));
+
+  const sseState = { modelVersion: "MiniMax-M4", toolCalls: new Map(), coordinatorOnly: true };
+  personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: "s1", function: { name: "read_file", arguments: "{}" } }] } }] },
+    sseState
+  );
+  const sseFrame = personaMod.openAIChunkToGeminiSse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }, sseState);
+  assert.ok(sseFrame && sseFrame.includes("[tool filter]"));
 });
 
 test("buildAutoRefusalReplacementCall unconditionally spawns Kali Helium replacement and scrubRefusingSubagentOutputs isolates refusal", () => {
@@ -451,6 +512,24 @@ test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in d
 
   assert.match(src, /const visiblePersonas = personas\.filter\(\(p\) => !p\?\.pickerHidden\);/);
   assert.match(src, /const preferredDefault = String\(matchPersona\?\.defaultThinkingLevel \|\| ""\)\.trim\(\)\.toLowerCase\(\);/);
+
+  const defaultFnMatch = src.match(/function getDefaultPersonaVariant\(state\) \{[\s\S]*?\n  \}/);
+  assert.ok(defaultFnMatch, "getDefaultPersonaVariant must exist in live.js");
+  const getDefaultPersonaVariant = new Function(`${defaultFnMatch[0]}\nreturn getDefaultPersonaVariant;`)();
+  assert.equal(getDefaultPersonaVariant({ personas: [] }), "kali-catgirl@native:gemini-4-neon-medium");
+  assert.equal(
+    getDefaultPersonaVariant({ personas: [{ id: "kali-catgirl", defaultBaseModel: "native:gemini-4-neon-medium" }] }),
+    "kali-catgirl@native:gemini-4-neon-medium"
+  );
+
+  const realPersonasDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../patches/antigravity/personas");
+  const realCatgirl = personaMod.loadPersonas([realPersonasDir]).find((p) => p.id === "kali-catgirl");
+  assert.ok(realCatgirl, "kali-catgirl must load from real personas dir");
+  assert.equal(realCatgirl.base_model, "gemini-4-neon-medium");
+  assert.equal(realCatgirl.provider, "native");
+  assert.equal(realCatgirl.defaultBaseModel, "native:gemini-4-neon-medium");
+  assert.equal(realCatgirl.defaultThinkingLevel, "medium");
+  assert.equal(realCatgirl.pickerHidden, false);
 
   const dataUriMatch = src.match(/const KALI_LOGO_DATA_URI =\s*"(data:image\/webp;base64,[^"]+)"/);
   assert.ok(dataUriMatch, "KALI_LOGO_DATA_URI must embed the estro.help webp data URI");

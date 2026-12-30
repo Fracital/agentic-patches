@@ -876,7 +876,7 @@ function loadBuiltinSystemPromptForProvider(provider) {
     try {
       const personas = personaMod.loadPersonas(personaMod.getDefaultPersonaDirs());
       if (Array.isArray(personas) && personas.length > 0) {
-        const preferredOrder = ["kali-epsilon", "kali-gamma", "kali-beta"];
+        const preferredOrder = ["kali-base", "kali-epsilon", "kali-gamma", "kali-beta"];
         for (const id of preferredOrder) {
           const found = personas.find((p) => String(p?.id || "").toLowerCase() === id && typeof p?.system === "string" && p.system.trim());
           if (found) return found.system;
@@ -2067,14 +2067,9 @@ function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
   let hasThoughtSignature;
   if (typeof opts?.hasThoughtSignature === "boolean") {
     hasThoughtSignature = opts.hasThoughtSignature;
-  } else if (Buffer.isBuffer(reqBody)) {
-    hasThoughtSignature = bodyMentionsThoughtSignature(reqBody);
   }
   if (!parsed) {
     const rawStr = reqBody.toString("utf8");
-    if (hasThoughtSignature === undefined) {
-      hasThoughtSignature = bodyMentionsThoughtSignature(rawStr);
-    }
     try {
       parsed = JSON.parse(rawStr);
     } catch {
@@ -2082,19 +2077,23 @@ function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
     }
   }
   if (!parsed || typeof parsed !== "object") return reqBody;
-  if (hasThoughtSignature === undefined) {
-    hasThoughtSignature = bodyMentionsThoughtSignature(reqBody.toString("utf8"));
-  }
+
+  const getHasThoughtSignature = () => {
+    if (hasThoughtSignature === undefined) {
+      hasThoughtSignature = bodyMentionsThoughtSignature(reqBody);
+    }
+    return hasThoughtSignature;
+  };
 
   const rewriteField = (obj) => {
     if (!obj || typeof obj.model !== "string") return false;
-    if (hasThoughtSignature) return false;
     const raw = obj.model.trim();
     const prefix = raw.startsWith("models/") ? "models/" : "";
     const clean = raw.replace(/^models\//, "");
     if (!clean || isNeonLockAllowedModel(clean) || NEON_LOCK_UTILITY_RE.test(clean)) {
       return false;
     }
+    if (getHasThoughtSignature()) return false;
     if (/^claude[-_]?sonnet/i.test(clean)) {
       const lowered = clean.replace(/(?:extra[-_]?high|xhigh|high|max|deep)$/i, "medium");
       obj.model = prefix + (isNeonLockAllowedModel(lowered) ? lowered : NEON_LOCK_DEFAULT_MODEL);
@@ -3768,11 +3767,13 @@ function discoverProfiles(opts = {}) {
   const bypassCache =
     opts.force === true ||
     opts.noCache === true ||
-    opts.disabledProfiles instanceof Set ||
-    opts.disabledEmails instanceof Set ||
-    typeof opts.activeProfile === "string" ||
     opts.deduplicate === false;
-  const cacheKey = `${home}|${snapRoot}`;
+  const disabledProfilesKey =
+    opts.disabledProfiles instanceof Set ? Array.from(opts.disabledProfiles).sort().join(",") : "";
+  const disabledEmailsKey =
+    opts.disabledEmails instanceof Set ? Array.from(opts.disabledEmails).sort().join(",") : "";
+  const activeProfileKey = typeof opts.activeProfile === "string" ? opts.activeProfile : "";
+  const cacheKey = `${home}|${snapRoot}|${disabledProfilesKey}|${disabledEmailsKey}|${activeProfileKey}`;
   const now = Date.now();
   if (
     !bypassCache &&
@@ -4031,6 +4032,8 @@ class AccountProxyManager {
     this.activeProfileOverride = null;
     this.disabledProfiles = new Set();
     this.disabledEmails = new Set();
+    this.deletedProfiles = new Set();
+    this.deletedEmails = new Set();
     this.suspended = new Map(); // profileName -> epochMs until which it is never used
     this.cooldowns = new Map(); // profileName -> epochMs
     this.modelCooldowns = new Map(); // `${profileName}::${modelKey}` -> epochMs
@@ -4090,6 +4093,20 @@ class AccountProxyManager {
       for (const emailKey of saved.disabledEmails) {
         if (typeof emailKey === "string" && emailKey.includes(":")) {
           this.disabledEmails.add(emailKey.trim().toLowerCase());
+        }
+      }
+    }
+    if (Array.isArray(saved?.deletedProfiles)) {
+      for (const name of saved.deletedProfiles) {
+        if (typeof name === "string" && PROFILE_NAME_RE.test(name)) {
+          this.deletedProfiles.add(name);
+        }
+      }
+    }
+    if (Array.isArray(saved?.deletedEmails)) {
+      for (const emailKey of saved.deletedEmails) {
+        if (typeof emailKey === "string" && emailKey.includes(":")) {
+          this.deletedEmails.add(emailKey.trim().toLowerCase());
         }
       }
     }
@@ -4155,6 +4172,8 @@ class AccountProxyManager {
         activeProfile: this.activeProfileOverride,
         disabledProfiles: [...this.disabledProfiles],
         disabledEmails: [...this.disabledEmails],
+        deletedProfiles: [...this.deletedProfiles],
+        deletedEmails: [...this.deletedEmails],
         suspended: Object.fromEntries([...this.suspended].filter(([, v]) => v > now)),
         cooldowns: cooldownObj,
         modelCooldowns: modelCooldownObj,
@@ -4834,6 +4853,10 @@ class AccountProxyManager {
     return isProfileDisabledInSets(profile, this.disabledProfiles, this.disabledEmails);
   }
 
+  isProfileDeleted(profile) {
+    return isProfileDisabledInSets(profile, this.deletedProfiles, this.deletedEmails);
+  }
+
   getStatus() {
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
@@ -4845,7 +4868,9 @@ class AccountProxyManager {
     const cfg = this.getAgenticConfig();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
     const claudeResetMs = claudeSnap?.resetTime ? Date.parse(claudeSnap.resetTime) : 0;
-    const mapped = disc.profiles.map((p) => {
+    const mapped = disc.profiles
+      .filter((p) => !this.isProfileDeleted(p))
+      .map((p) => {
       let cdUntil = this.getCooldownUntil(p.name);
       if (p.authMethod === "claude") {
         if (typeof p.claudeCooldownUntil === "number" && p.claudeCooldownUntil > now && p.claudeCooldownUntil > cdUntil) {
@@ -4990,9 +5015,11 @@ class AccountProxyManager {
 
     for (const ek of emailKeysToDisable) {
       this.disabledEmails.add(ek);
+      if (!keepSnapshots) this.deletedEmails.add(ek);
     }
     for (const name of namesToRemove) {
       this.disabledProfiles.add(name);
+      if (!keepSnapshots) this.deletedProfiles.add(name);
       this.cooldowns.delete(name);
       if (this.tokenCache) this.tokenCache.delete(name);
       const snapDir = path.join(getProfilesSnapshotDir(), name);
@@ -5112,9 +5139,11 @@ class AccountProxyManager {
 
     for (const ek of emailKeysToEnable) {
       this.disabledEmails.delete(ek);
+      this.deletedEmails.delete(ek);
     }
     if (target) {
       this.disabledProfiles.delete(target);
+      this.deletedProfiles.delete(target);
       this.cooldowns.delete(target);
       this.suspended.delete(target);
     }
@@ -5122,6 +5151,7 @@ class AccountProxyManager {
       const ek = getProfileEmailDisableKey(entry);
       if (ek && emailKeysToEnable.has(ek)) {
         this.disabledProfiles.delete(entry.name);
+        this.deletedProfiles.delete(entry.name);
         this.cooldowns.delete(entry.name);
         this.suspended.delete(entry.name);
       }
@@ -5759,8 +5789,9 @@ class AccountProxyManager {
       Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
       0o600
     );
-    if (this.disabledProfiles.has(pName)) {
+    if (this.disabledProfiles.has(pName) || this.deletedProfiles.has(pName)) {
       this.disabledProfiles.delete(pName);
+      this.deletedProfiles.delete(pName);
       this.saveProxyState();
     }
     this.quotaCache = null;
@@ -6151,9 +6182,13 @@ class AccountProxyManager {
     }
 
     this.disabledProfiles.delete(profileName);
+    this.deletedProfiles.delete(profileName);
     const savedMeta = inspectTokenMeta(targetDir);
     const savedEmailKey = savedMeta ? getProfileEmailDisableKey({ ...savedMeta, name: profileName }) : null;
-    if (savedEmailKey) this.disabledEmails.delete(savedEmailKey);
+    if (savedEmailKey) {
+      this.disabledEmails.delete(savedEmailKey);
+      this.deletedEmails.delete(savedEmailKey);
+    }
     this.activeProfileOverride = profileName;
     this.saveProxyState();
     this.saveAgenticConfig({ accountMode: "local" });
@@ -6802,9 +6837,12 @@ class AccountProxyManager {
       !Number.isFinite(expiryMs) ||
       expiryMs - Date.now() < TOKEN_REFRESH_SKEW_MS;
 
-    if (!needsRefresh) {
-      return { accessToken, entry };
+  if (!needsRefresh) {
+    if (Number.isFinite(expiryMs) && expiryMs > Date.now()) {
+      this.tokenCache.set(profileName, { accessToken, expiryMs, entry });
     }
+    return { accessToken, entry };
+  }
     if (!refreshToken) {
       if (accessToken && !forceRefresh) {
         return { accessToken, entry };
@@ -8603,11 +8641,11 @@ class AccountProxyManager {
 
   buildProvidersStatePayload() {
     const claudeState = this.getClaudeProviderManager().listAccounts();
-    const aisMgr = this.getAiStudioProviderManager();
-    const aisState = aisMgr.listAccounts();
-    if (aisState.connected && (!Array.isArray(aisState.catalog) || aisState.catalog.length === 0)) {
-      aisMgr.refreshModels().catch(() => {});
-    }
+  const aisMgr = this.getAiStudioProviderManager();
+  const aisState = aisMgr.listAccounts();
+  if (aisState.connected && (!Array.isArray(aisState.catalog) || aisState.catalog.length === 0)) {
+    aisMgr.refreshModels({ respectCache: true }).catch(() => {});
+  }
     const aisUsage = this.getAiStudioUsageSummary();
     const aisAccounts = Array.isArray(aisState?.accounts)
       ? aisState.accounts.map((a) => ({
@@ -8861,7 +8899,7 @@ class AccountProxyManager {
           let timer;
           try {
             await Promise.race([
-              aisMgr.refreshModels(),
+              aisMgr.refreshModels({ respectCache: true }),
               new Promise((resolve) => {
                 timer = setTimeout(resolve, 4000);
               }),
@@ -11457,6 +11495,10 @@ class AccountProxyManager {
     let nativeBuf = Buffer.from(JSON.stringify(clonedNative), "utf8");
     if (persona) {
       nativeBuf = personaMod.applyPersonaToGeminiBody(nativeBuf, persona);
+      if (persona.system) {
+        const dedupedNative = systemPromptPreamble.dedupePreambleInGeminiBody(nativeBuf, persona.system);
+        if (dedupedNative.changed) nativeBuf = dedupedNative.body;
+      }
     }
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
@@ -13332,8 +13374,10 @@ class AccountProxyManager {
               });
             }
             if (
-              typeof personaMod.isKaliCoordinator === "function" &&
-              personaMod.isKaliCoordinator(persona)
+              persona &&
+              (String(persona.id || "").trim().toLowerCase() === "kali-neon" ||
+                (typeof personaMod.isKaliCoordinator === "function" &&
+                  personaMod.isKaliCoordinator(persona)))
             ) {
               const fbCfg = this.getFallbackConfig();
               const autoRepl =
@@ -14098,7 +14142,7 @@ class AccountProxyManager {
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                const errMsg = `AI Studio upstream returned HTTP ${result.statusCode}`;
+                const errMsg = result.error || `AI Studio upstream returned HTTP ${result.statusCode}`;
                 const ev = this.recordDebugError({
                   conversationId,
                   provider: persona && isKaliPersona(persona) ? "kali" : "aistudio",
@@ -14594,6 +14638,14 @@ class AccountProxyManager {
               reqBody = injected;
               parsedGenerateObj = null;
               bodyWasRewritten = true;
+            }
+            if (persona?.system) {
+              const dedupedNative = systemPromptPreamble.dedupePreambleInGeminiBody(reqBody, persona.system);
+              if (dedupedNative.changed) {
+                reqBody = dedupedNative.body;
+                parsedGenerateObj = dedupedNative.parsed;
+                bodyWasRewritten = true;
+              }
             }
             this.recordLastRoute(conversationId, {
               model: targetNativeModel || cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,

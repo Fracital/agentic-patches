@@ -125,8 +125,13 @@ function getDefaultUsageLogPath() {
 }
 
 function getCosConfigDirs(homeDir = os.homedir()) {
+  const envDir =
+    (typeof process.env.CHAT_ON_STEROIDS_CONFIG_DIR === "string" && process.env.CHAT_ON_STEROIDS_CONFIG_DIR.trim()) ||
+    (typeof process.env.COS_CONFIG_DIR === "string" && process.env.COS_CONFIG_DIR.trim()) ||
+    "";
   const xdg = typeof process.env.XDG_CONFIG_HOME === "string" ? process.env.XDG_CONFIG_HOME.trim() : "";
   const dirs = [];
+  if (envDir) dirs.push(path.resolve(envDir));
   if (xdg) dirs.push(path.join(xdg, "chat-on-steroids"));
   dirs.push(path.join(homeDir, ".config", "chat-on-steroids"));
   return [...new Set(dirs)];
@@ -380,6 +385,48 @@ function syncAccountsToCosStorage(accounts, dirs = getCosConfigDirs()) {
 }
 
 async function readLiveCosControlApi(dirs = getCosConfigDirs(), fetchImpl = fetch) {
+  const envEndpointRaw = String(
+    process.env.COS_CONTROL_API_ENDPOINT || process.env.COS_CONTROL_API_URL || ""
+  ).trim();
+  if (envEndpointRaw) {
+    try {
+      const normalized = /^https?:\/\//i.test(envEndpointRaw) ? envEndpointRaw : `http://${envEndpointRaw}`;
+      const parsed = new URL(normalized);
+      const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+      let token = String(process.env.COS_CONTROL_API_TOKEN || "").trim();
+      if (!token && process.env.COS_CONTROL_API_TOKEN_FILE) {
+        try {
+          token = fs.readFileSync(process.env.COS_CONTROL_API_TOKEN_FILE.trim(), "utf8").trim();
+        } catch {}
+      }
+      if (!token) {
+        for (const dir of dirs) {
+          const tokPath = path.join(dir, "control-api", "token");
+          if (fs.existsSync(tokPath)) {
+            token = fs.readFileSync(tokPath, "utf8").trim();
+            if (token) break;
+          }
+        }
+      }
+      if (parsed.hostname && port && token) {
+        const baseUrl = `${parsed.protocol}//${parsed.hostname}:${port}`;
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
+        try {
+          const resp = await fetchImpl(`${baseUrl}/v1/health`, {
+            method: "GET",
+            headers: { Authorization: `Bearer ${token}` },
+            signal: ctrl ? ctrl.signal : undefined,
+          });
+          if (resp && resp.ok) {
+            return { running: true, baseUrl, token, port };
+          }
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    } catch {}
+  }
   for (const dir of dirs) {
     const base = path.join(dir, "control-api");
     const epPath = path.join(base, "endpoint.json");
@@ -529,6 +576,7 @@ async function fetchChatGptAuthSession(cookieHeader, opts = {}) {
       email: typeof json.user?.email === "string" ? json.user.email.trim() : "",
       name: typeof json.user?.name === "string" ? json.user.name.trim() : "",
       expires: typeof json.expires === "string" ? json.expires : "",
+      error: typeof json.error === "string" ? json.error.trim() : "",
     };
   } catch {
     return null;

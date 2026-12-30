@@ -3169,6 +3169,81 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
   animation: agy-dialog-in 200ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
+#agy-confirm-modal-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147482600 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  pointer-events: auto !important;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.62);
+  animation: agy-fade-in 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+#agy-confirm-modal {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--agy-m3-border);
+  background: var(--agy-m3-surface);
+  color: var(--agy-m3-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+  animation: agy-dialog-in 180ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.agy-confirm-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--agy-m3-text);
+  word-break: break-word;
+}
+
+.agy-confirm-body {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--agy-m3-text-muted);
+}
+
+.agy-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.agy-confirm-btn {
+  appearance: none;
+  border: 1px solid var(--agy-m3-border);
+  border-radius: 8px;
+  padding: 6px 14px;
+  background: transparent;
+  color: var(--agy-m3-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agy-confirm-btn:hover {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+}
+
+.agy-confirm-danger {
+  border-color: rgba(217, 48, 37, 0.45);
+  background: #d93025;
+  color: #ffffff;
+}
+
+.agy-confirm-danger:hover {
+  background: #c5221f;
+}
+
 @keyframes agy-fade-in {
   from {
     opacity: 0;

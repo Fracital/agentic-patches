@@ -6,9 +6,12 @@ import path from "node:path";
 import test from "node:test";
 import {
   COS_TOOLS,
+  cosRequest,
   detectX11Display,
+  getCosConfigDir,
   handleRpcMessage,
   normalizeCosRootName,
+  readCosControlApiCreds,
   sanitizeCosConfigFile,
   translateCosEvents,
 } from "../patches/cos-mcp/server.mjs";
@@ -459,5 +462,76 @@ test("cos-mcp JSON-RPC lifecycle, SSE streaming notifications, and strict Contro
     assert.deepEqual(JSON.parse(ackResp.result.content[0].text).acknowledged, ["rep-1", "rep-2"]);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("readCosControlApiCreds supports COS_CONFIG_DIR, COS_CONTROL_API_ENDPOINT, and remote endpoint.json", async () => {
+  const savedEnv = {
+    CHAT_ON_STEROIDS_CONFIG_DIR: process.env.CHAT_ON_STEROIDS_CONFIG_DIR,
+    COS_CONFIG_DIR: process.env.COS_CONFIG_DIR,
+    COS_CONTROL_API_ENDPOINT: process.env.COS_CONTROL_API_ENDPOINT,
+    COS_CONTROL_API_URL: process.env.COS_CONTROL_API_URL,
+    COS_CONTROL_API_TOKEN: process.env.COS_CONTROL_API_TOKEN,
+    COS_CONTROL_API_TOKEN_FILE: process.env.COS_CONTROL_API_TOKEN_FILE,
+  };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cos-remote-creds-"));
+  const server = http.createServer((req, res) => {
+    if (req.url === "/v1/health" && req.headers.authorization === "Bearer env-tok-123") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, via: "env-endpoint" }));
+      return;
+    }
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "unauthorized" }));
+  });
+
+  try {
+    delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+    delete process.env.COS_CONTROL_API_ENDPOINT;
+    delete process.env.COS_CONTROL_API_URL;
+    delete process.env.COS_CONTROL_API_TOKEN;
+    delete process.env.COS_CONTROL_API_TOKEN_FILE;
+
+    // 1. COS_CONFIG_DIR with remote endpoint.json skips local PID ESRCH check.
+    process.env.COS_CONFIG_DIR = tmpDir;
+    assert.equal(getCosConfigDir("/unused"), path.resolve(tmpDir));
+    const ctrlDir = path.join(tmpDir, "control-api");
+    fs.mkdirSync(ctrlDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(ctrlDir, "endpoint.json"),
+      JSON.stringify({ host: "192.168.1.24", port: 44123, pid: 999999999, remote: true })
+    );
+    fs.writeFileSync(path.join(ctrlDir, "token"), "remote-tok-abc\n");
+
+    const fileCreds = readCosControlApiCreds("/unused");
+    assert.ok(fileCreds);
+    assert.equal(fileCreds.host, "192.168.1.24");
+    assert.equal(fileCreds.port, 44123);
+    assert.equal(fileCreds.baseUrl, "http://192.168.1.24:44123");
+    assert.equal(fileCreds.token, "remote-tok-abc");
+    assert.equal(fileCreds.remote, true);
+
+    // 2. COS_CONTROL_API_ENDPOINT + COS_CONTROL_API_TOKEN overrides file lookup and works with cosRequest.
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address();
+    process.env.COS_CONTROL_API_ENDPOINT = `http://127.0.0.1:${port}`;
+    process.env.COS_CONTROL_API_TOKEN = "env-tok-123";
+
+    const envCreds = readCosControlApiCreds("/unused");
+    assert.ok(envCreds);
+    assert.equal(envCreds.host, "127.0.0.1");
+    assert.equal(envCreds.port, port);
+    assert.equal(envCreds.token, "env-tok-123");
+    assert.equal(envCreds.remote, true);
+
+    const health = await cosRequest("GET", "/v1/health");
+    assert.deepEqual(health, { ok: true, via: "env-endpoint" });
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

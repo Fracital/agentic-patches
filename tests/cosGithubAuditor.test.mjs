@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   formatCosModelLabel,
+  DEFAULT_COS_AUDIT_MODEL,
+  FALLBACK_COS_AUDIT_MODELS,
   parseCosAuditVerdict,
   redactDiffSecrets,
   buildCommitAuditPrompt,
@@ -18,6 +20,7 @@ import {
   postCommitSignoffComment,
   postPrAuditCommentAndCheckWorkflows,
   dispatchAndCollectCosAudit,
+  dispatchDirectChatGptAudit,
   notifyAuditChats,
   reconcileCommitAndPrAudits,
   resolveCosProjectForRepo,
@@ -32,6 +35,10 @@ import {
 } from "../tools/gh-app-auth.mjs";
 
 test("formatCosModelLabel maps model IDs and efforts accurately", () => {
+  assert.equal(DEFAULT_COS_AUDIT_MODEL, "gpt-6");
+  assert.deepEqual(FALLBACK_COS_AUDIT_MODELS, ["gpt-6", "gpt-5-6"]);
+  assert.equal(formatCosModelLabel("gpt-6", "none"), "ChatGPT 6 (instant)");
+  assert.equal(formatCosModelLabel("gpt-5-6", "high"), "ChatGPT 5.6 (high)");
   assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "none"), "ChatGPT 6.2 Sol (instant)");
   assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "low"), "ChatGPT 6.2 Sol (low)");
   assert.equal(formatCosModelLabel("gpt-6-2-thinking-wm", "high"), "ChatGPT 6.2 Sol (high)");
@@ -274,6 +281,93 @@ test("dispatchAndCollectCosAudit retries on default model when COS picker fails 
   assert.equal(posts[1].model, undefined);
 });
 
+test("dispatchAndCollectCosAudit reads /v1/models when configured and falls back to gpt-5-6 on 409 model_unknown", async () => {
+  const posts = [];
+  const routes = [];
+  const res = await dispatchAndCollectCosAudit("audit prompt", {
+    readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+    request: async (method, route, body) => {
+      routes.push(`${method} ${route}`);
+      if (method === "POST" && route === "/v1/inputs") {
+        posts.push(body);
+        if (posts.length === 1) {
+          const err = new Error("model_unknown");
+          err.statusCode = 409;
+          throw err;
+        }
+        return { ok: true, id: body.id, sessionId: "sess-fb" };
+      }
+      if (method === "GET" && route === "/v1/models") {
+        return {
+          state: "ready",
+          models: [
+            { id: "gpt-6", efforts: ["none", "medium", "high"] },
+            { id: "gpt-5-6", efforts: ["none", "medium", "high"] },
+          ],
+        };
+      }
+      return {};
+    },
+    streamEvents: async (sid) => {
+      assert.equal(sid, "sess-fb");
+      return {
+        stopReason: "turn_end",
+        events: [
+          {
+            role: "assistant",
+            text: "VERDICT: APPROVED\nSAFE_TO_SHIP: yes\nSUMMARY: Fallback worked",
+          },
+        ],
+      };
+    },
+    model: "gpt-6",
+    reasoningEffort: "none",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.model, "gpt-5-6");
+  assert.equal(res.modelLabel, "ChatGPT 5.6 (instant)");
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].model, "gpt-5-6");
+  assert.equal(routes[0], "GET /v1/models");
+});
+
+test("dispatchAndCollectCosAudit respects COS_AUDIT_MODEL env override and picks listed model", async () => {
+  const prev = process.env.COS_AUDIT_MODEL;
+  process.env.COS_AUDIT_MODEL = "gpt-5-6";
+  try {
+    const posts = [];
+    const res = await dispatchAndCollectCosAudit("audit prompt", {
+      readCreds: () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok" }),
+      request: async (method, route, body) => {
+        if (method === "GET" && route === "/v1/models") {
+          return {
+            state: "ready",
+            models: [
+              { id: "gpt-6", efforts: ["none", "medium", "high"] },
+              { id: "gpt-5-6", efforts: ["none", "medium", "high"] },
+            ],
+          };
+        }
+        if (method === "POST" && route === "/v1/inputs") {
+          posts.push(body);
+          return { ok: true, id: body.id, sessionId: "sess-env" };
+        }
+        return {};
+      },
+      streamEvents: async () => ({
+        stopReason: "turn_end",
+        events: [{ role: "assistant", text: "VERDICT: APPROVED\nSAFE_TO_SHIP: yes\nSUMMARY: Env override ok" }],
+      }),
+    });
+    assert.equal(res.ok, true);
+    assert.equal(posts[0].model, "gpt-5-6");
+    assert.equal(res.modelLabel, "ChatGPT 5.6 (instant)");
+  } finally {
+    if (prev === undefined) delete process.env.COS_AUDIT_MODEL;
+    else process.env.COS_AUDIT_MODEL = prev;
+  }
+});
+
 test("notifyAuditChats routes directly to repo owner by default and includes coordinator only when requested", async () => {
   const sent = [];
   const sendChat = async (msg, id) => {
@@ -315,7 +409,7 @@ test("notifyAuditChats routes directly to repo owner by default and includes coo
     sent.map((s) => s.id),
     ["63c7b80c-4ae1-44d1-ac1d-c45396c0879d"]
   );
-  assert.equal(resolveOwnerAgentForRepo("Fracital/CantSeeGravity"), "c83b9aa3-e36d-495d-989c-24b829f94229");
+  assert.equal(resolveOwnerAgentForRepo("Fracital/CantSeeGravity"), "88edda33-fc71-43da-aced-f88b17c81748");
 });
 
 test("reconcileCommitAndPrAudits seeds once, dedupes commits, and re-audits PR on new head SHA", async () => {
@@ -755,4 +849,110 @@ test("formatAuditChatMessage renders full summary, walkthrough (capped at 8), fi
   assert.ok(msg.includes("**Insights**"));
   assert.ok(msg.includes("- Move cap validation into parse_header()."));
   assert.equal(/[^\x09\x0A\x20-\x7E]/.test(msg), false);
+});
+
+test("dispatchDirectChatGptAudit degrades gracefully on HTTP 403 device check with actionable hint", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cos-audit-403-"));
+  const acctPath = path.join(tmpDir, "chatgpt-accounts.json");
+  try {
+    fs.writeFileSync(
+      acctPath,
+      JSON.stringify({
+        activeId: "cg_1",
+        accounts: [
+          {
+            id: "cg_1",
+            source: "chat-on-steroids",
+            cookieHeader: "__Secure-next-auth.session-token.0=abc",
+          },
+        ],
+      })
+    );
+
+    const res = await dispatchDirectChatGptAudit("audit this diff", {
+      accountsPath: acctPath,
+      handleProxyRequest: async ({ res: collector }) => {
+        collector.writeHead(403, { "Content-Type": "application/json" });
+        collector.end(
+          JSON.stringify({
+            error: "ChatGPT upstream returned HTTP 403",
+            detail: '{"detail":"Unusual activity has been detected from your device. Try again later."}',
+          })
+        );
+      },
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.skipped, true);
+    assert.equal(res.reason, "direct_chatgpt_blocked_403");
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.transport, "chatgpt-direct");
+    assert.ok(res.actionableHint.includes("COS_CONTROL_API_ENDPOINT"));
+    assert.ok(res.actionableHint.includes("controlApi.enabled=true"));
+    assert.ok(res.error.includes("device/anti-bot check"));
+    assert.ok(res.error.includes("Unusual activity has been detected"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("dispatchAndCollectCosAudit returns actionableHint when COS Control API is unavailable", async () => {
+  const res = await dispatchAndCollectCosAudit("audit this diff", {
+    readCreds: () => null,
+    disableDirectFallback: true,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.skipped, true);
+  assert.equal(res.reason, "cos_unavailable");
+  assert.ok(res.actionableHint.includes("COS_CONTROL_API_ENDPOINT"));
+  assert.ok(res.actionableHint.includes("COS_CONFIG_DIR"));
+});
+
+test("auditCommit returns no verdict and posts nothing when audit dispatch is skipped or unavailable", async () => {
+  let statusCalls = 0;
+  let checkRunCalls = 0;
+  let commentCalls = 0;
+  let notifyCalls = 0;
+  const res = await auditCommit({
+    repo: "Fracital/agentic-patches",
+    sha: "bf136c68be13604115df88556ef33b21d23c8923",
+    getContext: async () => ({ author: "vida", message: "test commit", stat: "1 file", diff: "+x" }),
+    dispatchAudit: async () => ({
+      ok: false,
+      skipped: true,
+      reason: "cos_unavailable",
+      model: "gpt-6",
+      effort: "none",
+      modelLabel: "ChatGPT 6 (instant)",
+    }),
+    postStatus: async () => {
+      statusCalls += 1;
+      return { ok: true };
+    },
+    postCheckRun: async () => {
+      checkRunCalls += 1;
+      return { ok: true };
+    },
+    postComment: async () => {
+      commentCalls += 1;
+      return { ok: true };
+    },
+    sendChat: async () => {
+      notifyCalls += 1;
+    },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.skipped, true);
+  assert.equal(res.reason, "cos_unavailable");
+  assert.equal(res.verdict, null);
+  assert.equal(res.safeToShip, null);
+  assert.equal(res.summary, null);
+  assert.equal(res.status, null);
+  assert.equal(res.checkRun, null);
+  assert.equal(res.comment, null);
+  assert.deepEqual(res.notifications, []);
+  assert.equal(statusCalls, 0);
+  assert.equal(checkRunCalls, 0);
+  assert.equal(commentCalls, 0);
+  assert.equal(notifyCalls, 0);
 });

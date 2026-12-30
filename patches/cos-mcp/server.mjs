@@ -57,8 +57,9 @@ const VALID_EVENT_KINDS = new Set([
 ]);
 
 export function getCosConfigDir(homeDir = os.homedir()) {
-  if (process.env.CHAT_ON_STEROIDS_CONFIG_DIR) {
-    return process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+  const envDir = process.env.CHAT_ON_STEROIDS_CONFIG_DIR || process.env.COS_CONFIG_DIR;
+  if (typeof envDir === "string" && envDir.trim()) {
+    return path.resolve(envDir.trim());
   }
   return path.join(homeDir, ".config", "chat-on-steroids");
 }
@@ -147,18 +148,75 @@ export function sanitizeCosConfigFile(configDir = getCosConfigDir()) {
   return { repaired: true, fixes, backupPath };
 }
 
+function parseCosEndpointUrl(rawEndpoint) {
+  const raw = String(rawEndpoint || "").trim();
+  if (!raw) return null;
+  const normalized = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const parsed = new URL(normalized);
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+    if (!parsed.hostname || !Number.isFinite(port) || port <= 0) return null;
+    return {
+      protocol: parsed.protocol,
+      host: parsed.hostname,
+      port,
+      baseUrl: `${parsed.protocol}//${parsed.hostname}:${port}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return !h || h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
 export function readCosControlApiCreds(homeDir = os.homedir()) {
   const baseDir = path.join(getCosConfigDir(homeDir), "control-api");
   const endpointPath = path.join(baseDir, "endpoint.json");
   const tokenPath = path.join(baseDir, "token");
+
+  const envEndpointRaw = (process.env.COS_CONTROL_API_ENDPOINT || process.env.COS_CONTROL_API_URL || "").trim();
+  if (envEndpointRaw) {
+    const parsed = parseCosEndpointUrl(envEndpointRaw);
+    if (!parsed) return null;
+    let token = (process.env.COS_CONTROL_API_TOKEN || "").trim();
+    if (!token && process.env.COS_CONTROL_API_TOKEN_FILE) {
+      try {
+        token = fs.readFileSync(process.env.COS_CONTROL_API_TOKEN_FILE.trim(), "utf8").trim();
+      } catch {}
+    }
+    if (!token && fs.existsSync(tokenPath)) {
+      try {
+        token = fs.readFileSync(tokenPath, "utf8").trim();
+      } catch {}
+    }
+    if (!token) return null;
+    return {
+      host: parsed.host,
+      port: parsed.port,
+      baseUrl: parsed.baseUrl,
+      pid: 0,
+      appVersion: "",
+      startedAt: "",
+      token,
+      remote: true,
+    };
+  }
+
   if (!fs.existsSync(endpointPath) || !fs.existsSync(tokenPath)) {
     return null;
   }
   try {
     const endpoint = JSON.parse(fs.readFileSync(endpointPath, "utf8"));
     const token = fs.readFileSync(tokenPath, "utf8").trim();
-    if (!endpoint?.port || !token) return null;
-    if (endpoint.pid) {
+    const port = Number(endpoint?.port);
+    if (!port || !token) return null;
+    const host =
+      typeof endpoint.host === "string" && endpoint.host.trim() ? endpoint.host.trim() : "127.0.0.1";
+    const remote = Boolean(endpoint.remote) || !isLoopbackHost(host);
+    if (endpoint.pid && !remote) {
       try {
         process.kill(Number(endpoint.pid), 0);
       } catch (err) {
@@ -166,29 +224,43 @@ export function readCosControlApiCreds(homeDir = os.homedir()) {
       }
     }
     return {
-      port: Number(endpoint.port),
+      host,
+      port,
+      baseUrl: `http://${host}:${port}`,
       pid: Number(endpoint.pid || 0),
       appVersion: endpoint.appVersion || "",
       startedAt: endpoint.startedAt || "",
       token,
+      remote,
     };
   } catch {
     return null;
   }
 }
 
+function resolveCosTarget(creds) {
+  if (creds?.baseUrl) {
+    const parsed = parseCosEndpointUrl(creds.baseUrl);
+    if (parsed) return parsed;
+  }
+  const host = typeof creds?.host === "string" && creds.host.trim() ? creds.host.trim() : "127.0.0.1";
+  const port = Number(creds?.port);
+  return { protocol: "http:", host, port, baseUrl: `http://${host}:${port}` };
+}
+
 export function cosRequest(method, route, body = null, opts = {}) {
   const creds = opts.creds || readCosControlApiCreds(opts.homeDir);
   if (!creds) {
     throw new Error(
-      "Chat-on-Steroids Control API is not running (missing control-api/endpoint.json). Call cos_launch first or start Chat-on-Steroids."
+      "Chat-on-Steroids Control API is not running (missing control-api/endpoint.json). Enable controlApi.enabled + allowActions in Chat-on-Steroids config.json, start COS, or set COS_CONTROL_API_ENDPOINT + COS_CONTROL_API_TOKEN (or COS_CONFIG_DIR)."
     );
   }
+  const target = resolveCosTarget(creds);
   const payload = body !== null && body !== undefined ? Buffer.from(JSON.stringify(body), "utf8") : null;
   return new Promise((resolve, reject) => {
     const headers = {
       Authorization: `Bearer ${creds.token}`,
-      Host: `127.0.0.1:${creds.port}`,
+      Host: `${target.host}:${target.port}`,
     };
     if (payload) {
       headers["Content-Type"] = "application/json; charset=utf-8";
@@ -196,8 +268,8 @@ export function cosRequest(method, route, body = null, opts = {}) {
     }
     const req = http.request(
       {
-        hostname: "127.0.0.1",
-        port: creds.port,
+        hostname: target.host,
+        port: target.port,
         path: route,
         method,
         headers,
@@ -961,15 +1033,16 @@ export async function streamCosSessionEvents(sessionId, opts = {}) {
         if (inputPollTimer.unref) inputPollTimer.unref();
       }
 
+      const target = resolveCosTarget(creds);
       activeReq = http.request(
         {
-          hostname: "127.0.0.1",
-          port: creds.port,
+          hostname: target.host,
+          port: target.port,
           path: route,
           method: "GET",
           headers: {
             Authorization: `Bearer ${creds.token}`,
-            Host: `127.0.0.1:${creds.port}`,
+            Host: `${target.host}:${target.port}`,
             Accept: "text/event-stream",
           },
         },
