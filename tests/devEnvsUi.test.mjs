@@ -340,9 +340,12 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
     '[data-testid="project-selector-connect-ssh-host"], [data-testid="project-selector-ssh-host-search"], [data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]',
     'targetContainer.insertBefore(sec, insertBeforeEl);',
     '[role="menu"], [role="listbox"], .agy-overlay, [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div',
-    "agy-ssh-dev-envs-quick-row",
-    "agy-ssh-dev-envs-select",
-    "agy-ssh-dev-envs-up-btn",
+    "buildHolywispEnvSections(",
+    "DEV_ENVS_RETRY_COOLDOWN_MS",
+    "agy-env-picker-error",
+    "agy-env-picker-retry",
+    "agy-env-picker-sync-ssh",
+    "Sync SSH Config",
     "refreshOpenSshDropdownSections(",
     "enhanceEnvironmentPickerMenu(",
     "data-agy-vibeos-env-sections",
@@ -486,14 +489,23 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   menu.appendChild(thisCompEl);
   root.appendChild(menu);
 
+  const buildSectionsSrc = extractFunction(LIVE_SRC, "buildHolywispEnvSections");
   const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
   const enhanceSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
   const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
   const sandbox = {
     HTMLElement: FakeHTMLElement,
+    KeyboardEvent: class KeyboardEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.key = init.key || "";
+        this.bubbles = Boolean(init.bubbles);
+      }
+    },
     document: {
       createElement: (tag) => new FakeHTMLElement(tag),
       querySelectorAll: (sel) => root.querySelectorAll(sel),
+      dispatchEvent: () => {},
     },
     window: { open: () => {} },
     setTimeout: () => 1,
@@ -503,6 +515,8 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
     devEnvsState: {
       loaded: true,
       loading: false,
+      lastError: "",
+      lastErrorAt: 0,
       envs: [
         {
           id: "infra-1",
@@ -522,7 +536,7 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   };
 
   const api = vm.runInNewContext(
-    `${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSrc}\n({ enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
+    `${buildSectionsSrc}\n${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSrc}\n({ enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
     sandbox
   );
 
@@ -530,22 +544,29 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   const injected = menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]');
   assert.equal(injected.length, 1, "should inject exactly one Dev Environments section inside [role=menu]");
   const sec = injected[0];
-  assert.ok(sec.querySelector(".agy-ssh-dev-envs-copy"), "should render Copy SSH button");
-  assert.ok(sec.querySelector(".agy-ssh-dev-envs-action-mini"), "should render Open button");
-  assert.ok(sec.querySelector(".agy-ssh-dev-envs-destroy"), "should render Destroy button");
-  assert.ok(sec.querySelector(".agy-ssh-dev-envs-select"), "should render profile select");
-  assert.ok(sec.querySelector(".agy-ssh-dev-envs-up-btn"), "should render Up button");
-  assert.equal(sec.querySelectorAll(".agy-ssh-dev-envs-action").length, 2, "should render Manage... and Sync SSH");
+  assert.ok(sec.className.includes("agy-env-picker-sections"), "SSH dropdown should use unified .agy-env-picker-sections");
+  assert.equal(sec.querySelector(".agy-ssh-dev-envs-select"), null, "legacy select control must be removed");
+  assert.equal(sec.querySelector(".agy-ssh-dev-envs-up-btn"), null, "legacy Up button must be removed");
+  assert.equal(sec.querySelector(".agy-ssh-dev-envs-destroy"), null, "legacy inline x destroy button must be removed");
+  assert.deepEqual(
+    sec.querySelectorAll(".agy-env-picker-section-header").map((el) => el.textContent),
+    ["Running Environments", "Profiles"]
+  );
+  assert.equal(sec.querySelectorAll('[data-testid="agy-env-picker-running-item"]').length, 1);
+  assert.ok(sec.querySelector('[data-testid="agy-env-picker-ssh-btn"]'), "running env with URL should render SSH copy button");
+  assert.equal(sec.querySelectorAll('[data-testid="agy-env-picker-profile-item"]').length, 2);
+  assert.ok(sec.querySelector('[data-testid="agy-env-picker-sync-ssh"]'), "SSH dropdown should render Sync SSH Config row");
+  assert.ok(sec.querySelector('[data-testid="agy-env-picker-manage"]'), "SSH dropdown should render Manage Environments... row");
 
   // Re-running enhanceOpenSshDropdown must not duplicate the section.
   api.enhanceOpenSshDropdown();
   assert.equal(menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]').length, 1);
 
-  // refreshOpenSshDropdownSections replaces the section in place.
+  // refreshOpenSshDropdownSections updates the section in place.
   sandbox.devEnvsState.envs = [];
   api.refreshOpenSshDropdownSections();
   assert.equal(menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]').length, 1);
-  assert.ok(menu.querySelector(".agy-ssh-dev-envs-empty"), "refreshed section should reflect updated empty state");
+  assert.ok(menu.querySelector(".agy-env-picker-empty"), "refreshed section should reflect updated empty state");
 });
 
 test("enhanceEnvironmentPickerMenu inserts vertical sections after Remote and updates in place", async () => {
@@ -721,6 +742,7 @@ test("enhanceEnvironmentPickerMenu inserts vertical sections after Remote and up
   const provisioned = [];
   let resolveProvision = null;
 
+  const buildSectionsSrc = extractFunction(LIVE_SRC, "buildHolywispEnvSections");
   const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
   const enhanceSshSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
   const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
@@ -755,6 +777,8 @@ test("enhanceEnvironmentPickerMenu inserts vertical sections after Remote and up
     devEnvsState: {
       loaded: true,
       loading: false,
+      lastError: "",
+      lastErrorAt: 0,
       envs: [
         {
           id: "powermouse",
@@ -792,7 +816,7 @@ test("enhanceEnvironmentPickerMenu inserts vertical sections after Remote and up
   };
 
   const api = vm.runInNewContext(
-    `${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSshSrc}\n({ enhanceEnvironmentPickerMenu, enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
+    `${buildSectionsSrc}\n${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSshSrc}\n({ enhanceEnvironmentPickerMenu, enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
     sandbox
   );
 
@@ -885,4 +909,81 @@ test("enhanceEnvironmentPickerMenu inserts vertical sections after Remote and up
   assert.equal(menu.children[2], sectionsEl, "container should be updated in place");
   const empties = sectionsEl.querySelectorAll(".agy-env-picker-empty").map((el) => el.textContent);
   assert.deepEqual(empties, ["No running environments", "No profiles"]);
+
+  // Error state exits Loading... and renders Retry button that forces a refresh.
+  const forcedCalls = [];
+  sandbox.refreshDevEnvsState = (opts) => {
+    forcedCalls.push(opts);
+    return Promise.resolve();
+  };
+  sandbox.devEnvsState.lastError = "ssh timed out";
+  sandbox.devEnvsState.lastErrorAt = Date.now();
+  sandbox.devEnvsState.loading = false;
+  api.refreshOpenSshDropdownSections();
+  const errRow = sectionsEl.querySelector('[data-testid="agy-env-picker-error"]');
+  assert.ok(errRow, "error state should render error row");
+  assert.equal(errRow.querySelector(".agy-env-picker-error-text").textContent, "ssh timed out");
+  assert.equal(sectionsEl.querySelector(".agy-env-picker-empty").textContent, "Unavailable");
+  const retryBtn = errRow.querySelector('[data-testid="agy-env-picker-retry"]');
+  assert.ok(retryBtn, "error row should include Retry button");
+  retryBtn.dispatchEvent({ type: "click" });
+  assert.deepEqual(JSON.parse(JSON.stringify(forcedCalls)), [{ force: true, silent: true }]);
+});
+
+test("refreshDevEnvsState sets loaded and enforces retry cooldown on failure", async () => {
+  const start = LIVE_SRC.indexOf("async function refreshDevEnvsState(");
+  assert.ok(start >= 0, "missing refreshDevEnvsState");
+  let depth = 0;
+  let end = -1;
+  for (let i = LIVE_SRC.indexOf(") {", start) + 2; i < LIVE_SRC.length; i += 1) {
+    if (LIVE_SRC[i] === "{") depth += 1;
+    else if (LIVE_SRC[i] === "}" && --depth === 0) {
+      end = i + 1;
+      break;
+    }
+  }
+  assert.ok(end > start, "unbalanced braces in refreshDevEnvsState");
+  const fnSrc = LIVE_SRC.slice(start, end);
+
+  let fetchCalls = 0;
+  const state = {
+    envs: [],
+    profiles: [],
+    sshConfigPath: "",
+    loading: false,
+    loaded: false,
+    lastError: "",
+    lastErrorAt: 0,
+    busyAction: "",
+    feedback: "",
+    feedbackError: false,
+  };
+  const sandbox = {
+    DEV_ENVS_RETRY_COOLDOWN_MS: 15_000,
+    devEnvsState: state,
+    devEnvsInitialFetchStarted: false,
+    personaApiFetch: async () => {
+      fetchCalls += 1;
+      throw new Error("holywisp unavailable");
+    },
+    renderDevEnvsModalBody: () => {},
+    updateDevEnvsTriggerBadge: () => {},
+    refreshOpenSshDropdownSections: () => {},
+  };
+  const refreshDevEnvsState = vm.runInNewContext(`${fnSrc}\nrefreshDevEnvsState`, sandbox);
+
+  await refreshDevEnvsState({ silent: true });
+  assert.equal(fetchCalls, 1);
+  assert.equal(state.loaded, true, "failed fetch must mark loaded=true to exit Loading...");
+  assert.equal(state.loading, false);
+  assert.equal(state.lastError, "holywisp unavailable");
+  assert.ok(state.lastErrorAt > 0);
+
+  // Silent retry inside cooldown must be skipped.
+  await refreshDevEnvsState({ silent: true });
+  assert.equal(fetchCalls, 1, "silent retry inside cooldown should be skipped");
+
+  // Forced retry bypasses cooldown.
+  await refreshDevEnvsState({ force: true, silent: true });
+  assert.equal(fetchCalls, 2, "forced retry must bypass cooldown");
 });

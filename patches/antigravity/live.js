@@ -3252,12 +3252,15 @@
     '<path d="M8.5 10.25H11.5"/>' +
     "</svg>";
 
+  const DEV_ENVS_RETRY_COOLDOWN_MS = 15_000;
   let devEnvsState = {
     envs: [],
     profiles: [],
-    sshConfigPath: "/home/dev/.ssh/config.d/20-holywisp-envs.conf",
+    sshConfigPath: "",
     loading: false,
     loaded: false,
+    lastError: "",
+    lastErrorAt: 0,
     busyAction: "",
     feedback: "",
     feedbackError: false,
@@ -3304,6 +3307,13 @@
 
   async function refreshDevEnvsState(opts = {}) {
     if (devEnvsState.loading && !opts.force) return;
+    if (
+      !opts.force &&
+      devEnvsState.lastErrorAt > 0 &&
+      Date.now() - devEnvsState.lastErrorAt < DEV_ENVS_RETRY_COOLDOWN_MS
+    ) {
+      return;
+    }
     devEnvsState.loading = true;
     if (!opts.silent) {
       devEnvsState.feedback = "";
@@ -3317,10 +3327,17 @@
       if (typeof data?.sshConfigPath === "string" && data.sshConfigPath) {
         devEnvsState.sshConfigPath = data.sshConfigPath;
       }
+      devEnvsState.lastError = "";
+      devEnvsState.lastErrorAt = 0;
       devEnvsState.loaded = true;
     } catch (err) {
+      const msg = err?.message || "Failed to load holywisp environments";
+      devEnvsState.lastError = msg;
+      devEnvsState.lastErrorAt = Date.now();
+      // Mark loaded so failed requests exit "Loading..." cleanly until cooldown expires or user retries.
+      devEnvsState.loaded = true;
       if (!opts.silent) {
-        devEnvsState.feedback = err?.message || "Failed to load holywisp environments";
+        devEnvsState.feedback = msg;
         devEnvsState.feedbackError = true;
       }
     } finally {
@@ -3623,7 +3640,7 @@
 
     const sshPathEl = modal.querySelector(".agy-dev-envs-footer-path");
     if (sshPathEl) {
-      sshPathEl.textContent = `SSH config: ${devEnvsState.sshConfigPath}`;
+      sshPathEl.textContent = `SSH config: ${devEnvsState.sshConfigPath || "~/.ssh/config.d/20-holywisp-envs.conf"}`;
     }
   }
 
@@ -3735,7 +3752,7 @@
     footer.className = "agy-dev-envs-footer";
     const sshPathEl = document.createElement("span");
     sshPathEl.className = "agy-dev-envs-footer-path";
-    sshPathEl.textContent = `SSH config: ${devEnvsState.sshConfigPath}`;
+    sshPathEl.textContent = `SSH config: ${devEnvsState.sshConfigPath || "~/.ssh/config.d/20-holywisp-envs.conf"}`;
     footer.appendChild(sshPathEl);
     modal.appendChild(footer);
 
@@ -3991,6 +4008,350 @@
     enhanceOpenSshDropdown();
   }
 
+  function buildHolywispEnvSections(opts) {
+    const cfg = opts && typeof opts === "object" ? opts : {};
+    const container = cfg.container || document.createElement("div");
+    const envs = Array.isArray(cfg.envs) ? cfg.envs : [];
+    const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
+    const loading = Boolean(cfg.loading);
+    const error = String(cfg.error || "").trim();
+    const includeManage = cfg.includeManage !== false;
+    const includeSync = Boolean(cfg.includeSync);
+
+    const makeDivider = () => {
+      const div = document.createElement("div");
+      div.setAttribute("role", "separator");
+      div.className = "agy-env-picker-divider h-px bg-border my-1 -mx-1";
+      return div;
+    };
+
+    const makeSectionHeader = (text) => {
+      const hdr = document.createElement("div");
+      hdr.className = "agy-env-picker-section-header text-sm px-2 pb-1 text-muted-foreground font-medium select-none";
+      hdr.textContent = text;
+      return hdr;
+    };
+
+    const makeEmptyRow = (text) => {
+      const empty = document.createElement("div");
+      empty.className = "agy-env-picker-empty";
+      empty.textContent = text;
+      return empty;
+    };
+
+    const makeIcon = (svgMarkup) => {
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "agy-env-picker-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.innerHTML = svgMarkup;
+      return iconWrap;
+    };
+
+    const wireInteractiveItem = (el, onActivate) => {
+      for (const evtName of ["pointerdown", "mousedown"]) {
+        el.addEventListener(evtName, (ev) => {
+          try {
+            ev.stopPropagation();
+          } catch {}
+        });
+      }
+      el.addEventListener("click", (ev) => {
+        try {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onActivate(ev);
+        } catch {}
+      });
+      el.addEventListener("keydown", (ev) => {
+        try {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onActivate(ev);
+          }
+        } catch {}
+      });
+    };
+
+    const LAYERS_SVG =
+      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5L14 4.75L8 8L2 4.75L8 1.5Z"/><path d="M2 8L8 11.25L14 8"/><path d="M2 11.25L8 14.5L14 11.25"/></svg>';
+    const PLUS_SVG =
+      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.25v9.5"/><path d="M3.25 8h9.5"/></svg>';
+    const REFRESH_SVG =
+      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.46-3.54"/><path d="M13 2.5v2.75h-2.75"/></svg>';
+    const SLIDERS_SVG =
+      '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h7"/><path d="M12.5 4h1"/><circle cx="11" cy="4" r="1.5"/><path d="M2.5 8h1.5"/><path d="M7 8h6.5"/><circle cx="5.5" cy="8" r="1.5"/><path d="M2.5 12h6"/><path d="M11.5 12h2"/><circle cx="10" cy="12" r="1.5"/></svg>';
+    const CHEVRON_SVG =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
+
+    // Section 1: Running Environments
+    container.appendChild(makeDivider());
+    container.appendChild(makeSectionHeader("Running Environments"));
+
+    if (envs.length === 0 && error && !loading) {
+      const errRow = document.createElement("div");
+      errRow.className = "agy-env-picker-error-row";
+      errRow.setAttribute("data-testid", "agy-env-picker-error");
+
+      const errText = document.createElement("div");
+      errText.className = "agy-env-picker-error-text";
+      errText.textContent = error;
+      errText.title = error;
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "agy-env-picker-retry-btn";
+      retryBtn.setAttribute("data-testid", "agy-env-picker-retry");
+      retryBtn.textContent = "Retry";
+      wireInteractiveItem(retryBtn, () => {
+        retryBtn.textContent = "...";
+        void refreshDevEnvsState({ force: true, silent: true });
+      });
+
+      errRow.appendChild(errText);
+      errRow.appendChild(retryBtn);
+      container.appendChild(errRow);
+    } else if (envs.length === 0) {
+      container.appendChild(makeEmptyRow(loading ? "Loading..." : "No running environments"));
+    } else {
+      for (const env of envs) {
+        const id = String(env?.id || "").trim();
+        if (!id) continue;
+        const sshHost = String(env?.sshHost || `hw-env-${id}`).trim();
+        const url = String(env?.vibeosUrl || env?.intUrl || "").trim();
+        const subtitleText = String(env?.sshHost || env?.repo || "").trim();
+
+        const item = document.createElement("div");
+        item.setAttribute("role", "button");
+        item.setAttribute("tabindex", "0");
+        item.setAttribute("data-testid", "agy-env-picker-running-item");
+        item.setAttribute("data-env-id", id);
+        item.className = "agy-overlay-item agy-env-picker-item";
+
+        const body = document.createElement("div");
+        body.className = "agy-env-picker-body";
+
+        const title = document.createElement("div");
+        title.className = "agy-env-picker-title";
+        title.textContent = id;
+        body.appendChild(title);
+
+        const subtitle = document.createElement("div");
+        subtitle.className = "agy-env-picker-subtitle";
+        subtitle.textContent = subtitleText;
+        if (subtitleText) body.appendChild(subtitle);
+
+        item.appendChild(makeIcon(LAYERS_SVG));
+        item.appendChild(body);
+
+        wireInteractiveItem(item, () => {
+          if (url) {
+            window.open?.(url, "_blank", "noopener,noreferrer");
+            return;
+          }
+          void copyTextToClipboard(`ssh ${sshHost}`);
+          if (!subtitle.parentElement) body.appendChild(subtitle);
+          subtitle.textContent = "Copied";
+          setTimeout(() => {
+            try {
+              if (subtitle.isConnected) {
+                subtitle.textContent = subtitleText;
+              }
+            } catch {}
+          }, 1200);
+        });
+
+        if (url) {
+          const sshBtn = document.createElement("button");
+          sshBtn.type = "button";
+          sshBtn.className = "agy-env-picker-ssh-btn";
+          sshBtn.setAttribute("data-testid", "agy-env-picker-ssh-btn");
+          sshBtn.textContent = "SSH";
+          sshBtn.title = `Copy: ssh ${sshHost}`;
+
+          wireInteractiveItem(sshBtn, () => {
+            void copyTextToClipboard(`ssh ${sshHost}`);
+            sshBtn.textContent = "Copied";
+            setTimeout(() => {
+              try {
+                if (sshBtn.isConnected) sshBtn.textContent = "SSH";
+              } catch {}
+            }, 1200);
+          });
+          item.appendChild(sshBtn);
+        }
+
+        container.appendChild(item);
+      }
+    }
+
+    // Section 2: Profiles
+    container.appendChild(makeDivider());
+    container.appendChild(makeSectionHeader("Profiles"));
+
+    const scrollWrap = document.createElement("div");
+    scrollWrap.className = "agy-env-picker-scroll";
+
+    if (profiles.length === 0) {
+      const emptyText = error && !loading ? "Unavailable" : loading ? "Loading..." : "No profiles";
+      scrollWrap.appendChild(makeEmptyRow(emptyText));
+    } else {
+      for (const p of profiles) {
+        const slug = String(p?.slug || p?.name || p?.id || "").trim();
+        if (!slug) continue;
+        const profileSub = String(p?.toolchain || "").trim() || "Start environment";
+
+        const item = document.createElement("div");
+        item.setAttribute("role", "button");
+        item.setAttribute("tabindex", "0");
+        item.setAttribute("data-testid", "agy-env-picker-profile-item");
+        item.setAttribute("data-profile-slug", slug);
+        item.className = "agy-overlay-item agy-env-picker-item";
+
+        const body = document.createElement("div");
+        body.className = "agy-env-picker-body";
+
+        const title = document.createElement("div");
+        title.className = "agy-env-picker-title";
+        title.textContent = slug;
+
+        const subtitle = document.createElement("div");
+        subtitle.className = "agy-env-picker-subtitle";
+        subtitle.textContent = profileSub;
+
+        body.appendChild(title);
+        body.appendChild(subtitle);
+
+        item.appendChild(makeIcon(PLUS_SVG));
+        item.appendChild(body);
+
+        let starting = false;
+        wireInteractiveItem(item, () => {
+          if (starting) return;
+          starting = true;
+          subtitle.textContent = "Starting...";
+          const finish = () => {
+            starting = false;
+            try {
+              if (subtitle.isConnected) subtitle.textContent = profileSub;
+            } catch {}
+            try {
+              refreshOpenSshDropdownSections();
+            } catch {}
+          };
+          let res;
+          try {
+            res = provisionDevEnv(slug);
+          } catch {
+            finish();
+            return;
+          }
+          if (res && typeof res.finally === "function") {
+            res.finally(finish);
+          } else {
+            finish();
+          }
+        });
+
+        scrollWrap.appendChild(item);
+      }
+    }
+    container.appendChild(scrollWrap);
+
+    if (includeSync || includeManage) {
+      container.appendChild(makeDivider());
+    }
+
+    if (includeSync) {
+      const syncItem = document.createElement("div");
+      syncItem.setAttribute("role", "button");
+      syncItem.setAttribute("tabindex", "0");
+      syncItem.setAttribute("data-testid", "agy-env-picker-sync-ssh");
+      syncItem.className = "agy-overlay-item agy-env-picker-item agy-env-picker-sync";
+
+      const syncBody = document.createElement("div");
+      syncBody.className = "agy-env-picker-body";
+
+      const syncTitle = document.createElement("div");
+      syncTitle.className = "agy-env-picker-title";
+      syncTitle.textContent = "Sync SSH Config";
+      syncBody.appendChild(syncTitle);
+
+      syncItem.appendChild(makeIcon(REFRESH_SVG));
+      syncItem.appendChild(syncBody);
+
+      let syncing = false;
+      wireInteractiveItem(syncItem, () => {
+        if (syncing) return;
+        syncing = true;
+        syncTitle.textContent = "Syncing...";
+        const finish = () => {
+          syncing = false;
+          if (syncTitle.isConnected) syncTitle.textContent = "Synced";
+          setTimeout(() => {
+            try {
+              if (syncTitle.isConnected) syncTitle.textContent = "Sync SSH Config";
+            } catch {}
+          }, 1200);
+        };
+        let res;
+        try {
+          res = syncDevEnvsSshConfig();
+        } catch {
+          finish();
+          return;
+        }
+        if (res && typeof res.finally === "function") {
+          res.finally(finish);
+        } else {
+          finish();
+        }
+      });
+
+      container.appendChild(syncItem);
+    }
+
+    if (includeManage) {
+      const manageItem = document.createElement("div");
+      manageItem.setAttribute("role", "button");
+      manageItem.setAttribute("tabindex", "0");
+      manageItem.setAttribute("data-testid", "agy-env-picker-manage");
+      manageItem.className = "agy-overlay-item agy-env-picker-item agy-env-picker-manage";
+
+      const manageBody = document.createElement("div");
+      manageBody.className = "agy-env-picker-body";
+
+      const manageTitle = document.createElement("div");
+      manageTitle.className = "agy-env-picker-title";
+      manageTitle.textContent = "Manage Environments...";
+      manageBody.appendChild(manageTitle);
+
+      const chevron = document.createElement("span");
+      chevron.className = "agy-env-picker-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.innerHTML = CHEVRON_SVG;
+
+      manageItem.appendChild(makeIcon(SLIDERS_SVG));
+      manageItem.appendChild(manageBody);
+      manageItem.appendChild(chevron);
+
+      wireInteractiveItem(manageItem, () => {
+        try {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        } catch {}
+        setTimeout(() => {
+          try {
+            openDevEnvsModal();
+          } catch {}
+        }, 0);
+      });
+
+      container.appendChild(manageItem);
+    }
+
+    return container;
+  }
+
   function enhanceEnvironmentPickerMenu() {
     try {
       const anchorEls = [];
@@ -4098,8 +4459,10 @@
       const profiles = (Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : []).filter((p) =>
         String(p?.slug || p?.name || p?.id || "").trim()
       );
+      const lastError = String(devEnvsState.lastError || "").trim();
       const renderSig = JSON.stringify({
         loading: Boolean(devEnvsState.loading),
+        error: lastError,
         envs: envs.map((e) => [
           String(e?.id || "").trim(),
           String(e?.sshHost || "").trim(),
@@ -4111,70 +4474,6 @@
           String(p?.toolchain || "").trim(),
         ]),
       });
-
-      const makeDivider = () => {
-        const div = document.createElement("div");
-        div.setAttribute("role", "separator");
-        div.className = "agy-env-picker-divider h-px bg-border my-1 -mx-1";
-        return div;
-      };
-
-      const makeSectionHeader = (text) => {
-        const hdr = document.createElement("div");
-        hdr.className = "agy-env-picker-section-header text-sm px-2 pb-1 text-muted-foreground font-medium select-none";
-        hdr.textContent = text;
-        return hdr;
-      };
-
-      const makeEmptyRow = (text) => {
-        const empty = document.createElement("div");
-        empty.className = "agy-env-picker-empty";
-        empty.textContent = text;
-        return empty;
-      };
-
-      const makeIcon = (svgMarkup) => {
-        const iconWrap = document.createElement("span");
-        iconWrap.className = "agy-env-picker-icon";
-        iconWrap.setAttribute("aria-hidden", "true");
-        iconWrap.innerHTML = svgMarkup;
-        return iconWrap;
-      };
-
-      const wireInteractiveItem = (el, onActivate) => {
-        for (const evtName of ["pointerdown", "mousedown"]) {
-          el.addEventListener(evtName, (ev) => {
-            try {
-              ev.stopPropagation();
-            } catch {}
-          });
-        }
-        el.addEventListener("click", (ev) => {
-          try {
-            ev.preventDefault();
-            ev.stopPropagation();
-            onActivate(ev);
-          } catch {}
-        });
-        el.addEventListener("keydown", (ev) => {
-          try {
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              ev.stopPropagation();
-              onActivate(ev);
-            }
-          } catch {}
-        });
-      };
-
-      const LAYERS_SVG =
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5L14 4.75L8 8L2 4.75L8 1.5Z"/><path d="M2 8L8 11.25L14 8"/><path d="M2 11.25L8 14.5L14 11.25"/></svg>';
-      const PLUS_SVG =
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.25v9.5"/><path d="M3.25 8h9.5"/></svg>';
-      const SLIDERS_SVG =
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h7"/><path d="M12.5 4h1"/><circle cx="11" cy="4" r="1.5"/><path d="M2.5 8h1.5"/><path d="M7 8h6.5"/><circle cx="5.5" cy="8" r="1.5"/><path d="M2.5 12h6"/><path d="M11.5 12h2"/><circle cx="10" cy="12" r="1.5"/></svg>';
-      const CHEVRON_SVG =
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
 
       for (const anchorEl of anchorEls) {
         const parent = anchorEl.parentElement;
@@ -4209,219 +4508,15 @@
         }
 
         container.setAttribute("data-agy-env-sig", renderSig);
-
-        // Section 1: Running Environments
-        container.appendChild(makeDivider());
-        container.appendChild(makeSectionHeader("Running Environments"));
-
-        if (envs.length === 0) {
-          container.appendChild(makeEmptyRow(devEnvsState.loading ? "Loading..." : "No running environments"));
-        } else {
-          for (const env of envs) {
-            const id = String(env?.id || "").trim();
-            if (!id) continue;
-            const sshHost = String(env?.sshHost || `hw-env-${id}`).trim();
-            const url = String(env?.vibeosUrl || env?.intUrl || "").trim();
-            const subtitleText = String(env?.sshHost || env?.repo || "").trim();
-
-            const item = document.createElement("div");
-            item.setAttribute("role", "button");
-            item.setAttribute("tabindex", "0");
-            item.setAttribute("data-testid", "agy-env-picker-running-item");
-            item.setAttribute("data-env-id", id);
-            item.className = "agy-overlay-item agy-env-picker-item";
-
-            const body = document.createElement("div");
-            body.className = "agy-env-picker-body";
-
-            const title = document.createElement("div");
-            title.className = "agy-env-picker-title";
-            title.textContent = id;
-            body.appendChild(title);
-
-            const subtitle = document.createElement("div");
-            subtitle.className = "agy-env-picker-subtitle";
-            subtitle.textContent = subtitleText;
-            if (subtitleText) body.appendChild(subtitle);
-
-            item.appendChild(makeIcon(LAYERS_SVG));
-            item.appendChild(body);
-
-            wireInteractiveItem(item, () => {
-              if (url) {
-                window.open?.(url, "_blank", "noopener,noreferrer");
-                return;
-              }
-              void copyTextToClipboard(`ssh ${sshHost}`);
-              if (!subtitle.parentElement) body.appendChild(subtitle);
-              subtitle.textContent = "Copied";
-              setTimeout(() => {
-                try {
-                  if (subtitle.isConnected) {
-                    subtitle.textContent = subtitleText;
-                  }
-                } catch {}
-              }, 1200);
-            });
-
-            if (url) {
-              const sshBtn = document.createElement("button");
-              sshBtn.type = "button";
-              sshBtn.className = "agy-env-picker-ssh-btn";
-              sshBtn.setAttribute("data-testid", "agy-env-picker-ssh-btn");
-              sshBtn.textContent = "SSH";
-              sshBtn.title = `Copy: ssh ${sshHost}`;
-
-              const copySsh = () => {
-                void copyTextToClipboard(`ssh ${sshHost}`);
-                sshBtn.textContent = "Copied";
-                setTimeout(() => {
-                  try {
-                    if (sshBtn.isConnected) sshBtn.textContent = "SSH";
-                  } catch {}
-                }, 1200);
-              };
-
-              for (const evtName of ["pointerdown", "mousedown"]) {
-                sshBtn.addEventListener(evtName, (ev) => {
-                  try {
-                    ev.stopPropagation();
-                  } catch {}
-                });
-              }
-              sshBtn.addEventListener("click", (ev) => {
-                try {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  copySsh();
-                } catch {}
-              });
-              sshBtn.addEventListener("keydown", (ev) => {
-                try {
-                  if (ev.key === "Enter" || ev.key === " ") {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    copySsh();
-                  }
-                } catch {}
-              });
-              item.appendChild(sshBtn);
-            }
-
-            container.appendChild(item);
-          }
-        }
-
-        // Section 2: Profiles
-        container.appendChild(makeDivider());
-        container.appendChild(makeSectionHeader("Profiles"));
-
-        const scrollWrap = document.createElement("div");
-        scrollWrap.className = "agy-env-picker-scroll";
-
-        if (profiles.length === 0) {
-          scrollWrap.appendChild(makeEmptyRow(devEnvsState.loading ? "Loading..." : "No profiles"));
-        } else {
-          for (const p of profiles) {
-            const slug = String(p?.slug || p?.name || p?.id || "").trim();
-            if (!slug) continue;
-            const profileSub = String(p?.toolchain || "").trim() || "Start environment";
-
-            const item = document.createElement("div");
-            item.setAttribute("role", "button");
-            item.setAttribute("tabindex", "0");
-            item.setAttribute("data-testid", "agy-env-picker-profile-item");
-            item.setAttribute("data-profile-slug", slug);
-            item.className = "agy-overlay-item agy-env-picker-item";
-
-            const body = document.createElement("div");
-            body.className = "agy-env-picker-body";
-
-            const title = document.createElement("div");
-            title.className = "agy-env-picker-title";
-            title.textContent = slug;
-
-            const subtitle = document.createElement("div");
-            subtitle.className = "agy-env-picker-subtitle";
-            subtitle.textContent = profileSub;
-
-            body.appendChild(title);
-            body.appendChild(subtitle);
-
-            item.appendChild(makeIcon(PLUS_SVG));
-            item.appendChild(body);
-
-            let starting = false;
-            wireInteractiveItem(item, () => {
-              if (starting) return;
-              starting = true;
-              subtitle.textContent = "Starting...";
-              const finish = () => {
-                starting = false;
-                try {
-                  if (subtitle.isConnected) subtitle.textContent = profileSub;
-                } catch {}
-                try {
-                  refreshOpenSshDropdownSections();
-                } catch {}
-              };
-              let res;
-              try {
-                res = provisionDevEnv(slug);
-              } catch {
-                finish();
-                return;
-              }
-              if (res && typeof res.finally === "function") {
-                res.finally(finish);
-              } else {
-                finish();
-              }
-            });
-
-            scrollWrap.appendChild(item);
-          }
-        }
-        container.appendChild(scrollWrap);
-
-        // Footer action: Manage Environments...
-        container.appendChild(makeDivider());
-
-        const manageItem = document.createElement("div");
-        manageItem.setAttribute("role", "button");
-        manageItem.setAttribute("tabindex", "0");
-        manageItem.setAttribute("data-testid", "agy-env-picker-manage");
-        manageItem.className = "agy-overlay-item agy-env-picker-item agy-env-picker-manage";
-
-        const manageBody = document.createElement("div");
-        manageBody.className = "agy-env-picker-body";
-
-        const manageTitle = document.createElement("div");
-        manageTitle.className = "agy-env-picker-title";
-        manageTitle.textContent = "Manage Environments...";
-        manageBody.appendChild(manageTitle);
-
-        const chevron = document.createElement("span");
-        chevron.className = "agy-env-picker-chevron";
-        chevron.setAttribute("aria-hidden", "true");
-        chevron.innerHTML = CHEVRON_SVG;
-
-        manageItem.appendChild(makeIcon(SLIDERS_SVG));
-        manageItem.appendChild(manageBody);
-        manageItem.appendChild(chevron);
-
-        wireInteractiveItem(manageItem, () => {
-          try {
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          } catch {}
-          setTimeout(() => {
-            try {
-              openDevEnvsModal();
-            } catch {}
-          }, 0);
+        buildHolywispEnvSections({
+          container,
+          envs,
+          profiles,
+          loading: Boolean(devEnvsState.loading),
+          error: lastError,
+          includeManage: true,
+          includeSync: false,
         });
-
-        container.appendChild(manageItem);
       }
     } catch {}
   }
@@ -4468,12 +4563,32 @@
     }
     if (containers.size === 0) return;
 
-    const envs = Array.isArray(devEnvsState.envs) ? devEnvsState.envs : [];
-    const profiles = Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : [];
+    const envs = (Array.isArray(devEnvsState.envs) ? devEnvsState.envs : []).filter((e) =>
+      String(e?.id || "").trim()
+    );
+    const profiles = (Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : []).filter((p) =>
+      String(p?.slug || p?.name || p?.id || "").trim()
+    );
+    const lastError = String(devEnvsState.lastError || "").trim();
     if (!devEnvsState.loaded && !devEnvsState.loading) {
       devEnvsInitialFetchStarted = true;
       void refreshDevEnvsState({ silent: true });
     }
+
+    const renderSig = JSON.stringify({
+      loading: Boolean(devEnvsState.loading),
+      error: lastError,
+      envs: envs.map((e) => [
+        String(e?.id || "").trim(),
+        String(e?.sshHost || "").trim(),
+        String(e?.repo || "").trim(),
+        String(e?.vibeosUrl || e?.intUrl || "").trim(),
+      ]),
+      profiles: profiles.map((p) => [
+        String(p?.slug || p?.name || p?.id || "").trim(),
+        String(p?.toolchain || "").trim(),
+      ]),
+    });
 
     const stopPopoverDismiss = (el) => {
       for (const evtName of ["pointerdown", "mousedown", "click", "keydown"]) {
@@ -4484,149 +4599,40 @@
     };
 
     for (const [targetContainer, insertBeforeEl] of containers.entries()) {
-      if (targetContainer.querySelector?.('[data-agy-ssh-dev-envs="1"]')) continue;
+      const existing = targetContainer.querySelector?.('[data-agy-ssh-dev-envs="1"]');
+      if (existing) {
+        if (existing.getAttribute?.("data-agy-env-sig") === renderSig) continue;
+        existing.textContent = "";
+        existing.setAttribute("data-agy-env-sig", renderSig);
+        buildHolywispEnvSections({
+          container: existing,
+          envs,
+          profiles,
+          loading: Boolean(devEnvsState.loading),
+          error: lastError,
+          includeManage: true,
+          includeSync: true,
+        });
+        continue;
+      }
 
       const sec = document.createElement("div");
       sec.setAttribute("role", "group");
       sec.setAttribute("data-agy-ssh-dev-envs", "1");
       sec.setAttribute("data-agy-own", "1");
-      sec.className = "agy-ssh-dev-envs-section";
+      sec.setAttribute("data-agy-env-sig", renderSig);
+      sec.className = "agy-ssh-dev-envs-section agy-env-picker-sections";
       stopPopoverDismiss(sec);
 
-      const hdr = document.createElement("div");
-      hdr.setAttribute("data-testid", "ssh-connect-host-group-label");
-      hdr.className = "agy-ssh-dev-envs-header px-2 pb-1 text-sm font-medium text-muted-foreground";
-      hdr.textContent = `Dev Environments (${envs.length})`;
-      sec.appendChild(hdr);
-
-      if (envs.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-ssh-dev-envs-empty";
-        empty.textContent = devEnvsState.loading ? "Loading envs..." : "No active envs";
-        sec.appendChild(empty);
-      } else {
-        for (const env of envs) {
-          const id = String(env?.id || "").trim();
-          if (!id) continue;
-          const sshHost = String(env?.sshHost || `hw-env-${id}`);
-          const row = document.createElement("div");
-          row.className = "agy-ssh-dev-envs-row";
-          const copyBtn = document.createElement("button");
-          copyBtn.type = "button";
-          copyBtn.className = "agy-ssh-dev-envs-copy";
-          copyBtn.textContent = `${sshHost}${env?.repo ? ` (${env.repo})` : ""}`;
-          copyBtn.title = `Copy: ssh ${sshHost}`;
-          copyBtn.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            void copyTextToClipboard(`ssh ${sshHost}`);
-            copyBtn.textContent = `Copied ssh ${sshHost}`;
-            setTimeout(() => {
-              if (copyBtn.isConnected) copyBtn.textContent = `${sshHost}${env?.repo ? ` (${env.repo})` : ""}`;
-            }, 1200);
-          });
-          row.appendChild(copyBtn);
-          if (env?.intUrl) {
-            const openBtn = document.createElement("button");
-            openBtn.type = "button";
-            openBtn.className = "agy-ssh-dev-envs-action-mini";
-            openBtn.textContent = "Open";
-            openBtn.title = String(env.intUrl);
-            openBtn.addEventListener("click", (ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              window.open?.(String(env.intUrl), "_blank", "noopener,noreferrer");
-            });
-            row.appendChild(openBtn);
-          }
-          const delBtn = document.createElement("button");
-          delBtn.type = "button";
-          delBtn.className = "agy-ssh-dev-envs-destroy";
-          delBtn.textContent = "x";
-          delBtn.title = `Destroy ${id}`;
-          delBtn.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            void destroyDevEnv(id).then(() => refreshOpenSshDropdownSections());
-          });
-          row.appendChild(delBtn);
-          sec.appendChild(row);
-        }
-      }
-
-      const quickRow = document.createElement("div");
-      quickRow.className = "agy-ssh-dev-envs-quick-row";
-      const sel = document.createElement("select");
-      sel.className = "agy-ssh-dev-envs-select";
-      sel.setAttribute("aria-label", "Select profile to provision");
-      if (profiles.length === 0) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = devEnvsState.loading ? "Loading..." : "No profiles";
-        sel.appendChild(opt);
-        sel.disabled = true;
-      } else {
-        for (const p of profiles) {
-          const slug = String(p?.slug || p?.name || p?.id || "").trim();
-          if (!slug) continue;
-          const opt = document.createElement("option");
-          opt.value = slug;
-          opt.textContent = slug;
-          sel.appendChild(opt);
-        }
-      }
-      const upBtn = document.createElement("button");
-      upBtn.type = "button";
-      upBtn.className = "agy-ssh-dev-envs-up-btn";
-      upBtn.textContent = "Up";
-      upBtn.disabled = profiles.length === 0;
-      upBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const slug = String(sel.value || "").trim();
-        if (!slug) return;
-        upBtn.disabled = true;
-        upBtn.textContent = "...";
-        void provisionDevEnv(slug).finally(() => {
-          refreshOpenSshDropdownSections();
-        });
+      buildHolywispEnvSections({
+        container: sec,
+        envs,
+        profiles,
+        loading: Boolean(devEnvsState.loading),
+        error: lastError,
+        includeManage: true,
+        includeSync: true,
       });
-      quickRow.appendChild(sel);
-      quickRow.appendChild(upBtn);
-      sec.appendChild(quickRow);
-
-      const actions = document.createElement("div");
-      actions.className = "agy-ssh-dev-envs-actions-inline";
-
-      const provBtn = document.createElement("button");
-      provBtn.type = "button";
-      provBtn.className = "agy-ssh-dev-envs-action";
-      provBtn.textContent = "Manage...";
-      provBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openDevEnvsModal();
-      });
-
-      const syncBtn = document.createElement("button");
-      syncBtn.type = "button";
-      syncBtn.className = "agy-ssh-dev-envs-action";
-      syncBtn.textContent = "Sync SSH";
-      syncBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        syncBtn.textContent = "Syncing...";
-        void syncDevEnvsSshConfig().finally(() => {
-          if (syncBtn.isConnected) syncBtn.textContent = "Synced";
-          setTimeout(() => {
-            if (syncBtn.isConnected) syncBtn.textContent = "Sync SSH";
-          }, 1200);
-        });
-      });
-
-      actions.appendChild(provBtn);
-      actions.appendChild(syncBtn);
-      sec.appendChild(actions);
 
       if (insertBeforeEl && insertBeforeEl.parentElement === targetContainer) {
         targetContainer.insertBefore(sec, insertBeforeEl);
@@ -15487,11 +15493,56 @@ const OPENCODE_LOGO_SVG =
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const appendSectionHeader = (label, sectionId, withBorder = false) => {
+          const hdr = document.createElement("div");
+          hdr.setAttribute("role", "presentation");
+          hdr.setAttribute("data-agy-kali-section", sectionId);
+          hdr.className =
+            "select-none px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground" +
+            (withBorder ? " mt-1 border-t border-border pt-1.5" : "");
+          hdr.textContent = label;
+          flyEl.appendChild(hdr);
+          return hdr;
+        };
+
+        // Antigravity native models stay available alongside AI Studio in their own section.
+        appendSectionHeader("Antigravity", "antigravity", false);
+        const antigravityKaliModels = [
+          { id: "gemini-4-neon-medium", label: "Gemini Neon", effort: "Medium", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-neon-low", label: "Gemini Neon", effort: "Low", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-helium-medium", label: "Gemini Helium", effort: "Medium", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-helium-low", label: "Gemini Helium", effort: "Low", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen", effort: "Medium", logo: GEMINI_LOGO_SVG },
+          { id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen", effort: "Low", logo: GEMINI_LOGO_SVG },
+          { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5", effort: "Medium", logo: CLAUDE_LOGO_SVG },
+          { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5", effort: "Low", logo: CLAUDE_LOGO_SVG },
+        ];
+        for (const nm of antigravityKaliModels) {
+          const baseVal = `native:${nm.id}`;
+          const targetId = `${persona.id}@${baseVal}`;
+          const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
+          const bRow = buildOptionRow(
+            targetId,
+            `${nm.label} (${nm.effort})`,
+            isBaseActive,
+            nm.logo,
+            isOrchestratorSubmenu,
+            flyEl,
+            nm.effort,
+            true,
+            { personaBaseModels: { [persona.id]: baseVal }, thinkingLevel: nm.effort.toLowerCase() },
+            { hideNewBadge: true }
+          );
+          flyEl.appendChild(bRow);
+        }
+
+        appendSectionHeader("AI Studio", "aistudio", true);
         const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));
         const aisLabelMap =
           typeof buildProviderModelLabelMap === "function"
             ? buildProviderModelLabelMap("aistudio", aisBaseModels)
             : new Map();
+        let renderedAisCount = 0;
         for (const m of aisBaseModels) {
           if (!m || !m.id) continue;
           const baseVal = `aistudio:${m.id}`;
@@ -15516,8 +15567,21 @@ const OPENCODE_LOGO_SVG =
             { hideNewBadge: true }
           );
           flyEl.appendChild(bRow);
+          renderedAisCount += 1;
         }
+        if (renderedAisCount === 0) {
+          const emptyAis = document.createElement("div");
+          emptyAis.setAttribute("role", "presentation");
+          emptyAis.setAttribute("data-agy-kali-empty", "aistudio");
+          emptyAis.className = "select-none px-2 py-1 text-compact text-muted-foreground opacity-70";
+          emptyAis.textContent = "Sign in to AI Studio in Settings";
+          flyEl.appendChild(emptyAis);
+        }
+
         const sortedMm = sortModelsForProvider("minimax", catalog);
+        if (sortedMm.length > 0) {
+          appendSectionHeader("MiniMax", "minimax", true);
+        }
         for (const m of sortedMm) {
           const baseVal = `minimax:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
@@ -15532,9 +15596,14 @@ const OPENCODE_LOGO_SVG =
           ["opencode", OPENCODE_LOGO_SVG],
           ["freebuff", FREEBUFF_LOGO_SVG],
         ];
+        let appendedOtherHeader = false;
         for (const [pid, pLogo] of flyoutProviders) {
           let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
           if (pModels.length === 0) continue;
+          if (!appendedOtherHeader) {
+            appendSectionHeader("Other Providers", "other", true);
+            appendedOtherHeader = true;
+          }
           const flyLabelMap =
             typeof buildProviderModelLabelMap === "function"
               ? buildProviderModelLabelMap(pid, pModels)

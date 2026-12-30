@@ -98,7 +98,7 @@ test("buildMainWorkerContextBlock lists roster names, roles, models, states, and
 test("buildMainWorkerContextBlock handles empty roster and empty input without throwing", () => {
   const emptyRoster = personaMod.buildMainWorkerContextBlock({ roster: [], messages: [], goal: "" });
   assert.ok(emptyRoster.includes("## Roster\n- (none)"));
-  assert.ok(emptyRoster.includes("## Board messages for Main Worker\n- (none)"));
+  assert.ok(emptyRoster.includes("## Board messages for primary worker\n- (none)"));
   assert.ok(emptyRoster.includes("- Goal: (none)"));
   assert.ok(emptyRoster.includes("- Repos: (none)"));
   assert.ok(emptyRoster.includes("- Relevant files: (none)"));
@@ -255,7 +255,7 @@ test("orchestrator persona prompt instructs prompting the main worker immediatel
   );
   assert.match(
     personaMod.KALI_NEON_ORCHESTRATOR_ADDENDUM,
-    /prompt the Main Worker immediately with the full <main_worker_context> block/i
+    /prompt the primary worker immediately with the full <main_worker_context> block/i
   );
   assert.match(
     personaMod.KALI_NEON_ORCHESTRATOR_ADDENDUM,

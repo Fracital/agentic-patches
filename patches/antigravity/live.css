@@ -9704,6 +9704,45 @@ html.agy-custom-theme-active[data-agy-theme] .agy-rmcp-card {
   outline: none;
 }
 
+.agy-env-picker-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 6px;
+}
+
+.agy-env-picker-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--agy-theme-fg-muted, var(--muted-foreground, rgba(255, 255, 255, 0.72)));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-env-picker-retry-btn {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border, var(--agy-theme-border, rgba(255, 255, 255, 0.18)));
+  background: transparent;
+  color: var(--agy-theme-fg, var(--foreground, #ffffff));
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.agy-env-picker-retry-btn:hover,
+.agy-env-picker-retry-btn:focus-visible {
+  background: color-mix(in srgb, var(--agy-theme-fg, #ffffff) 12%, transparent);
+  outline: none;
+}
+
 .agy-env-picker-chevron {
   flex: 0 0 14px;
   width: 14px;
@@ -9714,14 +9753,11 @@ html.agy-custom-theme-active[data-agy-theme] .agy-rmcp-card {
   opacity: 0.65;
 }
 
-/* SSH dropdown Dev Environments section */
+/* SSH dropdown Dev Environments section (unified with .agy-env-picker-* layout) */
 .agy-ssh-dev-envs-section {
-  border-top: 1px solid var(--border, var(--agy-theme-border, var(--agy-m3-border)));
-  margin-top: 4px;
-  padding-top: 6px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 1px;
 }
 
 .agy-ssh-dev-envs-header {

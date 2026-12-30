@@ -107,11 +107,30 @@ test("evaluateWorker detects all measurable slow and misbehaving signals while s
     { name: "coordinator", role: "Kali Neon", startedAtMs: now - 9_999_999, lastProgressAtMs: now - 9_999_999, toolCallCount: 0 },
     { conversationId: "conv-main", name: "Main Worker", role: "Main Worker", startedAtMs: now - 9_999_999, lastProgressAtMs: now - 9_999_999, toolCallCount: 0 },
     { conversationId: "conv-policer", name: "policer", role: "Policer", startedAtMs: now - 9_999_999, lastProgressAtMs: now - 9_999_999, toolCallCount: 0 },
+    { conversationId: "conv-auth-1", name: "auth-fixer", role: "Auth Token Fixer", isMainWorker: true, startedAtMs: now - 9_999_999, lastProgressAtMs: now - 9_999_999, toolCallCount: 0 },
+    { conversationId: "conv-auth-2", name: "ssh-auditor", role: "Sidebar SSH Auditor", isPrimaryWorker: true, startedAtMs: now - 9_999_999, lastProgressAtMs: now - 9_999_999, toolCallCount: 0 },
+    { conversationId: "conv-auth-3", name: "route-fixer", role: "Route Table Fixer", protected: true, startedAtMs: now - 9_999_999, lastProgressAtMs: now - 9_999_999, toolCallCount: 0 },
   ]) {
     const res = policer.evaluateWorker(protectedWorker, now, thresholds);
     assert.equal(res.action, "keep");
     assert.equal(res.protected, true);
   }
+
+  const protectedById = policer.evaluateWorker(
+    {
+      conversationId: "conv-auth-by-id",
+      name: "auth-token-fixer",
+      role: "Auth Token Fixer",
+      startedAtMs: now - 9_999_999,
+      lastProgressAtMs: now - 9_999_999,
+      toolCallCount: 0,
+    },
+    now,
+    thresholds,
+    { protectedIds: ["conv-auth-by-id"] }
+  );
+  assert.equal(protectedById.action, "keep");
+  assert.equal(protectedById.protected, true);
 
   // 1. Stale progress
   const stale = policer.evaluateWorker(

@@ -153,10 +153,25 @@ function isPolicerWorker(worker) {
   return tokens.some((t) => t === "policer" || t === "orchestrator-policer");
 }
 
-function isProtectedWorker(worker) {
+function isProtectedWorker(worker, opts = null) {
   if (!worker || typeof worker !== "object") return false;
-  if (worker.isCoordinator === true || worker.isMainWorker === true || worker.isPolicer === true || worker.protected === true) {
+  if (
+    worker.isCoordinator === true ||
+    worker.isMainWorker === true ||
+    worker.isPrimaryWorker === true ||
+    worker.isPolicer === true ||
+    worker.protected === true
+  ) {
     return true;
+  }
+  const rawProtectedIds = opts && typeof opts === "object" ? opts.protectedIds : null;
+  if (rawProtectedIds) {
+    const idSet =
+      rawProtectedIds instanceof Set
+        ? rawProtectedIds
+        : new Set(Array.isArray(rawProtectedIds) ? rawProtectedIds.map((x) => String(x || "").trim()).filter(Boolean) : []);
+    const candidateIds = [worker.conversationId, worker.id].map((x) => String(x || "").trim()).filter(Boolean);
+    if (candidateIds.some((cid) => idSet.has(cid))) return true;
   }
   const tokens = [
     normalizeToken(worker.name),
@@ -196,7 +211,7 @@ function buildPolicerBrief(opts = {}) {
     `  - maxIdleUnfinishedMs: ${thresholds.maxIdleUnfinishedMs} ms idle/waiting/stopped with task unfinished.`,
     `- Cut any failing worker immediately through the existing kill path: ${killPath}.`,
     "- Before cutting, record an audit reason with worker id, tripped signal, and measured vs threshold numbers.",
-    "- Never cut a worker that is progressing normally, and never cut the coordinator, the Main Worker, or yourself.",
+    "- Never cut a worker that is progressing normally, and never cut the coordinator, the primary worker (or any protected worker ID), or yourself.",
     `- After every cut, append one short entry immediately to ${workspaceRoot}/${AGENT_MISTAKES_LEDGER_FILENAME} with: Date (YYYY-MM-DD), What went wrong, Symptom, Root cause, Fix or rule, and Prevention. Never delete existing entries. If the ledger cannot be written (read-only workspace or permission error), report that in one line and keep working.`,
     `- Request or emit a replacement spawn for the cut task with the new prevention rule attached, staying within maxReplacementsPerTask=${limits.maxReplacementsPerTask} and maxTotalLiveWorkers=${limits.maxTotalLiveWorkers}. Inherit cut-worker context only when it is short (<= ${MAX_INHERITED_CONTEXT_CHARS} chars) and free of error/refusal loops.`,
     "",
@@ -350,7 +365,7 @@ function resolveTaskKey(worker) {
   return normalizeToken(worker?.role || worker?.name || worker?.conversationId || "task") || "task";
 }
 
-function evaluateWorker(worker, nowMs = Date.now(), thresholdOverrides = null) {
+function evaluateWorker(worker, nowMs = Date.now(), thresholdOverrides = null, opts = null) {
   const thresholds = resolvePolicerThresholds(thresholdOverrides);
   const w = worker && typeof worker === "object" ? worker : {};
   const workerId = cleanSingleLine(w.conversationId || w.id || w.name || "unknown-worker", 96) || "unknown-worker";
@@ -358,7 +373,7 @@ function evaluateWorker(worker, nowMs = Date.now(), thresholdOverrides = null) {
   const role = cleanSingleLine(w.role || "worker", 80) || "worker";
   const taskKey = resolveTaskKey(w);
 
-  if (isProtectedWorker(w)) {
+  if (isProtectedWorker(w, opts)) {
     return {
       action: "keep",
       protected: true,
@@ -957,8 +972,9 @@ function runPolicerSweep(state = {}, opts = {}) {
   const skippedReplacements = [];
   const toolCalls = [];
 
+  const protectedIds = opts.protectedIds ?? src.protectedIds ?? null;
   for (const worker of workers) {
-    const evalRes = evaluateWorker(worker, nowMs, thresholds);
+    const evalRes = evaluateWorker(worker, nowMs, thresholds, { protectedIds });
     evaluated.push(evalRes);
     if (evalRes.action !== "cut") continue;
 

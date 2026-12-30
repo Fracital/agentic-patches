@@ -58,7 +58,9 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.equal(neon.pickerHidden, false);
     assert.ok(neon.system.includes("BASE_EPSILON_PROMPT"));
     assert.ok(neon.system.includes("Kali Neon coordinator rules"));
-    assert.ok(neon.system.includes('Role "Main Worker"'));
+    assert.ok(neon.system.includes("concise, descriptive, task-specific Role"));
+    assert.ok(neon.system.includes('never use generic names like "Main Worker"'));
+    assert.ok(!neon.system.includes('Role "Main Worker"'));
     assert.ok(neon.system.includes("zero orchestrator guts"));
     assert.ok(neon.system.includes("verbatim"));
     assert.ok(neon.system.includes("master"));

@@ -191,12 +191,20 @@ const HOLYWISP_BIN =
   process.platform === "win32"
     ? process.env.HOLYWISP_BIN ||
       path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agentic-patches", "bin", "holywisp.exe")
-    : "/home/dev/.local/bin/holywisp";
+    : process.env.HOLYWISP_BIN ||
+      (() => {
+        const homeBin = path.join(os.homedir(), ".local", "bin", "holywisp");
+        if (fs.existsSync(homeBin)) return homeBin;
+        const legacyBin = "/home/dev/.local/bin/holywisp";
+        if (fs.existsSync(legacyBin)) return legacyBin;
+        return homeBin;
+      })();
 const HOLYWISP_SSH_CONFIG_PATH =
   process.platform === "win32"
     ? process.env.HOLYWISP_SSH_CONFIG_PATH ||
       path.join(os.homedir(), ".ssh", "config.d", "20-holywisp-envs.conf")
-    : "/home/dev/.ssh/config.d/20-holywisp-envs.conf";
+    : process.env.HOLYWISP_SSH_CONFIG_PATH ||
+      path.join(os.homedir(), ".ssh", "config.d", "20-holywisp-envs.conf");
 const HOLYWISP_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const HOLYWISP_ENVS_CACHE_TTL_MS = 5_000;
 const PROVIDERS_STATE_CACHE_TTL_MS = 2_000;

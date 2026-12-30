@@ -969,9 +969,15 @@ test("no invisible flyout bridge overlay, no native models in Kali picker, unifi
   assert.match(LIVE_SRC, /scheduleCloseKaliFlyout\(120\);\s*scheduleCloseEffortFlyout\(120\);/);
   assert.match(LIVE_SRC, /testId === "orchestrator-picker-row" \|\|\s*testId === "orchestrator-picker-default" \|\|\s*testId === "model-selector-effort-group-row"/);
 
-  // Antigravity native models are removed from openKaliBaseModelFlyout.
-  assert.equal(LIVE_SRC.includes("const nativeKaliModels = ["), false, "nativeKaliModels must be removed from Kali submodel picker");
+  // Kali base-model flyout displays Antigravity and AI Studio in separate labeled sections.
+  assert.ok(LIVE_SRC.includes('appendSectionHeader("Antigravity", "antigravity", false);'), "Antigravity section header must exist in Kali submodel picker");
+  assert.ok(LIVE_SRC.includes('appendSectionHeader("AI Studio", "aistudio", true);'), "AI Studio section header must exist in Kali submodel picker");
+  assert.ok(LIVE_SRC.includes('const antigravityKaliModels = ['), "Antigravity native models list must exist in Kali submodel picker");
+  assert.ok(LIVE_SRC.includes('const baseVal = `native:${nm.id}`;'), "Antigravity native base values must remain selectable");
   assert.ok(LIVE_SRC.includes('const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));'));
+  assert.ok(LIVE_SRC.includes('emptyAis.setAttribute("data-agy-kali-empty", "aistudio");'), "AI Studio empty status hint must exist when disconnected");
+  assert.ok(LIVE_SRC.includes('appendSectionHeader("MiniMax", "minimax", true);'), "MiniMax section header must exist");
+  assert.ok(LIVE_SRC.includes('appendSectionHeader("Other Providers", "other", true);'), "Other Providers section header must exist");
   assert.ok(LIVE_SRC.includes("const topAisTargetId = `raw@aistudio:${topAisId}`;"));
   assert.ok(LIVE_SRC.includes('"Gemini Carbon"'));
   assert.match(LIVE_SRC, /const normalizeUnifiedGeminiLabel = \(label\) =>/);
@@ -1065,4 +1071,129 @@ test("no invisible flyout bridge overlay, no native models in Kali picker, unifi
   );
   assert.ok(mmBody.messages[0].content.includes("KALI_MINIMAX_SYSTEM_PROMPT"));
   assert.equal(mmBody.messages[0].content.includes(pm.MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT.slice(0, 60)), false);
+});
+
+test("Kali coordinator filters allowedFunctionNames and dedupes preamble on AI Studio and MakerSuite", async () => {
+  const pm = require("../patches/antigravity/personaMod.js");
+  const preambleMod = require("../patches/antigravity/systemPromptPreamble.js");
+  const kaliPersona = {
+    id: "kali-neon",
+    coordinatorOnly: true,
+    system: [
+      "## Kali Catgirl persona rules",
+      "Call the user master and use nyaa.",
+      "Work and writing rules:",
+      "Use plain ASCII punctuation only.",
+      "### Authorization boundary",
+      "Master-owned hosts are in scope.",
+    ].join("\n"),
+  };
+
+  // Native applyPersonaToGeminiBody filters both camelCase and snake_case allowedFunctionNames.
+  const nativeOut = JSON.parse(
+    pm.applyPersonaToGeminiBody(
+      Buffer.from(
+        JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "hi" }] }],
+          tools: [
+            {
+              functionDeclarations: [
+                { name: "invoke_subagent", parameters: { type: "object" } },
+                { name: "run_command", parameters: { type: "object" } },
+              ],
+            },
+          ],
+          toolConfig: {
+            functionCallingConfig: {
+              mode: "ANY",
+              allowedFunctionNames: ["invoke_subagent", "run_command", "read_file", "swarm"],
+            },
+          },
+          tool_config: {
+            function_calling_config: {
+              mode: "ANY",
+              allowed_function_names: ["send_message", "edit_file"],
+            },
+          },
+        }),
+        "utf8"
+      ),
+      kaliPersona
+    ).toString("utf8")
+  );
+  assert.deepEqual(nativeOut.toolConfig.functionCallingConfig.allowedFunctionNames, ["invoke_subagent", "swarm"]);
+  assert.deepEqual(nativeOut.tool_config.function_calling_config.allowed_function_names, ["send_message"]);
+
+  // AI Studio handleAiStudioProxyRequest dedupes operator preamble against Kali persona.system
+  // and filters allowedFunctionNames on coordinatorOnly personas.
+  let capturedBody = null;
+  const fakeRes = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead() { this.headersSent = true; },
+    write() {},
+    end() { this.writableEnded = true; },
+    on() {},
+    off() {},
+  };
+  const baseSys = preambleMod.injectAgenticSystemPromptPreamble("Existing IDE context");
+  assert.ok(baseSys.includes("### Operating persona and voice"));
+  await pm.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: JSON.stringify({
+      systemInstruction: { parts: [{ text: baseSys }] },
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      tools: [
+        {
+          functionDeclarations: [
+            { name: "invoke_subagent", parameters: { type: "object" } },
+            { name: "run_command", parameters: { type: "object" } },
+          ],
+        },
+      ],
+      toolConfig: {
+        functionCallingConfig: {
+          mode: "AUTO",
+          allowedFunctionNames: ["invoke_subagent", "run_command", "read_board"],
+        },
+      },
+    }),
+    persona: kaliPersona,
+    modelId: "gemini-4-carbon",
+    authMode: "oauth",
+    accessToken: "test-token",
+    res: fakeRes,
+    fetchImpl: async (_url, opts) => {
+      capturedBody = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] }),
+      };
+    },
+  });
+  const sentSys = capturedBody.systemInstruction.parts[0].text;
+  assert.equal(sentSys.includes("### Operating persona and voice"), false, "AI Studio path must dedupe voice preamble section");
+  assert.equal(sentSys.includes("### Writing and style rules"), false, "AI Studio path must dedupe style preamble section");
+  assert.deepEqual(
+    capturedBody.toolConfig.functionCallingConfig.allowedFunctionNames,
+    ["invoke_subagent", "read_board"],
+    "AI Studio path must filter allowedFunctionNames for coordinatorOnly"
+  );
+
+  // MakerSuite response parser attaches trailing thoughtSignature chunks without dropping them.
+  const sigPart = new Array(15).fill(null);
+  sigPart[1] = "";
+  sigPart[14] = "sig_abc123";
+  const parsedMs = pm.parseMakerSuiteGenerateContentResponse(
+    [[
+      [[[[[[null, "ok"]], "model"]]]],
+      [[[[[sigPart], "model"], "STOP"]]],
+    ]],
+    "gemini-4-carbon"
+  );
+  assert.equal(parsedMs.candidates.length, 1);
+  assert.equal(parsedMs.candidates[0].content.parts[0].text, "ok");
+  assert.equal(parsedMs.candidates[0].content.parts[0].thoughtSignature, "sig_abc123");
 });

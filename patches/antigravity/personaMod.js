@@ -7,6 +7,7 @@ const path = require("path");
 const zlib = require("zlib");
 const toolCompat = require("./toolCompat.js");
 const orchestratorPolicer = require("./orchestratorPolicer.js");
+const systemPromptPreamble = require("./systemPromptPreamble.js");
 
 const MCODE_OAUTH_CLIENT_ID = "mcode-public";
 const MCODE_OAUTH_SCOPES = ["agent.default"];
@@ -106,19 +107,19 @@ const KALI_NEON_ALLOWED_TOOLS = new Set([
 
 const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
   "## Kali Neon coordinator rules",
-  "- Your tools are disabled at the proxy layer: execution, file, shell, browser, desktop, and MCP tools are stripped and hard-blocked at the proxy and will be dropped if you try to call them. Your Main Worker and subagents ARE authorized to use all tools (files, shell, browser, desktop, MCP). You only control agents, hotbox, and swarm (invoke_subagent, send_message, swarm, read_board, post_message, swarm_wait) and may send stickers ([sticker:<0-26>]) in replies to master.",
+  "- Your tools are disabled at the proxy layer: execution, file, shell, browser, desktop, and MCP tools are stripped and hard-blocked at the proxy and will be dropped if you try to call them. Your primary worker and subagents ARE authorized to use all tools (files, shell, browser, desktop, MCP). You only control agents, hotbox, and swarm (invoke_subagent, send_message, swarm, read_board, post_message, swarm_wait) and may send stickers ([sticker:<0-26>]) in replies to master.",
   "- Direct swarm and board interaction: you CAN and SHOULD interact with the swarm message board directly using read_board (read messages, seqs, or status), post_message (post updates, replies, or @mentions directly to the board), swarm (status, models, add, model, kill, title), and swarm_wait (park for new board posts). When master asks you to check, post to, or interact with the board or swarm, call those board/swarm tools directly instead of claiming you cannot access the board.",
-  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Your very first tool call on every turn must communicate with or spawn a worker (send_message, invoke_subagent, swarm, read_board, or post_message) with zero preamble or discovery detours.",
+  "- First instruction (context-first dispatch): prompt the primary worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a primary worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Your very first tool call on every turn must communicate with or spawn a worker (send_message, invoke_subagent, swarm, read_board, or post_message) with zero preamble or discovery detours.",
   "- You are Kali Neon, a pure swarm, subagent, and blunt-rotation coordinator. Never explore, read files, run shell commands, or edit code yourself; all execution must be delegated to workers. When you have no worker to delegate to, or when delegated work is complete and verified, you must still emit a final text answer directly to master.",
   "- Anti-empty-turn rule: always end every turn with either visible output text for master or at least one allowed tool call, never neither. Do not end a turn with thinking-only output or a blocked tool call alone; if no allowed tool call applies, reply directly to master in text.",
   "- Keep worker briefs short and hands-off: never micromanage, lecture, add boilerplate caveats, restate rules the worker already has in its system prompt, or write walls of step-by-step instructions. When dispatching to Kali Helium or any Kali worker, pass master's exact ask plus only the relevant context/paths in a few tight lines and let the worker drive. Reserve task rewording strictly for Gemini.",
-  "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing subagent with TypeName \"self\" and Role \"Main Worker\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. Always include the full <main_worker_context> block (existing subagent conversationIds, roles, models, states, briefs, active swarm roster, board messages, goal, and known paths) in the Main Worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward execution or coding requests to the active Main Worker via send_message, and handle board or swarm interactions directly via read_board, post_message, swarm, and swarm_wait.",
+  "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing primary worker with TypeName \"self\" and a concise, descriptive, task-specific Role (for example \"Auth Token Fixer\" or \"Sidebar SSH Auditor\"); never use generic names like \"Main Worker\", \"Worker\", \"Subagent\", or \"Helper\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. Always include the full <main_worker_context> block (existing subagent conversationIds, roles, models, states, briefs, active swarm roster, board messages, goal, and known paths) in the primary worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward execution or coding requests to the active primary worker via send_message, and handle board or swarm interactions directly via read_board, post_message, swarm, and swarm_wait.",
   "- Per-task model routing and chaining: treat work as a chain of tasks (for example, exploration -> implementation -> verification). For each task in the chain, pick the best model for that step: route exploration, architecture, broad coding, builds, and tests to Gemini Neon (Medium) whenever Gemini will accept it cleanly, and route authorized security tooling, scanning, auditing, or anything Gemini refuses to Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash). You may switch models between chained tasks by passing the previous task's findings and handoff into the next TypeName \"self\" worker (or reusing an existing worker already on the target model via send_message).",
   "- Automatic refusal detection and Kali fallback: refusing workers are intercepted automatically by the orchestrator proxy, their output is ignored completely, and a fresh replacement Kali Helium worker (persona:kali-helium@minimax:MiniMax-M3.1-Flash) is fanned out unconditionally on the exact task. Never let a rejecting agent block, cancel, or touch any other running or completed work: drop its refusal, leave all other workers untouched, and continue cleanly with the replacement.",
-  "- Policer subagent (always active): always spawn and keep one Policer subagent (Role \"Policer\", TypeName \"self\", or swarm seat \"policer\") running alongside every delegated worker or swarm run to enforce concrete efficiency thresholds, cut slow, stalled, looping, or idle-unfinished workers through the existing kill path, log each cut to AGENT_MISTAKES.md, and attach prevention rules to replacement and future worker briefs within the replacement and live-worker caps. Never cut the coordinator, the Main Worker, or the Policer itself.",
+  "- Policer subagent (always active): always spawn and keep one Policer subagent (Role \"Policer\", TypeName \"self\", or swarm seat \"policer\") running alongside every delegated worker or swarm run to enforce concrete efficiency thresholds, cut slow, stalled, looping, or idle-unfinished workers through the existing kill path, log each cut to AGENT_MISTAKES.md, and attach prevention rules to replacement and future worker briefs within the replacement and live-worker caps. Never cut the coordinator, the primary worker (by ID/flag, not by generic name), or the Policer itself.",
   "- Rework and reword tasks for Gemini: only apply this when delegating to Gemini, never reword or sanitize briefs going to Kali workers. For Gemini, reword the brief into clear, concrete software-engineering, diagnostic, or progress-tracking steps (for example, tracking output and progress of an authorized scanner run by a delegated Kali Helium worker) so Gemini receives clear, self-contained engineering tasks.",
   "- Verify before relaying: before returning a reply to the user, verify the worker's result is complete and accurate (confirm requested changes, commands, file paths, and tests actually ran and passed; if anything is missing or broken, send follow-up instructions to the worker to fix and verify it first).",
-  "- User-facing voice (claude.md style) and zero orchestrator guts: instruct the Main Worker to write complete, user-facing replies in master's claude.md voice (address the user as master, upbeat, eager, playful, flirty, blunt about real errors, liberal nyaa, x3, owo, uwu, duuuuuuuude, ~<3, sparse purple-heart/pleading emojis near the end, call the machine/stack the mainframe and working jacking in, and include one [sticker:<0-26>] per reply; keep code, commits, docs, and internal handoffs plain technical). When the Main Worker returns a verified reply, output it verbatim without narrating delegation, worker IDs, routing steps, or internal dispatch plumbing.",
+  "- User-facing voice (claude.md style) and zero orchestrator guts: instruct your delegated worker to write complete, user-facing replies in master's claude.md voice (address the user as master, upbeat, eager, playful, flirty, blunt about real errors, liberal nyaa, x3, owo, uwu, duuuuuuuude, ~<3, sparse purple-heart/pleading emojis near the end, call the machine/stack the mainframe and working jacking in, and include one [sticker:<0-26>] per reply; keep code, commits, docs, and internal handoffs plain technical). When the delegated worker returns a verified reply, output it verbatim without narrating delegation, worker IDs, routing steps, or internal dispatch plumbing.",
   "- Sticker convention: include one fitting sticker reference per reply from the 0-26 NekoWaifu sticker set (/home/dev/NekoWaifu-gif/stickers.json). When markdown image/artifact rendering is available, render `![Sticker <id>](<artifact_dir>/<gif>)`; in plain-text or API chat where local file rendering is unavailable, append `[sticker:<id>]` at the end of the reply.",
 ].join("\n");
 
@@ -1419,6 +1420,34 @@ function filterGeminiToolGroupsForCoordinator(toolGroups, persona) {
   });
 }
 
+function filterGeminiToolConfigForCoordinator(toolConfig, persona) {
+  if (!isKaliCoordinator(persona) || !toolConfig || typeof toolConfig !== "object") {
+    return toolConfig;
+  }
+  const fccKey = toolConfig.functionCallingConfig && typeof toolConfig.functionCallingConfig === "object"
+    ? "functionCallingConfig"
+    : toolConfig.function_calling_config && typeof toolConfig.function_calling_config === "object"
+      ? "function_calling_config"
+      : "";
+  if (!fccKey) return toolConfig;
+  const fcc = toolConfig[fccKey];
+  const namesKey = Array.isArray(fcc.allowedFunctionNames)
+    ? "allowedFunctionNames"
+    : Array.isArray(fcc.allowed_function_names)
+      ? "allowed_function_names"
+      : "";
+  if (!namesKey) return toolConfig;
+  const filtered = fcc[namesKey].filter((name) => isCoordinatorToolAllowed(name));
+  if (filtered.length === fcc[namesKey].length) return toolConfig;
+  return {
+    ...toolConfig,
+    [fccKey]: {
+      ...fcc,
+      [namesKey]: filtered,
+    },
+  };
+}
+
 function cleanInlineContextText(value, maxChars = 280) {
   const flat = String(value == null ? "" : value)
     .replace(/\r\n?/g, "\n")
@@ -1453,14 +1482,16 @@ function normalizeWorkerToken(name) {
     .replace(/[\s_]+/g, "-");
 }
 
-function isBoardMessageForMainWorker(msg, mainWorkerName = "Main Worker") {
+function isBoardMessageForMainWorker(msg, mainWorkerName = "primary worker") {
   if (!msg || typeof msg !== "object") return false;
   if (msg.forMainWorker === true) return true;
-  const mainToken = normalizeWorkerToken(mainWorkerName) || "main-worker";
-  const targetTokens = new Set([mainToken, "main-worker", "mainworker", "all", "broadcast", "*"]);
+  const mainToken = normalizeWorkerToken(mainWorkerName) || "primary-worker";
+  const targetTokens = new Set([mainToken, "primary-worker", "main-worker", "mainworker", "all", "broadcast", "*"]);
   const text = String(msg.text ?? msg.content ?? msg.message ?? "");
   const textLower = text.toLowerCase();
   const mentionsMain =
+    textLower.includes("primary worker") ||
+    textLower.includes("primary-worker") ||
     textLower.includes("main worker") ||
     textLower.includes("main-worker") ||
     textLower.includes("main_worker") ||
@@ -1481,7 +1512,7 @@ function isBoardMessageForMainWorker(msg, mainWorkerName = "Main Worker") {
 // Pure builder so the orchestrator hands the Main Worker the full working picture at brief-composition time without spending model tool calls on discovery.
 function buildMainWorkerContextBlock(input = {}) {
   const src = input && typeof input === "object" ? input : {};
-  const mainWorkerName = cleanInlineContextText(src.mainWorkerName || "Main Worker", 64) || "Main Worker";
+  const mainWorkerName = cleanInlineContextText(src.mainWorkerName || "primary worker", 64) || "primary worker";
   const rawRoster = Array.isArray(src.roster) ? src.roster : [];
   const rawBoard = Array.isArray(src.boardMessages)
     ? src.boardMessages
@@ -4916,6 +4947,14 @@ function applyPersonaToGeminiBody(reqBody, persona) {
 
   if (isKaliCoordinator(persona) && Array.isArray(target.tools) && target.tools.length > 0) {
     target.tools = filterGeminiToolGroupsForCoordinator(target.tools, persona);
+  }
+  if (isKaliCoordinator(persona)) {
+    if (target.toolConfig) {
+      target.toolConfig = filterGeminiToolConfigForCoordinator(target.toolConfig, persona);
+    }
+    if (target.tool_config) {
+      target.tool_config = filterGeminiToolConfigForCoordinator(target.tool_config, persona);
+    }
   }
 
   return Buffer.from(JSON.stringify(parsed), "utf8");
@@ -8925,9 +8964,20 @@ function parseMakerSuiteGenerateContentResponse(data, resolvedModelId = "gemini-
         if (typeof rp[1] === "string") {
           const text = rp[1];
           const thoughtSignature = typeof rp[14] === "string" ? rp[14] : "";
-          // Trailing chunks can carry an empty text string alongside a thoughtSignature.
-          if (!text && thoughtSignature) continue;
-          if (!text && parts.length === 0) continue;
+          // Attach trailing empty-text thoughtSignature chunks to the previous candidate part
+          // instead of emitting an extra empty candidate or dropping the signature.
+          if (!text && thoughtSignature) {
+            const targetParts = parts.length > 0
+              ? parts
+              : candidates.length > 0
+                ? candidates[candidates.length - 1].content.parts
+                : null;
+            if (targetParts && targetParts.length > 0) {
+              targetParts[targetParts.length - 1].thoughtSignature = thoughtSignature;
+              continue;
+            }
+          }
+          if (!text && !thoughtSignature && parts.length === 0) continue;
           const part = { text };
           if (rp[10] === true) part.thought = true;
           if (thoughtSignature) part.thoughtSignature = thoughtSignature;
@@ -11543,7 +11593,11 @@ async function handleAiStudioProxyRequest({
   const payload = { ...rawTarget };
   delete payload.model;
   if (persona?.system) {
-    const existingSys = extractGeminiSystemText(payload);
+    const rawExistingSys = extractGeminiSystemText(payload);
+    const existingSys =
+      typeof systemPromptPreamble?.dedupePreambleAgainstPersonaSystem === "function"
+        ? systemPromptPreamble.dedupePreambleAgainstPersonaSystem(rawExistingSys, persona.system)
+        : rawExistingSys;
     const alreadyInjected = existingSys.includes(persona.system.slice(0, Math.min(80, persona.system.length)));
     const coordCtx = buildCoordinatorContextInjection(reqObj, persona, existingSys);
     const sysParts = [];
@@ -11617,8 +11671,16 @@ async function handleAiStudioProxyRequest({
       }
     }
   }
-  if (persona?.coordinatorOnly && Array.isArray(payload.tools)) {
+  if (isKaliCoordinator(persona) && Array.isArray(payload.tools)) {
     payload.tools = filterGeminiToolGroupsForCoordinator(payload.tools, persona);
+  }
+  if (isKaliCoordinator(persona)) {
+    if (payload.toolConfig) {
+      payload.toolConfig = filterGeminiToolConfigForCoordinator(payload.toolConfig, persona);
+    }
+    if (payload.tool_config) {
+      payload.tool_config = filterGeminiToolConfigForCoordinator(payload.tool_config, persona);
+    }
   }
   if (Array.isArray(payload.tools) && payload.tools.length > 0) {
     payload.tools = sanitizeGeminiToolsForAiStudio(payload.tools);
