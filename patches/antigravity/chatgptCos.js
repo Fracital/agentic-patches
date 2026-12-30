@@ -9,7 +9,22 @@ const path = require("path");
 const toolCompat = require("./toolCompat.js");
 
 const CHROME_USER_AGENT =
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+
+const BRAVE_CLIENT_HINT_HEADERS = Object.freeze({
+  "sec-ch-ua": '"Brave";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
+  "sec-ch-ua-full-version-list": '"Brave";v="159.0.0.0", "Not/A)Brand";v="8.0.0.0", "Chromium";v="159.0.0.0"',
+  "sec-ch-ua-mobile": "?0",
+  "sec-ch-ua-platform": '"Linux"',
+  "sec-ch-ua-platform-version": '""',
+  "sec-ch-ua-arch": '"x86"',
+  "sec-ch-ua-bitness": '"64"',
+  "sec-ch-ua-model": '""',
+  "sec-fetch-site": "same-origin",
+  "sec-fetch-mode": "cors",
+  "sec-fetch-dest": "empty",
+  "Accept-Language": "en-US,en;q=0.9",
+});
 
 const CHATGPT_MODELS_URL = "https://chatgpt.com/backend-api/models";
 const CHATGPT_AUTH_SESSION_URL = "https://chatgpt.com/api/auth/session";
@@ -559,6 +574,7 @@ async function fetchChatGptAuthSession(cookieHeader, opts = {}) {
       headers: {
         Cookie: cookieHeader,
         "User-Agent": CHROME_USER_AGENT,
+        ...BRAVE_CLIENT_HINT_HEADERS,
         Accept: "application/json",
         Origin: "https://chatgpt.com",
         Referer: "https://chatgpt.com/",
@@ -610,6 +626,7 @@ async function fetchChatGptModels(session, opts = {}) {
     const headers = {
       Accept: "application/json",
       "User-Agent": CHROME_USER_AGENT,
+      ...BRAVE_CLIENT_HINT_HEADERS,
       Origin: "https://chatgpt.com",
       Referer: "https://chatgpt.com/",
       "oai-device-id": session.oaiDeviceId || crypto.randomUUID(),
@@ -820,6 +837,7 @@ async function fetchChatGptWebUsage(session, opts = {}) {
     const headers = {
       Accept: "application/json",
       "User-Agent": CHROME_USER_AGENT,
+      ...BRAVE_CLIENT_HINT_HEADERS,
       Origin: "https://chatgpt.com",
       Referer: "https://chatgpt.com/",
       "oai-device-id": session.oaiDeviceId || crypto.randomUUID(),
@@ -1027,6 +1045,7 @@ async function fetchChatGptSentinelHeaders(accessToken, cookieHeader, oaiDid) {
           "oai-device-id": oaiDid,
           "oai-language": "en-US",
           "User-Agent": CHROME_USER_AGENT,
+          ...BRAVE_CLIENT_HINT_HEADERS,
           Origin: "https://chatgpt.com",
           Referer: "https://chatgpt.com/",
         },
@@ -2167,6 +2186,7 @@ async function handleChatGptProxyRequest({
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...(cookieHeader ? { Cookie: cookieHeader } : {}),
             "User-Agent": CHROME_USER_AGENT,
+            ...BRAVE_CLIENT_HINT_HEADERS,
             Origin: "https://chatgpt.com",
             Referer: "https://chatgpt.com/",
             ...sentinelHeaders,
