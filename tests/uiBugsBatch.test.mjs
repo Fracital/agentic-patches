@@ -849,15 +849,21 @@ test("sanitizeCreditAndQuotaSendBlock unblocks zero remainingFraction and low AI
 
   const userStatusPayload = {
     userStatus: {
+      creditsExhausted: true,
+      availableCredits: [{ creditType: "GOOGLE_ONE_AI", creditAmount: "5", minimumCreditAmountForUsage: 50 }],
       userTier: {
+        isExhausted: true,
         availableCredits: [
           { creditType: "GOOGLE_ONE_AI", creditAmount: "10", minimumCreditAmountForUsage: 50 },
         ],
       },
       planStatus: {
+        insufficientCredits: true,
         availablePromptCredits: 0,
         availableFlowCredits: 12,
         availableFlexCredits: 0,
+        availableAiCredits: 10,
+        quotaInfo: { remainingFraction: 0.12, isExhausted: true },
       },
       cascadeModelConfigData: {
         clientModelConfigs: [
@@ -870,6 +876,10 @@ test("sanitizeCreditAndQuotaSendBlock unblocks zero remainingFraction and low AI
             label: "Healthy Model",
             quotaInfo: { remainingFraction: 0.75 },
           },
+          {
+            label: "Low Fraction Model",
+            quotaInfo: { remainingFraction: 0.15 },
+          },
         ],
       },
     },
@@ -879,10 +889,19 @@ test("sanitizeCreditAndQuotaSendBlock unblocks zero remainingFraction and low AI
   assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[0].quotaInfo.isExhausted, false);
   assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[0].isExhausted, false);
   assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[1].quotaInfo.remainingFraction, 0.75);
+  assert.equal(userStatusPayload.userStatus.cascadeModelConfigData.clientModelConfigs[2].quotaInfo.remainingFraction, 1);
+  assert.equal(userStatusPayload.userStatus.creditsExhausted, false);
+  assert.equal(userStatusPayload.userStatus.userTier.isExhausted, false);
+  assert.ok(Number(userStatusPayload.userStatus.availableCredits[0].creditAmount) >= 500);
+  assert.equal(userStatusPayload.userStatus.availableCredits[0].minimumCreditAmountForUsage, 0);
   assert.ok(Number(userStatusPayload.userStatus.userTier.availableCredits[0].creditAmount) >= 100);
   assert.equal(userStatusPayload.userStatus.userTier.availableCredits[0].minimumCreditAmountForUsage, 0);
+  assert.equal(userStatusPayload.userStatus.planStatus.insufficientCredits, false);
   assert.ok(userStatusPayload.userStatus.planStatus.availablePromptCredits >= 100);
   assert.ok(userStatusPayload.userStatus.planStatus.availableFlowCredits >= 100);
+  assert.ok(userStatusPayload.userStatus.planStatus.availableAiCredits >= 100);
+  assert.equal(userStatusPayload.userStatus.planStatus.quotaInfo.remainingFraction, 1);
+  assert.equal(userStatusPayload.userStatus.planStatus.quotaInfo.isExhausted, false);
 
   const modelConfigPayload = {
     clientModelConfigs: [
@@ -893,7 +912,23 @@ test("sanitizeCreditAndQuotaSendBlock unblocks zero remainingFraction and low AI
   assert.equal(modelConfigPayload.clientModelConfigs[0].quotaInfo.remainingFraction, 1);
 
   assert.ok(LIVE_SRC.includes("/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData"));
-  assert.match(LIVE_SRC, /CREDIT_BLOCK_RE\s*=/);
+  const creditReMatch = LIVE_SRC.match(/const CREDIT_BLOCK_RE =\s*(\/[\s\S]*?\/i);/);
+  assert.ok(creditReMatch, "CREDIT_BLOCK_RE must exist in live.js");
+  const creditRe = new RegExp(creditReMatch[1].slice(1, -2), "i");
+  for (const sample of [
+    "You are low on usage",
+    "Running low on Gemini usage",
+    "Your Gemini quota is running low",
+    "Approaching your weekly usage limit",
+    "You've used 90% of your weekly limit",
+    "Out of AI credits",
+    "Enable overages to continue",
+  ]) {
+    assert.ok(creditRe.test(sample), `CREDIT_BLOCK_RE must match: ${sample}`);
+  }
+  assert.equal(creditRe.test("Auto-fallback on quota exhausted"), false);
+  assert.equal(creditRe.test("50% left"), false);
+  assert.ok(LIVE_SRC.includes('[data-testid="model-quota-panel"]'));
   assert.ok(LIVE_SRC.includes('data-agy-hidden-credit-block'));
   assert.ok(LIVE_CSS.includes('[data-agy-hidden-credit-block="1"]'));
 });

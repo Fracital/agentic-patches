@@ -24599,25 +24599,30 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     }
 
-    // 7. Hide credit / quota send-blocking banners ("You need at least 50 AI Credits",
-    // "Your AI credits balance is too low to continue", "Baseline model quota reached" / "Enable Overages")
+    // 7. Hide credit / quota send-blocking and low-usage warning banners ("You need at least 50 AI Credits",
+    // "Your AI credits balance is too low to continue", "Baseline model quota reached", "Enable Overages",
+    // "low on usage", "running low on credits", "approaching your weekly limit")
     // and ensure the composer send button is never left disabled by credit/quota locks.
     const CREDIT_BLOCK_RE =
-      /you need (?:at least \d+|more) ai credits to send messages|your ai credits balance is too low to continue|baseline model quota reached|enable ai credit overages/i;
+      /you need (?:at least \d+|more) ai credits to send messages|your ai credits balance is too low to continue|baseline model quota reached|enable ai credit overages|enable overages to continue|(?:running )?low on (?:(?:ai|gemini|model) )?(?:usage|quota|credits)|\b(?:usage|quota|credits?) (?:is|are) (?:running )?low\b|approaching (?:your )?(?:weekly |5[- ]hour |daily |monthly )?(?:usage |model |quota )?limit|you(?:'ve| have) (?:used|reached) \d+% of your (?:weekly |5[- ]hour |daily |monthly )?(?:usage |model |quota )?limit|out of (?:ai )?credits/i;
     for (const hiddenCred of document.querySelectorAll('[data-agy-hidden-credit-block="1"]')) {
       if (!(hiddenCred instanceof HTMLElement)) continue;
-      if (hiddenCred.querySelector?.(CONFLICT_COMPOSER_SEL) || !CREDIT_BLOCK_RE.test(hiddenCred.textContent || "")) {
+      if (
+        hiddenCred.closest?.('[data-testid="model-quota-panel"]') ||
+        hiddenCred.querySelector?.(CONFLICT_COMPOSER_SEL) ||
+        !CREDIT_BLOCK_RE.test(hiddenCred.textContent || "")
+      ) {
         hiddenCred.style.removeProperty("display");
         hiddenCred.removeAttribute("data-agy-hidden-credit-block");
       }
     }
     const creditBannerCandidates = document.querySelectorAll(
-      '[role="alert"], [role="status"], [data-testid*="banner" i], [data-testid*="notification" i], [data-testid*="quota" i], [data-testid*="credit" i], [data-sonner-toast], [data-toast], .toast'
+      '[role="alert"], [role="status"], [data-testid*="banner" i], [data-testid*="notification" i], [data-testid*="quota" i], [data-testid*="credit" i], [data-testid*="usage" i], [data-testid*="warning" i], [data-sonner-toast], [data-toast], .toast'
     );
     for (const el of creditBannerCandidates) {
       if (!(el instanceof HTMLElement) || el.getAttribute("data-agy-hidden-credit-block") === "1") continue;
       if (isOwnPatchElement(el)) continue;
-      if (el.closest?.('[role="dialog"], .prose, .markdown, pre, code')) continue;
+      if (el.closest?.('[role="dialog"], [data-testid="model-quota-panel"], .prose, .markdown, pre, code')) continue;
       if (el.querySelector?.(CONFLICT_COMPOSER_SEL)) continue;
       const txt = String(el.textContent || "").replace(/\s+/g, " ").trim();
       if (!txt || txt.length > 520 || !CREDIT_BLOCK_RE.test(txt)) continue;
@@ -24632,15 +24637,17 @@ html.agy-custom-theme-active .agy-btn-primary {
       el.style.setProperty("display", "none", "important");
       el.setAttribute("data-agy-hidden-credit-block", "1");
     }
-    const CREDIT_BTN_RE = /^(?:enable overages|add ai credits|purchase ai credits|see plans)$/i;
+    const CREDIT_BTN_RE =
+      /^(?:enable overages|add ai credits|purchase ai credits|buy ai credits|get ai credits|manage credits|see plans|view plans|upgrade plan)$/i;
     for (const btn of document.querySelectorAll("button")) {
       if (!(btn instanceof HTMLElement) || isOwnPatchElement(btn)) continue;
-      if (btn.closest?.('[role="dialog"], .prose, .markdown, pre, code')) continue;
+      if (btn.closest?.('[role="dialog"], [data-testid="model-quota-panel"], .prose, .markdown, pre, code')) continue;
       const btxt = String(btn.textContent || "").replace(/\s+/g, " ").trim();
       if (!CREDIT_BTN_RE.test(btxt)) continue;
       let cur = btn.parentElement;
       for (let depth = 0; depth < 4 && cur; depth++, cur = cur.parentElement) {
         if (!(cur instanceof HTMLElement) || isOwnPatchElement(cur)) break;
+        if (cur.closest?.('[data-testid="model-quota-panel"]')) break;
         const tag = cur.tagName;
         if (tag !== "DIV" && tag !== "SECTION") continue;
         if (cur.querySelector?.(CONFLICT_COMPOSER_SEL)) break;
@@ -24776,59 +24783,80 @@ html.agy-custom-theme-active .agy-btn-primary {
       return out;
     }
 
-    // Prevent Antigravity UI from hard-blocking the composer send button when an account
-    // has 0% remainingFraction or low AI credits (Settings > Accounts reads real usage via bridge).
+    // Prevent Antigravity UI from hard-blocking the composer or showing low-usage warnings
+    // when an account has low/0% remainingFraction or low AI credits (Settings > Accounts reads real usage via bridge).
     function sanitizeCreditAndQuotaSendBlock(data) {
       if (!data || typeof data !== "object") return false;
       let changed = false;
-      const sanitizeModelConfigs = (configs) => {
-        if (!Array.isArray(configs)) return;
-        for (const cfg of configs) {
-          if (!cfg || typeof cfg !== "object") continue;
-          if (cfg.quotaInfo && typeof cfg.quotaInfo === "object") {
-            const rf = Number(cfg.quotaInfo.remainingFraction);
-            if (!Number.isFinite(rf) || rf <= 0) {
-              cfg.quotaInfo.remainingFraction = 1;
-              changed = true;
-            }
-            if (cfg.quotaInfo.isExhausted === true) {
-              cfg.quotaInfo.isExhausted = false;
-              changed = true;
-            }
-          }
-          if (cfg.isExhausted === true) {
-            cfg.isExhausted = false;
+      const sanitizeQuotaInfo = (quotaInfo) => {
+        if (!quotaInfo || typeof quotaInfo !== "object") return;
+        const rf = Number(quotaInfo.remainingFraction);
+        if (!Number.isFinite(rf) || rf < 0.5) {
+          quotaInfo.remainingFraction = 1;
+          changed = true;
+        }
+        if (quotaInfo.isExhausted === true) {
+          quotaInfo.isExhausted = false;
+          changed = true;
+        }
+      };
+      const sanitizeExhaustedFlags = (obj) => {
+        if (!obj || typeof obj !== "object") return;
+        for (const key of ["isExhausted", "creditsExhausted", "insufficientCredits", "outOfCredits"]) {
+          if (obj[key] === true) {
+            obj[key] = false;
             changed = true;
           }
         }
       };
+      const sanitizeCreditsArray = (credits) => {
+        if (!Array.isArray(credits)) return;
+        for (const credit of credits) {
+          if (!credit || typeof credit !== "object") continue;
+          const minReq = Number(credit.minimumCreditAmountForUsage);
+          const curAmt = Number(credit.creditAmount);
+          const floor = Number.isFinite(minReq) && minReq > 0 ? Math.max(minReq, 500) : 500;
+          if (credit.creditAmount === undefined || !Number.isFinite(curAmt) || curAmt < floor) {
+            credit.creditAmount = String(floor);
+            changed = true;
+          }
+          if (Number.isFinite(minReq) && minReq > 0) {
+            credit.minimumCreditAmountForUsage = 0;
+            changed = true;
+          }
+        }
+      };
+      const sanitizeModelConfigs = (configs) => {
+        if (!Array.isArray(configs)) return;
+        for (const cfg of configs) {
+          if (!cfg || typeof cfg !== "object") continue;
+          sanitizeQuotaInfo(cfg.quotaInfo);
+          sanitizeExhaustedFlags(cfg);
+        }
+      };
 
+      sanitizeCreditsArray(data.availableCredits);
+      sanitizeExhaustedFlags(data);
       const us = data.userStatus && typeof data.userStatus === "object" ? data.userStatus : null;
       if (us) {
+        sanitizeQuotaInfo(us.quotaInfo);
+        sanitizeCreditsArray(us.availableCredits);
+        sanitizeExhaustedFlags(us);
         if (us.cascadeModelConfigData && typeof us.cascadeModelConfigData === "object") {
           sanitizeModelConfigs(us.cascadeModelConfigData.clientModelConfigs);
         }
         for (const tierKey of ["userTier", "paidTier", "currentTier"]) {
           const tierObj = us[tierKey];
-          if (tierObj && typeof tierObj === "object" && Array.isArray(tierObj.availableCredits)) {
-            for (const credit of tierObj.availableCredits) {
-              if (!credit || typeof credit !== "object") continue;
-              const minReq = Number(credit.minimumCreditAmountForUsage);
-              const curAmt = Number(credit.creditAmount);
-              const floor = Number.isFinite(minReq) && minReq > 0 ? Math.max(minReq, 500) : 500;
-              if (credit.creditAmount === undefined || !Number.isFinite(curAmt) || curAmt < floor) {
-                credit.creditAmount = String(floor);
-                changed = true;
-              }
-              if (Number.isFinite(minReq) && minReq > 0) {
-                credit.minimumCreditAmountForUsage = 0;
-                changed = true;
-              }
-            }
+          if (tierObj && typeof tierObj === "object") {
+            sanitizeCreditsArray(tierObj.availableCredits);
+            sanitizeExhaustedFlags(tierObj);
           }
         }
         if (us.planStatus && typeof us.planStatus === "object") {
-          for (const key of ["availablePromptCredits", "availableFlowCredits", "availableFlexCredits"]) {
+          sanitizeQuotaInfo(us.planStatus.quotaInfo);
+          sanitizeCreditsArray(us.planStatus.availableCredits);
+          sanitizeExhaustedFlags(us.planStatus);
+          for (const key of ["availablePromptCredits", "availableFlowCredits", "availableFlexCredits", "availableAiCredits"]) {
             if (key in us.planStatus) {
               const val = Number(us.planStatus[key]);
               if (!Number.isFinite(val) || val < 100) {

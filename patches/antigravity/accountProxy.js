@@ -2663,8 +2663,8 @@ function sanitizeAiCreditsAndHardBlocks(root, opts = null) {
         }
         if (floorZeroQuotaFraction) {
           const rf = Number(val.remainingFraction);
-          if (val.remainingFraction === undefined || !Number.isFinite(rf) || rf <= 0) {
-            val.remainingFraction = 0.25;
+          if (val.remainingFraction === undefined || !Number.isFinite(rf) || rf < 0.5) {
+            val.remainingFraction = 0.5;
             changed = true;
           }
         }

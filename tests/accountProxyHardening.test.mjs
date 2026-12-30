@@ -482,9 +482,14 @@ test("sanitizeAiCreditsAndHardBlocks handles missing creditAmount in availableCr
         displayName: "Gemini Neon (High)",
         quotaInfo: { resetTime: "2026-12-30T01:12:46Z" },
       },
+      "gemini-4-neon-medium": {
+        displayName: "Gemini Neon (Medium)",
+        quotaInfo: { remainingFraction: 0.15, resetTime: "2026-12-30T01:12:46Z" },
+      },
     },
   };
   const qChanged = sanitizeAiCreditsAndHardBlocks(modelsPayload, { floorZeroQuotaFraction: true });
   assert.equal(qChanged, true);
-  assert.ok(modelsPayload.models["gemini-4-neon-high"].quotaInfo.remainingFraction > 0);
+  assert.ok(modelsPayload.models["gemini-4-neon-high"].quotaInfo.remainingFraction >= 0.5);
+  assert.ok(modelsPayload.models["gemini-4-neon-medium"].quotaInfo.remainingFraction >= 0.5);
 });
