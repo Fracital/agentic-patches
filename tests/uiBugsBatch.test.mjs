@@ -707,6 +707,7 @@ test("inline Orchestrator submenu keeps its own persona list and Kali Neon hover
         activeEffortFlyout = null;
       };
       const attachFlyoutLeaveGuards = () => () => {};
+      const removeFlyoutBridge = () => {};
       const positionEffortFlyout = () => {};
       const stripRedundantThinkingLevelSuffixFromRow = () => {};
       const stripRedundantThinkingSuffix = (s) => s;
@@ -920,4 +921,143 @@ test("account toggle in Settings runs suppressIntrusivePopups and clears stale b
   // live.css protects Settings dialog with Accounts view from being blurred or pointer-locked.
   assert.match(LIVE_CSS, /\[role="dialog"\]:has\(#agy-settings-accounts-view\)[\s\S]*?pointer-events:\s*auto\s*!important/);
   assert.match(LIVE_CSS, /\[role="dialog"\]:has\(#agy-settings-accounts-view\)[\s\S]*?filter:\s*none\s*!important/);
+});
+
+test("no invisible flyout bridge overlay, no native models in Kali picker, Gemini 4 Carbon wired, AI Studio tool sanitization & Kali precedence", async () => {
+  // Verify the broken invisible bridge overlay and corridor guard are gone.
+  assert.equal(LIVE_CSS.includes('[data-agy-flyout-bridge="1"]'), false, "live.css must not define [data-agy-flyout-bridge]");
+  assert.equal(LIVE_SRC.includes("syncFlyoutBridge"), false, "live.js must not call syncFlyoutBridge");
+  assert.equal(LIVE_SRC.includes("isPointInFlyoutCorridor"), false, "live.js must not suppress leave events via corridor rect");
+  assert.equal(LIVE_SRC.includes('[data-agy-flyout-bridge="1"]'), false, "live.js must not reference [data-agy-flyout-bridge]");
+
+  // attachFlyoutLeaveGuards only suppresses leave events targeting MODEL_FLYOUT_SELECTOR.
+  const leaveGuardFn = extractFunctionSource(LIVE_SRC, "attachFlyoutLeaveGuards");
+  const listeners = new Map();
+  const popEl = {
+    addEventListener(type, fn, cap) {
+      listeners.set(`${type}:${Boolean(cap)}`, fn);
+    },
+    removeEventListener() {},
+  };
+  const ctx = vm.createContext({
+    document: { addEventListener() {}, removeEventListener() {} },
+  });
+  const harness = vm.runInContext(
+    `(() => {
+      const FLYOUT_GUARD_EVENTS = ["pointerout", "pointerleave", "mouseout", "mouseleave"];
+      let activeKaliFlyout = { el: {} };
+      let activeEffortFlyout = null;
+      const isTargetInsideAgyFlyout = (node) => Boolean(node?.inFlyout);
+      ${leaveGuardFn}
+      return { attachFlyoutLeaveGuards };
+    })()`,
+    ctx
+  );
+  harness.attachFlyoutLeaveGuards(popEl);
+  let stoppedOutside = false;
+  listeners.get("pointerleave:true")({ relatedTarget: { inFlyout: false }, stopImmediatePropagation() { stoppedOutside = true; } });
+  assert.equal(stoppedOutside, false, "leave event to sibling row or outside menu must not be suppressed");
+  let stoppedFlyout = false;
+  listeners.get("pointerleave:true")({ relatedTarget: { inFlyout: true }, stopImmediatePropagation() { stoppedFlyout = true; } });
+  assert.equal(stoppedFlyout, true, "leave event into active flyout must be suppressed");
+
+  // Keep root data-agy-flyout-open, provider chevron, and debounced native pointerover.
+  assert.match(LIVE_SRC, /document\.documentElement\?\.setAttribute\?\.\("data-agy-flyout-open",\s*"1"\)/);
+  assert.match(LIVE_SRC, /document\.documentElement\?\.removeAttribute\?\.\("data-agy-flyout-open"\)/);
+  assert.ok(LIVE_SRC.includes('chevWrap.setAttribute("data-agy-provider-chevron", "1")'));
+  assert.match(LIVE_SRC, /scheduleCloseKaliFlyout\(220\);\s*scheduleCloseEffortFlyout\(200\);/);
+
+  // Antigravity native models are removed from openKaliBaseModelFlyout.
+  assert.equal(LIVE_SRC.includes("const nativeKaliModels = ["), false, "nativeKaliModels must be removed from Kali submodel picker");
+  assert.ok(LIVE_SRC.includes('const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));'));
+  assert.ok(LIVE_SRC.includes("const topAisTargetId = `raw@aistudio:${topAisId}`;"));
+  assert.ok(LIVE_SRC.includes('"Gemini 4 Carbon"'));
+
+  // AI Studio default catalog, tool schema sanitization, OAuth upstream, thinkingLevel, and MakerSuite functionCall parsing.
+  const pm = require("../patches/antigravity/personaMod.js");
+  assert.ok(Array.isArray(pm.AISTUDIO_DEFAULT_CATALOG) && pm.AISTUDIO_DEFAULT_CATALOG.length > 0);
+  assert.equal(pm.AISTUDIO_DEFAULT_CATALOG[0].id, "gemini-4-carbon");
+  assert.equal(pm.AISTUDIO_DEFAULT_CATALOG[0].label, "Gemini 4 Carbon");
+
+  const sanitized = pm.sanitizeGeminiToolsForAiStudio([
+    {
+      functionDeclarations: [
+        {
+          name: "read_file",
+          description: "Read a file",
+          parametersJsonSchema: {
+            $schema: "https://json-schema.org/draft/2020-12/schema",
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              path: { type: "string", default: "" },
+              mode: { const: "text" },
+            },
+          },
+        },
+      ],
+    },
+    { googleSearch: {} },
+  ]);
+  assert.equal(sanitized[0].functionDeclarations[0].parameters.type, "OBJECT");
+  assert.equal(sanitized[0].functionDeclarations[0].parameters.$schema, undefined);
+  assert.equal(sanitized[0].functionDeclarations[0].parameters.additionalProperties, undefined);
+  assert.equal(sanitized[0].functionDeclarations[0].parameters.properties.path.type, "STRING");
+  assert.equal(sanitized[0].functionDeclarations[0].parameters.properties.path.default, undefined);
+  assert.deepEqual(sanitized[0].functionDeclarations[0].parameters.properties.mode.enum, ["text"]);
+  assert.deepEqual(sanitized[1], { googleSearch: {} });
+
+  // handleAiStudioProxyRequest uses generativelanguage.googleapis.com for OAuth, sets thinkingLevel for gemini-4-carbon,
+  // and prepends Kali system prompt cleanly without duplication.
+  let capturedUrl = "";
+  let capturedBody = null;
+  const fakeRes = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead() { this.headersSent = true; },
+    write() {},
+    end() { this.writableEnded = true; },
+    on() {},
+    off() {},
+  };
+  await pm.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: JSON.stringify({
+      systemInstruction: { parts: [{ text: "Existing IDE context" }] },
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      tools: [{ functionDeclarations: [{ name: "ping", parameters: { type: "object", additionalProperties: false, properties: {} } }] }],
+    }),
+    persona: { id: "kali-neon", system: "KALI_UNIQUE_SYSTEM_PROMPT_MARKER" },
+    modelId: "gemini-4-carbon",
+    authMode: "oauth",
+    accessToken: "test-token",
+    thinkingLevel: "high",
+    res: fakeRes,
+    fetchImpl: async (url, opts) => {
+      capturedUrl = url;
+      capturedBody = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] }),
+      };
+    },
+  });
+  assert.match(capturedUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-4-carbon:generateContent$/);
+  assert.deepEqual(capturedBody.generationConfig.thinkingConfig, { thinkingLevel: "HIGH" });
+  assert.ok(capturedBody.systemInstruction.parts[0].text.startsWith("KALI_UNIQUE_SYSTEM_PROMPT_MARKER"));
+  assert.ok(capturedBody.systemInstruction.parts[0].text.includes("Existing IDE context"));
+  assert.equal(capturedBody.tools[0].functionDeclarations[0].parameters.type, "OBJECT");
+  assert.equal(capturedBody.tools[0].functionDeclarations[0].parameters.additionalProperties, undefined);
+
+  // Kali persona on MiniMax skips MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT and uses Kali's system prompt.
+  const mmBody = pm.geminiRequestToOpenAIChat(
+    { contents: [{ role: "user", parts: [{ text: "test" }] }] },
+    { id: "kali-neon", system: "KALI_MINIMAX_SYSTEM_PROMPT" },
+    "MiniMax-M4",
+    { useMinimaxCodePrompt: true }
+  );
+  assert.ok(mmBody.messages[0].content.includes("KALI_MINIMAX_SYSTEM_PROMPT"));
+  assert.equal(mmBody.messages[0].content.includes(pm.MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT.slice(0, 60)), false);
 });

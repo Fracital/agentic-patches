@@ -8515,6 +8515,70 @@ const GEMINI_WEB_START_URL = "https://gemini.google.com/app";
 const DEFAULT_GEMINI_WEB_CDP_URL = "http://127.0.0.1:9222";
 let geminiWebBrowserQueue = Promise.resolve();
 let geminiWebCachedTargetId = "";
+const AISTUDIO_DEFAULT_CATALOG = [
+  {
+    id: "gemini-4-carbon",
+    label: "Gemini 4 Carbon",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    thinkingLevels: ["low", "medium", "high"],
+    builtin: true,
+  },
+  {
+    id: "gemini-4-argon",
+    label: "Gemini 4 Argon",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    thinkingLevels: ["low", "medium", "high"],
+    builtin: true,
+  },
+  {
+    id: "gemini-4-neon",
+    label: "Gemini 4 Neon",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    thinkingLevels: ["low", "medium", "high"],
+    builtin: true,
+  },
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    thinkingLevels: ["low", "medium", "high"],
+    builtin: true,
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    thinkingLevels: ["low", "medium", "high"],
+    builtin: true,
+  },
+  {
+    id: "gemini-2.5-pro",
+    label: "Gemini 2.5 Pro",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    builtin: true,
+  },
+  {
+    id: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash",
+    contextWindow: 1048576,
+    maxOutput: 65536,
+    supportsThinking: true,
+    builtin: true,
+  },
+];
+
 const GEMINI_WEB_BUILTIN_CATALOG = [
   { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", contextWindow: 1048576, maxOutput: 65536, builtin: true },
   { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", contextWindow: 1048576, maxOutput: 65536, builtin: true },
@@ -8635,6 +8699,87 @@ function parseMakerSuiteModelsResponse(data) {
   return out;
 }
 
+function cleanSchemaForGeminiApi(node) {
+  if (!node || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((item) => cleanSchemaForGeminiApi(item));
+  const out = {};
+  const stripKeys = new Set([
+    "$schema",
+    "$id",
+    "$defs",
+    "definitions",
+    "additionalProperties",
+    "examples",
+    "default",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "propertyNames",
+    "patternProperties",
+  ]);
+  for (const [k, v] of Object.entries(node)) {
+    if (stripKeys.has(k)) continue;
+    if (k === "const") {
+      if (!Array.isArray(out.enum)) out.enum = [v];
+      continue;
+    }
+    if (k === "type") {
+      if (typeof v === "string") {
+        out.type = v.trim().toUpperCase();
+      } else if (Array.isArray(v)) {
+        const nonNull = v.filter((t) => typeof t === "string" && t.toLowerCase() !== "null");
+        if (nonNull.length > 0) out.type = nonNull[0].trim().toUpperCase();
+        if (v.some((t) => typeof t === "string" && t.toLowerCase() === "null")) out.nullable = true;
+      }
+      continue;
+    }
+    if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const nextProps = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        nextProps[pk] = cleanSchemaForGeminiApi(pv);
+      }
+      out.properties = nextProps;
+      continue;
+    }
+    out[k] = cleanSchemaForGeminiApi(v);
+  }
+  if (out.type === "OBJECT" && (!out.properties || typeof out.properties !== "object")) {
+    out.properties = {};
+  }
+  return out;
+}
+
+function sanitizeGeminiToolsForAiStudio(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return tools;
+  return tools.map((group) => {
+    if (!group || typeof group !== "object") return group;
+    const rawFns = Array.isArray(group.functionDeclarations)
+      ? group.functionDeclarations
+      : Array.isArray(group.function_declarations)
+        ? group.function_declarations
+        : null;
+    if (!rawFns) return group;
+    const sanitizedFns = rawFns
+      .filter((fn) => fn && typeof fn === "object" && fn.name)
+      .map((fn) => {
+        const rawParams = fn.parameters || fn.parametersJsonSchema || fn.parameters_json_schema;
+        const normalized = normalizeToolInputSchema(rawParams);
+        const cleaned = cleanSchemaForGeminiApi(normalized);
+        const nextFn = {
+          name: String(fn.name).trim(),
+          ...(typeof fn.description === "string" ? { description: fn.description } : {}),
+        };
+        if (cleaned && typeof cleaned === "object") {
+          nextFn.parameters = cleaned;
+        }
+        return nextFn;
+      });
+    const out = { ...group };
+    delete out.function_declarations;
+    out.functionDeclarations = sanitizedFns;
+    return out;
+  });
+}
+
 function buildMakerSuiteGenerateContentPayload(modelId, payload = {}) {
   const normalizedModel = `models/${String(modelId || "gemini-3.8-flash").replace(/^models\//, "").trim()}`;
   const rawContents = Array.isArray(payload.contents) ? payload.contents : [];
@@ -8667,10 +8812,11 @@ function buildMakerSuiteGenerateContentPayload(modelId, payload = {}) {
       Number.isFinite(genCfg.topK) ? genCfg.topK : null,
     ];
   }
-  const sysText =
-    typeof payload?.systemInstruction?.parts?.[0]?.text === "string"
-      ? payload.systemInstruction.parts[0].text
-      : "";
+  const sysParts = Array.isArray(payload?.systemInstruction?.parts) ? payload.systemInstruction.parts : [];
+  const sysText = sysParts
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .filter(Boolean)
+    .join("\n\n");
   const req = [normalizedModel, jspbContents, null, jspbGenCfg];
   if (sysText) {
     req.push([[[null, sysText]], "system"]);
@@ -8694,6 +8840,15 @@ function parseMakerSuiteGenerateContentResponse(data, resolvedModelId = "gemini-
       const parts = [];
       for (const rp of partsArr) {
         if (!Array.isArray(rp)) continue;
+        if (Array.isArray(rp[4]) && typeof rp[4][0] === "string" && rp[4][0]) {
+          parts.push({
+            functionCall: {
+              name: rp[4][0],
+              args: rp[4][1] && typeof rp[4][1] === "object" ? rp[4][1] : {},
+            },
+          });
+          continue;
+        }
         if (typeof rp[1] === "string") {
           const text = rp[1];
           const thoughtSignature = typeof rp[14] === "string" ? rp[14] : "";
@@ -8701,6 +8856,7 @@ function parseMakerSuiteGenerateContentResponse(data, resolvedModelId = "gemini-
           if (!text && thoughtSignature) continue;
           if (!text && parts.length === 0) continue;
           const part = { text };
+          if (rp[10] === true) part.thought = true;
           if (thoughtSignature) part.thoughtSignature = thoughtSignature;
           parts.push(part);
         }
@@ -10191,7 +10347,11 @@ function createGenericProviderManager({
           }
         } else if (providerId === "aistudio" && acct.authMode === "oauth" && acct.accessToken) {
           // Call the real Generative Language API directly with the OAuth Bearer token.
-          const glUrl = `${String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "")}/v1beta/models`;
+          const glBase =
+            aiStudioUpstream && aiStudioUpstream !== AISTUDIO_MAKERSUITE_UPSTREAM
+              ? aiStudioUpstream
+              : AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM;
+          const glUrl = `${String(glBase).replace(/\/+$/, "")}/v1beta/models`;
           let currentAcct = acct;
           let refreshed = false;
           const isExpiring =
@@ -10331,7 +10491,7 @@ function createAiStudioProviderManager({
   storePath = getDefaultAiStudioAccountsPath(),
   fetchImpl = fetch,
   now = () => Date.now(),
-  aiStudioUpstream = AISTUDIO_MAKERSUITE_UPSTREAM,
+  aiStudioUpstream = "",
   oauthTokenUrl = "https://oauth2.googleapis.com/token",
   oauthConfigResolver = null,
   startBrowserSessionLogin = null,
@@ -10343,7 +10503,7 @@ function createAiStudioProviderManager({
   const base = createGenericProviderManager({
     providerId: "aistudio",
     storePath,
-    defaultCatalog: [],
+    defaultCatalog: AISTUDIO_DEFAULT_CATALOG,
     cliCredsReader: null,
     fetchImpl,
     now,
@@ -11205,7 +11365,7 @@ async function handleAiStudioProxyRequest({
   cookies = null,
   webApiKey = "",
   authUser = "0",
-  aiStudioUpstream = AISTUDIO_MAKERSUITE_UPSTREAM,
+  aiStudioUpstream = "",
   cdpBaseUrl = process.env.AGY_AISTUDIO_CDP_URL || DEFAULT_AISTUDIO_CDP_URL,
   browserGenerateImpl = null,
   thinkingLevel = "",
@@ -11240,7 +11400,11 @@ async function handleAiStudioProxyRequest({
   const isOAuth = !isBrowserSession && authMode === "oauth" && Boolean(accessToken);
   const method = isStream ? "streamGenerateContent?alt=sse" : "generateContent";
   const upstreamBase = String(
-    aiStudioUpstream || (isBrowserSession ? AISTUDIO_MAKERSUITE_UPSTREAM : AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM)
+    isBrowserSession
+      ? aiStudioUpstream || AISTUDIO_MAKERSUITE_UPSTREAM
+      : aiStudioUpstream && aiStudioUpstream !== AISTUDIO_MAKERSUITE_UPSTREAM
+        ? aiStudioUpstream
+        : AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM
   ).replace(/\/+$/, "");
   const url = isBrowserSession
     ? `${upstreamBase}/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent`
@@ -11275,8 +11439,14 @@ async function handleAiStudioProxyRequest({
   delete payload.model;
   if (persona?.system) {
     const existingSys = extractGeminiSystemText(payload);
+    const alreadyInjected = existingSys.includes(persona.system.slice(0, Math.min(80, persona.system.length)));
+    const coordCtx = buildCoordinatorContextInjection(reqObj, persona, existingSys);
+    const sysParts = [];
+    if (!alreadyInjected) sysParts.push(persona.system);
+    if (existingSys) sysParts.push(existingSys);
+    if (coordCtx) sysParts.push(coordCtx);
     payload.systemInstruction = {
-      parts: [{ text: existingSys ? `${persona.system}\n\n${existingSys}` : persona.system }],
+      parts: [{ text: sysParts.join("\n\n") }],
     };
     delete payload.system_instruction;
   }
@@ -11300,28 +11470,53 @@ async function handleAiStudioProxyRequest({
   const normalizedThinking = normalizeThinkingLevel(thinkingLevel);
   if (
     normalizedThinking &&
-    /2\.5|3|thinking/i.test(resolvedModelId) &&
     !(payload.generationConfig && payload.generationConfig.thinkingConfig)
   ) {
-    const budgetMap = {
-      off: 0,
-      low: 1024,
-      medium: 4096,
-      high: 16384,
-      max: 24576,
-    };
-    const rawBudget = Object.prototype.hasOwnProperty.call(budgetMap, normalizedThinking)
-      ? budgetMap[normalizedThinking]
-      : null;
-    if (rawBudget !== null && !(rawBudget === 0 && /gemini-2\.5-pro/i.test(resolvedModelId))) {
-      payload.generationConfig = {
-        ...(payload.generationConfig && typeof payload.generationConfig === "object" ? payload.generationConfig : {}),
-        thinkingConfig: { thinkingBudget: rawBudget },
+    if (/gemini-(?:4|3)/i.test(resolvedModelId)) {
+      const levelMap = {
+        low: "LOW",
+        light: "LOW",
+        medium: "MEDIUM",
+        standard: "MEDIUM",
+        high: "HIGH",
+        extended: "HIGH",
+        xhigh: "HIGH",
+        heavy: "HIGH",
+        max: "HIGH",
       };
+      const mappedLevel = Object.prototype.hasOwnProperty.call(levelMap, normalizedThinking)
+        ? levelMap[normalizedThinking]
+        : null;
+      if (mappedLevel) {
+        payload.generationConfig = {
+          ...(payload.generationConfig && typeof payload.generationConfig === "object" ? payload.generationConfig : {}),
+          thinkingConfig: { thinkingLevel: mappedLevel },
+        };
+      }
+    } else if (/2\.5|thinking/i.test(resolvedModelId)) {
+      const budgetMap = {
+        off: 0,
+        low: 1024,
+        medium: 4096,
+        high: 16384,
+        max: 24576,
+      };
+      const rawBudget = Object.prototype.hasOwnProperty.call(budgetMap, normalizedThinking)
+        ? budgetMap[normalizedThinking]
+        : null;
+      if (rawBudget !== null && !(rawBudget === 0 && /gemini-2\.5-pro/i.test(resolvedModelId))) {
+        payload.generationConfig = {
+          ...(payload.generationConfig && typeof payload.generationConfig === "object" ? payload.generationConfig : {}),
+          thinkingConfig: { thinkingBudget: rawBudget },
+        };
+      }
     }
   }
   if (persona?.coordinatorOnly && Array.isArray(payload.tools)) {
     payload.tools = filterGeminiToolGroupsForCoordinator(payload.tools, persona);
+  }
+  if (Array.isArray(payload.tools) && payload.tools.length > 0) {
+    payload.tools = sanitizeGeminiToolsForAiStudio(payload.tools);
   }
   const schemaMap = new Map(extractGeminiTools(rawTarget).map((t) => [t.name, t.parameters]));
   const coordinatorOnly = Boolean(persona?.coordinatorOnly);
@@ -13058,6 +13253,8 @@ module.exports = {
   aggregateUsageLogToTokenmaxxingDays,
   createTokenmaxxingManager,
   CLAUDE_BUILTIN_CATALOG,
+  AISTUDIO_DEFAULT_CATALOG,
+  sanitizeGeminiToolsForAiStudio,
   AISTUDIO_BUILTIN_CATALOG,
   AISTUDIO_MAKERSUITE_UPSTREAM,
   AISTUDIO_WEB_ORIGIN,

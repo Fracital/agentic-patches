@@ -12589,6 +12589,9 @@ const OPENCODE_LOGO_SVG =
     const { el, row, popEl, onDocKey, removeLeaveGuards } = activeKaliFlyout;
     activeKaliFlyout = null;
     popEl?.removeAttribute?.("data-agy-flyout-open");
+    if (typeof document !== "undefined") {
+      document.documentElement?.removeAttribute?.("data-agy-flyout-open");
+    }
     if (typeof removeLeaveGuards === "function") {
       removeLeaveGuards();
     }
@@ -12606,6 +12609,9 @@ const OPENCODE_LOGO_SVG =
   function closeAllModelFlyouts() {
     closeActiveEffortFlyout();
     closeActiveKaliFlyout();
+    if (typeof document !== "undefined") {
+      document.documentElement?.removeAttribute?.("data-agy-flyout-open");
+    }
     if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
       for (const orphan of document.querySelectorAll(MODEL_FLYOUT_SELECTOR)) {
         if (orphan && typeof orphan.remove === "function") {
@@ -12660,7 +12666,7 @@ const OPENCODE_LOGO_SVG =
     } catch {}
   }
 
-  function scheduleCloseKaliFlyout(delayMs = 140) {
+  function scheduleCloseKaliFlyout(delayMs = 280) {
     if (!activeKaliFlyout) return;
     clearKaliFlyoutCloseTimer();
     activeKaliFlyout.timer = setTimeout(() => {
@@ -12717,7 +12723,7 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
-  function scheduleCloseEffortFlyout(delayMs = 120) {
+  function scheduleCloseEffortFlyout(delayMs = 240) {
     if (!activeEffortFlyout) return;
     clearEffortFlyoutCloseTimer();
     activeEffortFlyout.timer = setTimeout(() => {
@@ -13024,6 +13030,9 @@ const OPENCODE_LOGO_SVG =
     if (fromEfforts.length > 0) return fromEfforts;
     const fromThinking = normalizeEfforts(found.thinkingEfforts);
     if (fromThinking.length > 0) return fromThinking;
+    const fromThinkingLevels = normalizeEfforts(found.thinkingLevels);
+    if (fromThinkingLevels.length > 0) return fromThinkingLevels;
+    if (pid === "aistudio" && /^gemini-(?:4|3)/i.test(mId)) return ["low", "medium", "high"];
     if (pid === "chatgpt" && found.configurableThinkingEffort === true) return ["standard", "extended"];
     return [];
   }
@@ -14757,7 +14766,7 @@ const OPENCODE_LOGO_SVG =
           minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "deepseek-flash", "minimax-m2.7", "minimax-m2.5"],
           claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
           chatgpt: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
-          aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+          aistudio: ["gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
           geminiweb: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash-thinking", "gemini-2.0-flash"],
         };
         const order = orderMap[providerId] || [];
@@ -14834,6 +14843,9 @@ const OPENCODE_LOGO_SVG =
       const dismissNativeEffortSubmenus = (popEl, nextTarget = null) => {
         if (!popEl) return;
         popEl.setAttribute?.("data-agy-flyout-open", "1");
+        if (typeof document !== "undefined") {
+          document.documentElement?.setAttribute?.("data-agy-flyout-open", "1");
+        }
         if (typeof popEl.querySelectorAll !== "function") return;
         const openNativeTriggers = popEl.querySelectorAll(
           '[data-testid="orchestrator-picker-row"][aria-expanded="true"], [data-testid="orchestrator-picker-row"][data-popup-open], [data-testid="model-selector-effort-group-row"][aria-expanded="true"], [data-testid="model-selector-effort-group-row"][data-popup-open]'
@@ -14872,7 +14884,8 @@ const OPENCODE_LOGO_SVG =
         if (!forceRefresh || existingList.getAttribute("data-agy-persona-list-sig") === listSig) continue;
       }
 
-      // Close injected flyouts immediately when the pointer moves onto a native model row.
+      // Schedule flyout close on native row hover so diagonal travel across a sibling row
+      // toward an open sub-model flyout does not destroy it immediately.
       if (pop.dataset && pop.dataset.agyFlyoutHoverBound !== "1" && typeof pop.addEventListener === "function") {
         pop.dataset.agyFlyoutHoverBound = "1";
         pop.addEventListener("pointerover", (ev) => {
@@ -14886,7 +14899,8 @@ const OPENCODE_LOGO_SVG =
           if (row.getAttribute?.("data-agy-persona-option") === "1" || row.hasAttribute?.("data-agy-provider-family")) {
             return;
           }
-          closeAllModelFlyouts();
+          scheduleCloseKaliFlyout(220);
+          scheduleCloseEffortFlyout(200);
         });
       }
 
@@ -14948,14 +14962,20 @@ const OPENCODE_LOGO_SVG =
           clearKaliFlyoutCloseTimer();
           if (typeof closeActiveEffortFlyout === "function") closeActiveEffortFlyout();
           if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
-          else popEl.setAttribute?.("data-agy-flyout-open", "1");
+          else {
+            popEl.setAttribute?.("data-agy-flyout-open", "1");
+            if (typeof document !== "undefined") document.documentElement?.setAttribute?.("data-agy-flyout-open", "1");
+          }
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
           return;
         }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected) return;
         if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
-        else popEl.setAttribute?.("data-agy-flyout-open", "1");
+        else {
+          popEl.setAttribute?.("data-agy-flyout-open", "1");
+          if (typeof document !== "undefined") document.documentElement?.setAttribute?.("data-agy-flyout-open", "1");
+        }
         const modelList = Array.isArray(models) ? models : [];
         const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[providerId] : null;
         const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
@@ -15151,9 +15171,24 @@ const OPENCODE_LOGO_SVG =
         }
         const chevWrap = document.createElement("span");
         chevWrap.setAttribute("aria-hidden", "true");
+        chevWrap.setAttribute("data-agy-provider-chevron", "1");
         chevWrap.className = "flex shrink-0 items-center justify-center pl-1 opacity-50";
-        chevWrap.style.cssText = "width:14px;height:14px;";
+        chevWrap.style.cssText = "width:14px;height:14px;pointer-events:auto;cursor:pointer;";
         chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
+        chevWrap.addEventListener("pointerdown", (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+        });
+        chevWrap.addEventListener("mousedown", (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+        });
+        chevWrap.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          clearKaliFlyoutCloseTimer();
+          openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
+        });
         right.appendChild(chevWrap);
         row.appendChild(right);
 
@@ -15209,6 +15244,36 @@ const OPENCODE_LOGO_SVG =
         return row;
       };
 
+      const aisGroup = resolvedProviderGroups.find((g) => g.pid === "aistudio");
+      if (aisGroup && Array.isArray(aisGroup.pModels) && aisGroup.pModels.length > 0) {
+        const topAis =
+          aisGroup.pModels.find((m) => String(m?.id || "").toLowerCase() === "gemini-4-carbon") ||
+          aisGroup.pModels[0];
+        const topAisId = String(topAis?.id || "").trim();
+        if (topAisId) {
+          const topAisTargetId = `raw@aistudio:${topAisId}`;
+          const topAisLabel =
+            topAisId.toLowerCase() === "gemini-4-carbon"
+              ? "Gemini 4 Carbon"
+              : formatProviderModelLabel("aistudio", topAis);
+          const topAisActive = highlightPersonaRows && activeVariant === topAisTargetId;
+          listEl.appendChild(
+            buildOptionRow(
+              topAisTargetId,
+              topAisLabel,
+              topAisActive,
+              GEMINI_LOGO_SVG,
+              isOrchestratorSubmenu,
+              pop,
+              "",
+              false,
+              null,
+              { hideNewBadge: true }
+            )
+          );
+        }
+      }
+
       if (catalog.length > 0) {
         const mmModels = sortModelsForProvider("minimax", catalog);
         listEl.appendChild(buildProviderFamilyRow("minimax", "MiniMax", mmModels, MINIMAX_LOGO_SVG));
@@ -15228,14 +15293,20 @@ const OPENCODE_LOGO_SVG =
           clearKaliFlyoutCloseTimer();
           if (typeof closeActiveEffortFlyout === "function") closeActiveEffortFlyout();
           if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
-          else popEl.setAttribute?.("data-agy-flyout-open", "1");
+          else {
+            popEl.setAttribute?.("data-agy-flyout-open", "1");
+            if (typeof document !== "undefined") document.documentElement?.setAttribute?.("data-agy-flyout-open", "1");
+          }
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
           return;
         }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected) return;
         if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
-        else popEl.setAttribute?.("data-agy-flyout-open", "1");
+        else {
+          popEl.setAttribute?.("data-agy-flyout-open", "1");
+          if (typeof document !== "undefined") document.documentElement?.setAttribute?.("data-agy-flyout-open", "1");
+        }
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
         flyEl.setAttribute("aria-label", `${persona.name} base model`);
@@ -15246,21 +15317,32 @@ const OPENCODE_LOGO_SVG =
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-        const nativeKaliModels = [
-          { id: "gemini-4-neon-medium", label: "Gemini Neon", effort: "Medium", logo: GEMINI_LOGO_SVG },
-          { id: "gemini-4-neon-low", label: "Gemini Neon", effort: "Low", logo: GEMINI_LOGO_SVG },
-          { id: "gemini-4-helium-medium", label: "Gemini Helium", effort: "Medium", logo: GEMINI_LOGO_SVG },
-          { id: "gemini-4-helium-low", label: "Gemini Helium", effort: "Low", logo: GEMINI_LOGO_SVG },
-          { id: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen", effort: "Medium", logo: GEMINI_LOGO_SVG },
-          { id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen", effort: "Low", logo: GEMINI_LOGO_SVG },
-          { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5", effort: "Medium", logo: CLAUDE_LOGO_SVG },
-          { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5", effort: "Low", logo: CLAUDE_LOGO_SVG },
-        ];
-        for (const nm of nativeKaliModels) {
-          const baseVal = `native:${nm.id}`;
+        const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));
+        const aisLabelMap =
+          typeof buildProviderModelLabelMap === "function"
+            ? buildProviderModelLabelMap("aistudio", aisBaseModels)
+            : new Map();
+        for (const m of aisBaseModels) {
+          if (!m || !m.id) continue;
+          const baseVal = `aistudio:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
-          const bRow = buildOptionRow(targetId, nm.label, isBaseActive, nm.logo, isOrchestratorSubmenu, flyEl, nm.effort, true, { personaBaseModels: { [persona.id]: baseVal }, thinkingLevel: nm.effort.toLowerCase() });
+          const mLabel =
+            String(m.id).toLowerCase() === "gemini-4-carbon"
+              ? "Gemini 4 Carbon"
+              : aisLabelMap.get(String(m.id).trim()) || m.displayName || m.label || m.name || humanizeModelId("aistudio", m.id);
+          const bRow = buildOptionRow(
+            targetId,
+            mLabel,
+            isBaseActive,
+            GEMINI_LOGO_SVG,
+            isOrchestratorSubmenu,
+            flyEl,
+            "",
+            false,
+            { personaBaseModels: { [persona.id]: baseVal } },
+            { hideNewBadge: true }
+          );
           flyEl.appendChild(bRow);
         }
         const sortedMm = sortModelsForProvider("minimax", catalog);
@@ -15274,7 +15356,6 @@ const OPENCODE_LOGO_SVG =
         const flyoutProviders = [
           ["claude", CLAUDE_LOGO_SVG],
           ["chatgpt", OPENAI_LOGO_SVG],
-          ["aistudio", GEMINI_LOGO_SVG],
           ["geminiweb", GEMINI_LOGO_SVG],
           ["opencode", OPENCODE_LOGO_SVG],
           ["freebuff", FREEBUFF_LOGO_SVG],

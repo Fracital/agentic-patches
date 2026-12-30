@@ -107,7 +107,8 @@ test("createAiStudioProviderManager returns browser_unavailable when launcher is
     assert.equal(polledBefore.status, "browser_unavailable");
     assert.equal(polledBefore.connected, false);
     assert.equal(polledBefore.accounts.length, 0);
-    assert.deepEqual(polledBefore.catalog, []);
+    assert.ok(Array.isArray(polledBefore.catalog) && polledBefore.catalog.length > 0);
+    assert.equal(polledBefore.catalog[0].id, "gemini-4-carbon");
 
     const cancelled = mgr.cancelBrowserLogin();
     assert.equal(cancelled.status, "cancelled");

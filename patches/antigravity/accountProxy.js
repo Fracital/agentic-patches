@@ -7868,7 +7868,7 @@ class AccountProxyManager {
     if (!this.aiStudioProviderManager) {
       this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
         storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
-        aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || personaMod.AISTUDIO_MAKERSUITE_UPSTREAM,
+        aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "",
         startBrowserSessionLogin: () => this.startAiStudioBrowserSessionLogin(),
         pollBrowserSessionLogin: (params) => this.pollAiStudioBrowserSessionLogin(params),
         cancelBrowserSessionLogin: (params) => this.cancelAiStudioBrowserSessionLogin(params),
@@ -13918,6 +13918,16 @@ class AccountProxyManager {
           }
           const isRawAiStudio = parsedVariant.personaId === "raw" && parsedVariant.backend === "aistudio";
           if ((isRawAiStudio || persona) && parsedVariant.backend === "aistudio") {
+            if (isRawAiStudio && !persona) {
+              const geminiSysRes = applySystemPromptOverridesToGeminiBody("gemini", reqBody, {
+                parsed: parsedReqObj,
+                storePath: this.systemPromptsPath,
+              });
+              if (geminiSysRes.changed) {
+                reqBody = geminiSysRes.body;
+                parsedReqObj = geminiSysRes.parsed;
+              }
+            }
             const aisMgr = this.getAiStudioProviderManager();
             const aisCandidates = aisMgr.getCandidates();
             if (aisCandidates.length === 0) {
@@ -13971,7 +13981,7 @@ class AccountProxyManager {
                 cookies: acct.cookies || null,
                 webApiKey: acct.webApiKey || "",
                 authUser: acct.authUser || "0",
-                aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || personaMod.AISTUDIO_MAKERSUITE_UPSTREAM,
+                aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "",
                 cdpBaseUrl: process.env.AGY_AISTUDIO_CDP_URL || personaMod.DEFAULT_AISTUDIO_CDP_URL || "http://127.0.0.1:9222",
                 thinkingLevel: pSettings.thinkingLevel,
                 req,

@@ -259,7 +259,7 @@ test("personaMod createAiStudioProviderManager OAuth calls generativelanguage wi
     await mgr.refreshModels();
     const state = mgr.listAccounts();
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].url, "https://alkalimakersuite-pa.clients6.google.com/v1beta/models");
+    assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models");
     assert.equal(seen[0].method, "GET");
     assert.equal(seen[0].headers.Authorization, "Bearer ya29.test");
     assert.equal(seen[0].headers["X-Aicode-Account-Track"], undefined);
