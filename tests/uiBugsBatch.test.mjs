@@ -1216,3 +1216,325 @@ test("Kali coordinator filters allowedFunctionNames and dedupes preamble on AI S
   assert.equal(parsedMs.candidates[0].content.parts[0].text, "ok");
   assert.equal(parsedMs.candidates[0].content.parts[0].thoughtSignature, "sig_abc123");
 });
+
+test("Kali row hover cancels effort timer, closes open effort flyout, and openEffortFlyout refuses Kali persona targets", () => {
+  const makeEl = (tag, attrsInit = {}) => {
+    const attrs = new Map(Object.entries(attrsInit).map(([k, v]) => [k, String(v)]));
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      nodeType: 1,
+      className: "",
+      textContent: "",
+      innerHTML: "",
+      type: "",
+      dataset: {},
+      style: { cssText: "", maxHeight: "", zIndex: "", pointerEvents: "", cursor: "" },
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      isConnected: true,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+        child.parentElement = el;
+        child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parentNode) child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+        child.parentElement = el;
+        child.parentNode = el;
+        const idx = ref ? el.children.indexOf(ref) : -1;
+        if (idx >= 0) el.children.splice(idx, 0, child);
+        else el.children.push(child);
+        return child;
+      },
+      replaceWith(next) {
+        const p = el.parentNode;
+        if (!p) return;
+        const idx = p.children.indexOf(el);
+        if (idx < 0) return;
+        next.parentElement = p;
+        next.parentNode = p;
+        p.children.splice(idx, 1, next);
+        el.parentElement = null;
+        el.parentNode = null;
+        el.isConnected = false;
+      },
+      remove() {
+        el.isConnected = false;
+        if (el.parentNode) {
+          el.parentNode.children = el.parentNode.children.filter((c) => c !== el);
+          el.parentNode = null;
+          el.parentElement = null;
+        }
+      },
+      matches(sel) {
+        return sel.split(",").map((s) => s.trim()).filter(Boolean).some((part) => {
+          const m = [...part.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+          return m.length > 0 && m.every(([, k, v]) => (v === undefined ? attrs.has(k) : attrs.get(k) === v));
+        });
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (cur.matches?.(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(node) {
+        let cur = node;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (ch.matches?.(sel)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const arr = listeners.get(type);
+        if (arr) listeners.set(type, arr.filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        const evt = { ...ev, target: ev.target || el, preventDefault() {}, stopPropagation() {} };
+        for (const fn of [...(listeners.get(evt.type) || [])]) fn(evt);
+        if (evt.bubbles && el.parentElement) el.parentElement.dispatchEvent(evt);
+      },
+    };
+    return el;
+  };
+
+  const body = makeEl("body");
+  const pop = makeEl("div", { role: "menu" });
+  const scroll = makeEl("div", { "data-testid": "model-selector-scroll-container" });
+  pop.appendChild(scroll);
+  body.appendChild(pop);
+
+  const doc = {
+    body,
+    documentElement: makeEl("html"),
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+  };
+
+  const logoStart = LIVE_SRC.indexOf("  const MINIMAX_LOGO_SVG =");
+  const logoEnd = LIVE_SRC.indexOf("  let logoSvgSeq = 0;", logoStart);
+  const logoBlock = LIVE_SRC.slice(logoStart, logoEnd);
+  const enhanceFn = extractFunctionSource(LIVE_SRC, "enhanceOpenModelDropdown");
+  const closeKaliFn = extractFunctionSource(LIVE_SRC, "closeActiveKaliFlyout");
+  const closeEffortFn = extractFunctionSource(LIVE_SRC, "closeActiveEffortFlyout");
+  const clearEffortTimerFn = extractFunctionSource(LIVE_SRC, "clearEffortFlyoutCloseTimer");
+  const closeAllFn = extractFunctionSource(LIVE_SRC, "closeAllModelFlyouts");
+  const getCatFn = extractFunctionSource(LIVE_SRC, "getProviderCatalog");
+  const getConnFn = extractFunctionSource(LIVE_SRC, "getConnectedProviderModels");
+  const getToggleFn = extractFunctionSource(LIVE_SRC, "getProviderToggleInfo");
+  const humanizeFn = extractFunctionSource(LIVE_SRC, "humanizeModelId");
+
+  let clearedEffortTimers = 0;
+  let closedEffortCount = 0;
+  const ctx = vm.createContext({
+    document: doc,
+    window: { innerWidth: 1400, innerHeight: 900 },
+    clearTimeout: () => { clearedEffortTimers += 1; },
+    setTimeout,
+    Date,
+    Math,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Promise,
+    requestAnimationFrame: (fn) => fn(),
+  });
+
+  const api = vm.runInContext(
+    `(() => {
+      ${logoBlock}
+      const uniqueLogoSvg = (s) => s;
+      const CHECK_ICON_SVG = '<svg data-check="1"></svg>';
+      const RIGHT_CHEVRON_SVG = '<svg data-chev="1"></svg>';
+      const NEW_BADGE_INFO_SVG = '<svg data-info="1"></svg>';
+      const INFO_ICON_SVG = '<svg data-info="1"></svg>';
+      const MENU_ID = "agy-account-menu";
+      const APPEARANCE_PANEL_ID = "agy-appearance-panel";
+      const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
+      const MODS_VIEW_ID = "agy-settings-mods-view";
+      const MODEL_FLYOUT_SELECTOR =
+        '[data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout]';
+      const THINKING_LEVEL_LABELS = { low: "Low", medium: "Medium", high: "High" };
+      let activeKaliFlyout = null;
+      let activeEffortFlyout = null;
+      let suppressFlyoutHoverUntil = 0;
+      let suppressNativePersonaClearUntil = 0;
+      let cachedPersonaState = {
+        activeVariantId: "",
+        orchestratorVariantId: "",
+        personaBaseModels: { "kali-catgirl": "minimax:MiniMax-M3.1-Flash" },
+        personas: [{ id: "kali-catgirl", name: "Kali Catgirl" }],
+        catalog: [
+          { id: "MiniMax-M4", label: "MiniMax M4" },
+          { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash" },
+        ],
+        providers: {
+          opencode: {
+            connected: true,
+            accounts: [{ id: "oc1", inPool: true }],
+            enabledModels: [],
+            allModels: [{ id: "minimax-m3.1-flash-free", label: "MiniMax M3.1 Flash Free", isFree: true }],
+            models: [],
+          },
+        },
+      };
+      let cachedProvidersState = {
+        chatgpt: {
+          connected: true,
+          accounts: [{ id: "cg1", inPool: true }],
+          enabledModels: null,
+          allModels: [{ id: "gpt-6.3-astra", label: "GPT 6.3 Astra" }],
+          models: [{ id: "gpt-6.3-astra", label: "GPT 6.3 Astra" }],
+          catalog: [{ id: "gpt-6.3-astra", label: "GPT 6.3 Astra" }],
+        },
+        aistudio: {
+          connected: true,
+          accounts: [{ id: "as1", inPool: true }],
+          catalog: [
+            { id: "gemini-4-carbon", label: "Gemini Carbon", thinkingLevels: ["low", "medium", "high"] },
+            { id: "gemini-4-neon", label: "Gemini Neon", thinkingLevels: ["low", "medium", "high"] },
+          ],
+        },
+        claude: {
+          connected: true,
+          accounts: [{ id: "cl1", inPool: true }],
+          catalog: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6" }],
+        },
+        geminiweb: {
+          connected: true,
+          accounts: [{ id: "gw1", inPool: true }],
+          catalog: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
+        },
+        freebuff: {
+          connected: true,
+          accounts: [{ id: "fb1", inPool: true }],
+          enabledModels: [],
+          allModels: [{ id: "google/gemini-4-argon", displayName: "Gemini Argon" }],
+          models: [],
+        },
+      };
+      const isModEnabled = () => true;
+      const hasOpenModelSelector = () => true;
+      const clearKaliFlyoutCloseTimer = () => {};
+      const scheduleCloseKaliFlyout = () => {};
+      const scheduleCloseEffortFlyout = () => {};
+      const attachFlyoutLeaveGuards = () => () => {};
+      const positionEffortFlyout = () => {};
+      const stripRedundantThinkingLevelSuffixFromRow = () => {};
+      const stripRedundantThinkingSuffix = (s) => s;
+      const ensurePersonaStateLoaded = async () => cachedPersonaState;
+      const ensureProvidersStateLoaded = async () => cachedProvidersState;
+      const getAvailableThinkingLevels = () => ["low", "medium", "high"];
+      const getActiveThinkingLevel = () => "medium";
+      const getPersonaChosenBase = () => "minimax:MiniMax-M3.1-Flash";
+      const getPersonaBaseLabel = (_st, base) => base;
+      const clickOrchestratorSelectFallback = () => {};
+      const clickNonOrchestratorSelectFallback = () => {};
+      const dismissModelSelectorPopover = () => {};
+      const syncComposerModelTriggerLabel = () => {};
+      const getActiveConversationId = () => "conv-1";
+      const savePersonaConfigPatch = async () => cachedPersonaState;
+      ${clearEffortTimerFn}
+      ${closeEffortFn}
+      ${closeKaliFn}
+      ${closeAllFn}
+      ${getCatFn}
+      ${getConnFn}
+      ${getToggleFn}
+      ${humanizeFn}
+      ${enhanceFn}
+      return {
+        enhanceOpenModelDropdown,
+        getActiveEffortFlyout: () => activeEffortFlyout,
+        setActiveEffortTimer: (t) => { if (activeEffortFlyout) activeEffortFlyout.timer = t; },
+      };
+    })()`,
+    ctx
+  );
+
+  api.enhanceOpenModelDropdown(true);
+  const listEl = scroll.querySelector('[data-agy-persona-list="1"]');
+  assert.ok(listEl);
+
+  // Hover effort-capable Gemini Carbon row first so an effort flyout is open with a pending timer.
+  const carbonRow = listEl.querySelector('[data-agy-target-id="raw@aistudio:gemini-4-carbon"]');
+  assert.ok(carbonRow, "expected Gemini Carbon row");
+  carbonRow.dispatchEvent({ type: "pointerenter" });
+  assert.ok(body.querySelector('[data-agy-effort-flyout="1"]'), "effort flyout should open for Gemini Carbon");
+  api.setActiveEffortTimer(12345);
+
+  // Moving directly onto Kali Catgirl row cancels the pending effort timer, closes effort flyout, and opens Kali submodels.
+  const kaliRow = listEl.querySelector('[data-agy-kali-persona-row="1"]');
+  assert.ok(kaliRow, "Kali row must carry data-agy-kali-persona-row=1");
+  kaliRow.dispatchEvent({ type: "pointerenter" });
+  assert.ok(clearedEffortTimers >= 1, "hovering Kali row must clear pending effort flyout timer");
+  assert.equal(body.querySelector('[data-agy-effort-flyout="1"]'), null, "effort flyout must be closed on Kali hover");
+  const kaliFly = body.querySelector('[data-agy-kali-base-flyout="kali-catgirl"]');
+  assert.ok(kaliFly, "Kali submodel flyout must open on hover");
+  assert.equal(kaliFly.className.includes("scrollbar-none"), false, "Kali submodel flyout must not hide its scrollbar");
+  assert.ok(parseInt(kaliFly.style.maxHeight, 10) >= 500, `expected maxHeight >= 500, got ${kaliFly.style.maxHeight}`);
+
+  // All connected providers (MiniMax, ChatGPT, Claude, Gemini Web, OpenCode, Freebuff, nested AI Studio >) are present.
+  const targets = kaliFly.querySelectorAll('[data-agy-target-id]').map((el) => el.getAttribute("data-agy-target-id"));
+  assert.ok(targets.includes("kali-catgirl@minimax:MiniMax-M4"), "MiniMax missing");
+  assert.ok(targets.includes("kali-catgirl@minimax:MiniMax-M3.1-Flash"), "MiniMax M3.1 Flash missing");
+  assert.ok(targets.includes("kali-catgirl@chatgpt:gpt-6.3-astra"), "ChatGPT missing");
+  assert.ok(targets.includes("kali-catgirl@claude:claude-opus-4-6"), "Claude missing");
+  assert.ok(targets.includes("kali-catgirl@geminiweb:gemini-2.5-pro"), "Gemini Web missing");
+  assert.ok(targets.includes("kali-catgirl@opencode:minimax-m3.1-flash-free"), "OpenCode missing despite connected + cachedPersonaState.providers fallback");
+  assert.ok(targets.includes("kali-catgirl@freebuff:google/gemini-4-argon"), "Freebuff missing despite connected + empty enabledModels");
+
+  // AI Studio stays as a nested provider row whose sub-flyout produces kali-catgirl@aistudio:<model>.
+  const aisRow = kaliFly.querySelector('[data-agy-kali-provider-row="aistudio"]');
+  assert.ok(aisRow, "AI Studio nested provider row must exist");
+  aisRow.dispatchEvent({ type: "pointerenter" });
+  const aisSub = body.querySelector('[data-agy-kali-nested-flyout="aistudio"]');
+  assert.ok(aisSub, "AI Studio nested sub-flyout must open");
+  assert.ok(aisSub.querySelector('[data-agy-target-id="kali-catgirl@aistudio:gemini-4-carbon"]'));
+  assert.equal(aisSub.className.includes("scrollbar-none"), false, "AI Studio nested sub-flyout must not hide its scrollbar");
+
+  // Calling openEffortFlyout indirectly via focus on Kali row must never open an effort flyout.
+  kaliRow.dispatchEvent({ type: "focus" });
+  assert.equal(body.querySelector('[data-agy-effort-flyout="1"]'), null, "focus on Kali row must never open effort flyout");
+  assert.ok(body.querySelector('[data-agy-kali-base-flyout="kali-catgirl"]'), "focus on Kali row must keep Kali submodel flyout open");
+
+  // Source-level guard: openEffortFlyout refuses Kali persona targets unless explicitly allowed or inside activeKaliFlyout.
+  const openEffortStart = LIVE_SRC.indexOf("const openEffortFlyout = (");
+  const openEffortHead = LIVE_SRC.slice(openEffortStart, openEffortStart + 900);
+  assert.match(openEffortHead, /if \(!allowPersonaEffort && isKaliBlocked\(rowEl, targetId, popEl\)\)/);
+  assert.match(openEffortHead, /clearEffortFlyoutCloseTimer\(\);\s*closeActiveEffortFlyout\(\);/);
+});

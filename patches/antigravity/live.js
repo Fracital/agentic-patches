@@ -6162,7 +6162,11 @@
 
   function getProviderCatalog(providerId, providersStateOverride = null) {
     const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
-    const entry = provState?.[providerId];
+    const entry =
+      provState?.[providerId] ||
+      (!providersStateOverride && typeof cachedPersonaState !== "undefined"
+        ? cachedPersonaState?.providers?.[providerId]
+        : null);
     if (!entry) return [];
     if (providerId === "chatgpt" || providerId === "freebuff" || providerId === "opencode") {
       if (Array.isArray(entry.allModels) && entry.allModels.length > 0) return entry.allModels;
@@ -6174,7 +6178,11 @@
 
   function getConnectedProviderModels(providerId, providersStateOverride = null) {
     const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
-    const entry = provState?.[providerId];
+    const entry =
+      provState?.[providerId] ||
+      (!providersStateOverride && typeof cachedPersonaState !== "undefined"
+        ? cachedPersonaState?.providers?.[providerId]
+        : null);
     if (!entry) return [];
     const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
     const hasPooled = accounts.some((a) => a && a.inPool !== false);
@@ -6228,7 +6236,11 @@
 
   function getProviderToggleInfo(providerId, providersStateOverride = null) {
     const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
-    const entry = provState?.[providerId];
+    const entry =
+      provState?.[providerId] ||
+      (!providersStateOverride && typeof cachedPersonaState !== "undefined"
+        ? cachedPersonaState?.providers?.[providerId]
+        : null);
     const toggleable = providerId === "opencode" || providerId === "freebuff" || providerId === "chatgpt";
     if (!toggleable || !entry) {
       return { toggleable: false, allModels: [], enabledSet: new Set() };
@@ -14442,10 +14454,28 @@ const OPENCODE_LOGO_SVG =
     const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
     if (personas.length === 0 && catalog.length === 0) return;
 
-    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false) => {
+    const isKaliPersonaTarget = (id) => {
+      const norm = String(id || "").trim().replace(/^persona:/i, "");
+      if (!norm || norm.startsWith("raw@") || !norm.includes("@")) return false;
+      const pid = norm.slice(0, norm.indexOf("@")).trim().toLowerCase();
+      if (!pid) return false;
+      return (
+        pid.startsWith("kali") ||
+        personas.some((p) => String(p?.id || "").trim().toLowerCase() === pid)
+      );
+    };
+
+    const isKaliBlocked = (rowEl, id, popEl) =>
+      popEl !== activeKaliFlyout?.el &&
+      (rowEl?.getAttribute?.("data-agy-kali-persona-row") === "1" || isKaliPersonaTarget(id));
+
+    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false, allowPersonaEffort = false) => {
       if (!popEl?.isConnected || !rowEl?.isConnected || (typeof hasOpenModelSelector === "function" && !hasOpenModelSelector())) {
         closeAllModelFlyouts();
         return;
+      }
+      if (!allowPersonaEffort && isKaliBlocked(rowEl, targetId, popEl)) {
+        clearEffortFlyoutCloseTimer(); closeActiveEffortFlyout(); return;
       }
       if (!focusFirst && Date.now() < suppressFlyoutHoverUntil) return;
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
@@ -14453,22 +14483,14 @@ const OPENCODE_LOGO_SVG =
       if (activeEffortFlyout?.row === rowEl && activeEffortFlyout.el?.isConnected) {
         clearEffortFlyoutCloseTimer();
         positionEffortFlyout(activeEffortFlyout.el, rowEl, popEl);
-        if (focusFirst) {
-          activeEffortFlyout.el.querySelector?.('[data-testid="agy-model-selector-effort-flyout-item"]')?.focus?.();
-        }
+        if (focusFirst) activeEffortFlyout.el.querySelector?.('[data-testid="agy-model-selector-effort-flyout-item"]')?.focus?.();
         return;
       }
       closeActiveEffortFlyout();
-      if (activeKaliFlyout && popEl !== activeKaliFlyout.el) {
-        closeActiveKaliFlyout();
-      }
+      if (activeKaliFlyout && popEl !== activeKaliFlyout.el) { closeActiveKaliFlyout(); }
       if (!popEl || !popEl.isConnected) return;
 
-      const currentLevel = getActiveThinkingLevel(
-        cachedPersonaState,
-        targetId,
-        isOrchestratorSubmenu ? "orchestrator" : "direct"
-      );
+      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId, isOrchestratorSubmenu ? "orchestrator" : "direct");
       const flyEl = document.createElement("div");
       flyEl.setAttribute("role", "menu");
       flyEl.setAttribute("aria-label", "Reasoning effort");
@@ -15051,7 +15073,7 @@ const OPENCODE_LOGO_SVG =
         }
         if (typeof popEl.querySelectorAll !== "function") return;
         const openNativeTriggers = popEl.querySelectorAll(
-          '[data-testid="orchestrator-picker-row"][aria-expanded="true"], [data-testid="orchestrator-picker-row"][data-popup-open], [data-testid="model-selector-effort-group-row"][aria-expanded="true"], [data-testid="model-selector-effort-group-row"][data-popup-open]'
+          '[data-testid="orchestrator-picker-row"][aria-expanded="true"], [data-testid="orchestrator-picker-row"][data-popup-open], [data-testid="orchestrator-picker-row"][data-state="open"], [data-testid="model-selector-effort-group-row"][aria-expanded="true"], [data-testid="model-selector-effort-group-row"][data-popup-open], [data-testid="model-selector-effort-group-row"][data-state="open"]'
         );
         for (const trig of openNativeTriggers || []) {
           const ownerMenu = trig.closest?.('[role="menu"], [role="listbox"]');
@@ -15099,6 +15121,12 @@ const OPENCODE_LOGO_SVG =
             '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="model-selector-view-usage"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [data-agy-persona-option="1"], [role="option"], [role="menuitem"]'
           );
           if (!row) return;
+          if (row.getAttribute?.("data-agy-kali-persona-row") === "1") {
+            clearEffortFlyoutCloseTimer();
+            closeActiveEffortFlyout();
+            if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(pop, row);
+            return;
+          }
           if (row.getAttribute?.("data-agy-persona-option") === "1" || row.hasAttribute?.("data-agy-provider-family")) {
             if (
               activeKaliFlyout &&
@@ -15515,10 +15543,11 @@ const OPENCODE_LOGO_SVG =
           closeAllModelFlyouts();
           return;
         }
+        clearEffortFlyoutCloseTimer();
+        if (typeof closeActiveEffortFlyout === "function") closeActiveEffortFlyout();
         if (Date.now() < suppressFlyoutHoverUntil) return;
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
-          if (typeof closeActiveEffortFlyout === "function") closeActiveEffortFlyout();
           if (typeof dismissNativeEffortSubmenus === "function") dismissNativeEffortSubmenus(popEl, anchorEl);
           else {
             popEl.setAttribute?.("data-agy-flyout-open", "1");
@@ -15540,8 +15569,12 @@ const OPENCODE_LOGO_SVG =
         flyEl.setAttribute("data-agy-kali-flyout", "1");
         flyEl.setAttribute("data-agy-kali-base-flyout", persona.id);
         flyEl.className =
-          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
-        flyEl.style.maxHeight = "360px";
+          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
+        const kaliMaxH = Math.min(
+          640,
+          Math.max(360, (typeof window !== "undefined" ? window.innerHeight || 800 : 800) - 24)
+        );
+        flyEl.style.maxHeight = `${Math.round(kaliMaxH)}px`;
         flyEl.style.zIndex = "6000";
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
         const nativeKaliModels = [
@@ -15575,6 +15608,7 @@ const OPENCODE_LOGO_SVG =
 
         const sortedMm = sortModelsForProvider("minimax", catalog);
         for (const m of sortedMm) {
+          if (!m || !m.id) continue;
           const baseVal = `minimax:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
@@ -15599,8 +15633,8 @@ const OPENCODE_LOGO_SVG =
           subFlyEl.setAttribute("data-agy-provider-flyout", pid);
           subFlyEl.setAttribute("data-agy-kali-nested-flyout", pid);
           subFlyEl.className =
-            "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
-          subFlyEl.style.maxHeight = "360px";
+            "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
+          subFlyEl.style.maxHeight = `${Math.round(kaliMaxH)}px`;
           subFlyEl.style.zIndex = "6010";
           const subLabelMap =
             typeof buildProviderModelLabelMap === "function"
@@ -15679,6 +15713,37 @@ const OPENCODE_LOGO_SVG =
           };
         };
 
+        const getKaliFlyoutProviderModels = (pid) => {
+          const entry =
+            (typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[pid] : null) ||
+            cachedPersonaState?.providers?.[pid] ||
+            null;
+          const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
+          const hasPooled = accounts.some((a) => a && a.inPool !== false);
+          const isConnected = Boolean(hasPooled || entry?.connected);
+          if (pid === "opencode") {
+            const tInfo = safeToggleInfo("opencode");
+            if (isConnected || entry?.freeModelsEnabled === true) {
+              return sortModelsForProvider(
+                pid,
+                tInfo.allModels.length > 0 ? tInfo.allModels : getConnectedProviderModels(pid)
+              );
+            }
+            return sortModelsForProvider(pid, getConnectedProviderModels(pid));
+          }
+          if (pid === "freebuff" || pid === "chatgpt") {
+            if (isConnected) {
+              const tInfo = safeToggleInfo(pid);
+              return sortModelsForProvider(
+                pid,
+                tInfo.allModels.length > 0 ? tInfo.allModels : getConnectedProviderModels(pid)
+              );
+            }
+            return [];
+          }
+          return sortModelsForProvider(pid, getConnectedProviderModels(pid));
+        };
+
         const flyoutProviders = [
           ["claude", CLAUDE_LOGO_SVG],
           ["chatgpt", OPENAI_LOGO_SVG],
@@ -15688,7 +15753,7 @@ const OPENCODE_LOGO_SVG =
           ["freebuff", FREEBUFF_LOGO_SVG],
         ];
         for (const [pid, pLogo] of flyoutProviders) {
-          let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
+          let pModels = getKaliFlyoutProviderModels(pid);
           if (pModels.length === 0) continue;
           if (pid === "aistudio") {
             const pTitle = "AI Studio";
@@ -15820,7 +15885,7 @@ const OPENCODE_LOGO_SVG =
               "",
               false,
               { personaBaseModels: { [persona.id]: baseVal } },
-              { hideNewBadge: pid === "opencode" }
+              { hideNewBadge: pid === "opencode" || pid === "freebuff" || pid === "chatgpt" || pid === "claude" || pid === "geminiweb" }
             );
             flyEl.appendChild(bRow);
           }
@@ -15869,6 +15934,7 @@ const OPENCODE_LOGO_SVG =
         const baseLabel = personaEffortLabel ? stripRedundantThinkingSuffix(rawBaseLabel) : rawBaseLabel;
         const inlineBase = [baseLabel, personaEffortLabel].filter(Boolean).join(" ");
         const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, inlineBase, true);
+        pRow.setAttribute("data-agy-kali-persona-row", "1");
         pRow.setAttribute("aria-haspopup", "menu");
         const pChev = pRow.querySelector?.('[data-agy-effort-chevron="1"]');
         if (pChev && typeof pChev.addEventListener === "function") {
@@ -15899,25 +15965,37 @@ const OPENCODE_LOGO_SVG =
             ev.preventDefault();
             ev.stopPropagation();
             closeActiveKaliFlyout();
-            openEffortFlyout(pRow, targetId, isActive, isOrchestratorSubmenu, pop, focusFirst);
+            openEffortFlyout(pRow, targetId, isActive, isOrchestratorSubmenu, pop, focusFirst, true);
           };
           pEffortLbl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
           pEffortLbl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
           pEffortLbl.addEventListener("click", (ev) => openPersonaEffort(ev, false));
         }
         pRow.addEventListener("pointerenter", () => {
+          clearEffortFlyoutCloseTimer();
+          closeActiveEffortFlyout();
           clearKaliFlyoutCloseTimer();
           openKaliBaseModelFlyout(pRow, persona, pop);
         });
         pRow.addEventListener("mouseenter", () => {
+          clearEffortFlyoutCloseTimer();
+          closeActiveEffortFlyout();
           clearKaliFlyoutCloseTimer();
           openKaliBaseModelFlyout(pRow, persona, pop);
         });
         pRow.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
-        pRow.addEventListener("focus", () => openKaliBaseModelFlyout(pRow, persona, pop));
+        pRow.addEventListener("focus", () => {
+          clearEffortFlyoutCloseTimer();
+          closeActiveEffortFlyout();
+          clearKaliFlyoutCloseTimer();
+          openKaliBaseModelFlyout(pRow, persona, pop);
+        });
         pRow.addEventListener("keydown", (ev) => {
           if (ev.key === "ArrowRight") {
             ev.preventDefault();
+            clearEffortFlyoutCloseTimer();
+            closeActiveEffortFlyout();
+            clearKaliFlyoutCloseTimer();
             openKaliBaseModelFlyout(pRow, persona, pop);
           }
         });
