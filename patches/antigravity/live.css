@@ -4090,7 +4090,7 @@ html.light .agy-add-acct-status[data-error="1"] {
 
 /* Main sidebar bottom-left Claude 1:1 profile bar (below Settings and SSH: devbox) */
 [data-agy-hidden-native-settings="1"],
-[data-agy-hidden-native-settings-wrap="1"],
+[data-agy-hidden-native-settings-wrap="1"]:not(:has([data-agy-role="ssh-pill"])),
 html[data-agy-sidebar-visible="1"] .agy-tabstrip-profile,
 html[data-agy-tabbar-enabled="1"] [data-agy-hidden-sidebar-pinned="1"],
 html[data-agy-tabbar-enabled="1"] [data-testid="conversation-row-sidebar"][data-pinned="true"] {
@@ -10270,17 +10270,6 @@ aside[aria-label="Sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):n
   background: color-mix(in srgb, var(--agy-theme-accent, #ff2e93) 20%, transparent);
 }
 
-.agy-surf-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.agy-surf-tab.is-custom .agy-surf-dot {
-  background: var(--agy-theme-accent, #ff2e93);
-}
-
 .agy-surf-controls {
   display: flex;
   flex-direction: column;
@@ -10370,15 +10359,6 @@ aside[aria-label="Sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):n
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-html.agy-hide-thinking-traces [data-testid="thinking-collapsible-trigger"],
-html.agy-hide-thinking-traces [data-testid="thinking-collapsible-content"],
-html.agy-hide-thinking-traces div:has(> [data-testid="thinking-collapsible-trigger"]),
-html.agy-hide-thinking-traces div:has(> [data-testid="thinking-collapsible-content"]),
-html.agy-hide-thinking-traces #csg-thinking-block,
-html.agy-hide-thinking-traces .csg-thinking-disclosure {
-  display: none !important;
 }
 
 .agy-voice-advanced {

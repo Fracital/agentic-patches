@@ -5235,6 +5235,18 @@ class AccountProxyManager {
       fallback: modelFallback.normalizeFallbackConfig(saved?.fallback),
       swarm: normalizeSwarmConfig(saved?.swarm),
       voiceAgent: voiceAgent.normalizeVoiceAgentConfig(saved?.voiceAgent),
+      ...(saved?.tabStrip && typeof saved.tabStrip === "object" && !Array.isArray(saved.tabStrip)
+        ? { tabStrip: saved.tabStrip }
+        : {}),
+      ...(Array.isArray(saved?.sidebarOrder)
+        ? {
+            sidebarOrder: saved.sidebarOrder.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()),
+            sidebarOrderUpdatedAt:
+              Number.isFinite(Number(saved.sidebarOrderUpdatedAt)) && Number(saved.sidebarOrderUpdatedAt) > 0
+                ? Math.floor(Number(saved.sidebarOrderUpdatedAt))
+                : 0,
+          }
+        : {}),
       personaMod: {
         ...DEFAULT_AGENTIC_CONFIG.personaMod,
         ...(saved?.personaMod && typeof saved.personaMod === "object" && !Array.isArray(saved.personaMod)
@@ -5427,6 +5439,31 @@ class AccountProxyManager {
         ...(partial?.voiceAgent && typeof partial.voiceAgent === "object" ? partial.voiceAgent : {}),
       }),
     };
+    if (partial?.tabStrip && typeof partial.tabStrip === "object" && !Array.isArray(partial.tabStrip)) {
+      const curTs = Number(cur.tabStrip?.updatedAt || 0);
+      const nextTs = Number(partial.tabStrip.updatedAt || 0);
+      if (!cur.tabStrip || nextTs >= curTs) {
+        next.tabStrip = { ...partial.tabStrip };
+      } else {
+        next.tabStrip = cur.tabStrip;
+      }
+    }
+    if (Array.isArray(partial?.sidebarOrder)) {
+      const curOrderTs = Number(cur.sidebarOrderUpdatedAt || 0);
+      const nextOrderTs =
+        Number.isFinite(Number(partial.sidebarOrderUpdatedAt)) && Number(partial.sidebarOrderUpdatedAt) > 0
+          ? Math.floor(Number(partial.sidebarOrderUpdatedAt))
+          : 0;
+      if (!Array.isArray(cur.sidebarOrder) || nextOrderTs >= curOrderTs) {
+        next.sidebarOrder = partial.sidebarOrder
+          .filter((x) => typeof x === "string" && x.trim())
+          .map((x) => x.trim());
+        next.sidebarOrderUpdatedAt = nextOrderTs || Date.now();
+      } else {
+        next.sidebarOrder = cur.sidebarOrder;
+        next.sidebarOrderUpdatedAt = curOrderTs;
+      }
+    }
     if (next.mods && typeof next.mods === "object") {
       delete next.mods.modelPicker;
       delete next.mods.modelHijack;
@@ -5935,6 +5972,28 @@ class AccountProxyManager {
         filesWritten += 1;
       } catch (err) {
         try { console.error("[accountProxy] personaMod merge error:", err?.message || err); } catch {}
+      }
+    }
+    if (
+      (bundle.tabStrip && typeof bundle.tabStrip === "object" && !Array.isArray(bundle.tabStrip)) ||
+      Array.isArray(bundle.sidebarOrder)
+    ) {
+      try {
+        const uiPatch = {};
+        if (bundle.tabStrip && typeof bundle.tabStrip === "object" && !Array.isArray(bundle.tabStrip)) {
+          uiPatch.tabStrip = bundle.tabStrip;
+        }
+        if (Array.isArray(bundle.sidebarOrder)) {
+          uiPatch.sidebarOrder = bundle.sidebarOrder;
+          uiPatch.sidebarOrderUpdatedAt =
+            Number.isFinite(Number(bundle.sidebarOrderUpdatedAt)) && Number(bundle.sidebarOrderUpdatedAt) > 0
+              ? Math.floor(Number(bundle.sidebarOrderUpdatedAt))
+              : 0;
+        }
+        this.saveAgenticConfig(uiPatch);
+        filesWritten += 1;
+      } catch (err) {
+        try { console.error("[accountProxy] tabStrip/sidebarOrder merge error:", err?.message || err); } catch {}
       }
     }
     const hasCoreProfiles = Boolean(
@@ -19966,10 +20025,26 @@ function buildLocalCredentialBundle(opts = {}) {
     } catch {}
   }
 
+  const savedCfgForBundle = readJsonSafe(getAgenticConfigFile(), {});
   return {
     profiles,
     disabledProfiles: [...disabledProfiles],
     disabledEmails: [...disabledEmails],
+    ...(savedCfgForBundle?.tabStrip &&
+    typeof savedCfgForBundle.tabStrip === "object" &&
+    !Array.isArray(savedCfgForBundle.tabStrip)
+      ? { tabStrip: savedCfgForBundle.tabStrip }
+      : {}),
+    ...(Array.isArray(savedCfgForBundle?.sidebarOrder)
+      ? {
+          sidebarOrder: savedCfgForBundle.sidebarOrder,
+          sidebarOrderUpdatedAt:
+            Number.isFinite(Number(savedCfgForBundle.sidebarOrderUpdatedAt)) &&
+            Number(savedCfgForBundle.sidebarOrderUpdatedAt) > 0
+              ? Math.floor(Number(savedCfgForBundle.sidebarOrderUpdatedAt))
+              : 0,
+        }
+      : {}),
     claudeMd,
     claudeCredentials,
     claudeState,

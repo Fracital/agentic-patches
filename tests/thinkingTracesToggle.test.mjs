@@ -12,27 +12,49 @@ const require = createRequire(import.meta.url);
 const liveSrc = fs.readFileSync(path.join(repoRoot, "patches/antigravity/live.js"), "utf8");
 const liveCss = fs.readFileSync(path.join(repoRoot, "patches/antigravity/live.css"), "utf8");
 const cliSrc = fs.readFileSync(path.join(repoRoot, "bin/agentic-patches.mjs"), "utf8");
+const remoteSyncSrc = fs.readFileSync(path.join(repoRoot, "patches/antigravity/remoteSyncHub.js"), "utf8");
+const tabStripSrc = fs.readFileSync(path.join(repoRoot, "patches/antigravity/tabStrip.js"), "utf8");
 const customPatches = require(path.join(repoRoot, "patches/antigravity/customPatches.js"));
 
-test("thinkingTraces mod is registered in DEFAULT_MODS, MOD_DEFINITIONS, customPatches, and CLI", () => {
-  assert.match(liveSrc, /^\s*thinkingTraces:\s*true,/m);
-  assert.match(liveSrc, /id:\s*"thinkingTraces",\s*\n\s*title:\s*"Show Thinking Traces"/);
-  assert.ok(customPatches.__KNOWN_MODS.includes("thinkingTraces"));
-  assert.match(cliSrc, /"thinkingTraces"/);
+test("invented thinkingTraces mod is removed everywhere and stale hide state is cleared", () => {
+  assert.doesNotMatch(liveSrc, /^\s*thinkingTraces:\s*(?:true|false),/m);
+  assert.doesNotMatch(liveSrc, /id:\s*"thinkingTraces"/);
+  assert.doesNotMatch(liveSrc, /function applyThinkingTracesModState\(\)/);
+  assert.match(liveSrc, /function clearStaleThinkingTracesHide\(\)/);
+  assert.ok(!customPatches.__KNOWN_MODS.includes("thinkingTraces"));
+  assert.doesNotMatch(cliSrc, /"thinkingTraces"/);
+  assert.doesNotMatch(liveCss, /html\.agy-hide-thinking-traces/);
 });
 
-test("live.js wires thinking trace visibility toggle without injecting a composer button", () => {
-  assert.match(liveSrc, /const THINKING_TRACES_STYLE_ID = "agy-mod-thinking-traces-style";/);
-  assert.match(liveSrc, /function applyThinkingTracesModState\(\)/);
-  assert.match(liveSrc, /\[data-testid="thinking-collapsible-trigger"\]/);
-  assert.match(liveSrc, /\[data-testid="thinking-collapsible-content"\]/);
-  assert.doesNotMatch(liveSrc, /ensureThinkingTracesToggle/);
-  assert.doesNotMatch(liveSrc, /agy-thinking-traces-toggle/);
+test("Surface Backgrounds tabs do not render invented agy-surf-dot spans or styles", () => {
+  assert.doesNotMatch(liveSrc, /agy-surf-dot/);
+  assert.doesNotMatch(liveCss, /\.agy-surf-dot/);
 });
 
-test("live.css defines hide-thinking-traces rules without composer button styles", () => {
-  assert.doesNotMatch(liveCss, /\.agy-thinking-traces-btn/);
-  assert.match(liveCss, /html\.agy-hide-thinking-traces/);
-  assert.match(liveCss, /\[data-testid="thinking-collapsible-trigger"\]/);
-  assert.match(liveCss, /\[data-testid="thinking-collapsible-content"\]/);
+test("SSH: devbox button and wrapper are never left hidden by native settings hiding", () => {
+  assert.match(
+    liveSrc,
+    /if \(el\.dataset\?\.agyRole === "ssh-pill" \|\| \/\^ssh:\\s\*\\S\+\/i\.test\(rawTxt\)\)/
+  );
+  assert.match(
+    liveSrc,
+    /wrap\.removeAttribute\("data-agy-hidden-native-settings-wrap"\)/
+  );
+  assert.match(
+    liveCss,
+    /\[data-agy-hidden-native-settings-wrap="1"\]:not\(:has\(\[data-agy-role="ssh-pill"\]\)\)/
+  );
+});
+
+test("remoteSyncHub syncs tabStrip/sidebarOrder keys and broadcasts account SSE on mutations", () => {
+  assert.match(remoteSyncSrc, /"agy\.tabStrip\.v1"/);
+  assert.match(remoteSyncSrc, /"agy\.sidebarOrder\.v1"/);
+  assert.match(remoteSyncSrc, /const broadcastCurrentAccount = \(\) =>/);
+  assert.match(remoteSyncSrc, /if \(method === "POST"\) \{\s*broadcastCurrentAccount\(\);\s*\}/);
+});
+
+test("tabStrip stamps updatedAt and applies agy:tabstrip-config-sync without feedback loops", () => {
+  assert.match(tabStripSrc, /updatedAt:\s*Date\.now\(\)/);
+  assert.match(tabStripSrc, /window\.addEventListener\("agy:tabstrip-config-sync",\s*onConfigTabStripSync\)/);
+  assert.match(tabStripSrc, /commitState\(incoming,\s*\{\s*persist:\s*false,\s*notify:\s*false\s*\}\)/);
 });

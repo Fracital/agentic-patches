@@ -325,7 +325,6 @@
     orchestratorQuotaFallback: false,
     tokenmaxxing: true,
     voiceAgent: true,
-    thinkingTraces: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -403,15 +402,9 @@
       title: "Hey Agent (Local Voice)",
       description: "Local wake-word ('Hey Agent') dictation, voice commands, and Kokoro TTS via companion.",
     },
-    {
-      id: "thinkingTraces",
-      title: "Show Thinking Traces",
-      description: "Show reasoning and thinking trace blocks in conversations.",
-    },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
   const SNOW_MOD_STYLE_ID = "agy-mod-snow-style";
-  const THINKING_TRACES_STYLE_ID = "agy-mod-thinking-traces-style";
 
   function sanitizeModsObject(rawMods) {
     const out = { ...DEFAULT_MODS };
@@ -511,32 +504,9 @@
     }
   }
 
-  function applyThinkingTracesModState() {
-    const showThinking = isModEnabled("thinkingTraces");
-    const root = document.documentElement;
-    if (root?.classList) {
-      root.classList.toggle("agy-hide-thinking-traces", !showThinking);
-    }
-    let styleEl = document.getElementById(THINKING_TRACES_STYLE_ID);
-    if (showThinking) {
-      if (styleEl) styleEl.remove();
-    } else {
-      if (!styleEl) {
-        styleEl = document.createElement("style");
-        styleEl.id = THINKING_TRACES_STYLE_ID;
-        document.head?.appendChild(styleEl);
-      }
-      styleEl.textContent = [
-        '[data-testid="thinking-collapsible-trigger"],',
-        '[data-testid="thinking-collapsible-content"],',
-        'div:has(> [data-testid="thinking-collapsible-trigger"]),',
-        'div:has(> [data-testid="thinking-collapsible-content"]),',
-        "#csg-thinking-block,",
-        ".csg-thinking-disclosure {",
-        "  display: none !important;",
-        "}",
-      ].join("\n");
-    }
+  function clearStaleThinkingTracesHide() {
+    document.documentElement?.classList?.remove("agy-hide-thinking-traces");
+    document.getElementById("agy-mod-thinking-traces-style")?.remove();
   }
 
   function syncCustomThemeModState(opts = {}) {
@@ -603,7 +573,7 @@
       restoreFromDisabled: Boolean(opts.restoreFromDisabled),
     });
     applySnowEffectModState();
-    applyThinkingTracesModState();
+    clearStaleThinkingTracesHide();
     if (!isModEnabled("accountSwitcher")) {
       closeMenu();
       hideAccountsView();
@@ -1836,7 +1806,7 @@
     }
     try {
       applySnowEffectModState();
-      applyThinkingTracesModState();
+      clearStaleThinkingTracesHide();
     } catch {}
   }
 
@@ -2981,13 +2951,18 @@
 
   function isNativeSidebarSettingsButton(el) {
     if (!(el instanceof HTMLElement)) return false;
-    if (el.dataset?.agyRole === "ssh-pill") return false;
+    const rawTxt = String(el.textContent || "").replace(/\s+/g, " ").trim();
+    if (el.dataset?.agyRole === "ssh-pill" || /^ssh:\s*\S+/i.test(rawTxt)) {
+      if (el.dataset?.agyHiddenNativeSettings === "1") {
+        el.removeAttribute("data-agy-hidden-native-settings");
+      }
+      return false;
+    }
     if (typeof el.closest === "function" && el.closest(getSidebarSettingsExcludeSelector())) {
       return false;
     }
     if (el.dataset?.agyHiddenNativeSettings === "1") return true;
 
-    const rawTxt = String(el.textContent || "").replace(/\s+/g, " ").trim();
     const nonIconTxt = readNonIconButtonText(el);
     const cleanTxt = stripSettingsLabelNoise(nonIconTxt || rawTxt);
     const aria = String(el.getAttribute?.("aria-label") || "").trim();
@@ -3110,6 +3085,24 @@
     if (!shouldHide) {
       restoreHiddenNativeSidebarSettings();
       return;
+    }
+    for (const el of document.querySelectorAll("[data-agy-hidden-native-settings='1']")) {
+      const txt = String(el.textContent || "").replace(/\s+/g, " ").trim();
+      if (el.dataset?.agyRole === "ssh-pill" || /^ssh:\s*\S+/i.test(txt)) {
+        el.removeAttribute("data-agy-hidden-native-settings");
+        if (cachedHiddenNativeSettingsBtn === el) {
+          cachedHiddenNativeSettingsBtn = null;
+        }
+      }
+    }
+    for (const wrap of document.querySelectorAll("[data-agy-hidden-native-settings-wrap='1']")) {
+      if (
+        wrap.children.length !== 1 ||
+        wrap.querySelector(`#${SIDEBAR_PROFILE_BAR_ID}, [data-agy-role="ssh-pill"]`) ||
+        /ssh:\s*\S+/i.test(String(wrap.textContent || ""))
+      ) {
+        wrap.removeAttribute("data-agy-hidden-native-settings-wrap");
+      }
     }
     if (!forceScan && !settingsBtn) {
       if (
@@ -20181,7 +20174,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   syncCustomThemeModState({ syncNative: false, persistBg: false });
   applySnowEffectModState();
-  applyThinkingTracesModState();
+  clearStaleThinkingTracesHide();
 
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
@@ -21594,11 +21587,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         tab.type = "button";
         tab.className = `agy-surf-tab${isActive ? " is-active" : ""}${isCustomized ? " is-custom" : ""}`;
         tab.dataset.surfaceId = def.id;
-        const dot = document.createElement("span");
-        dot.className = "agy-surf-dot";
         const label = document.createElement("span");
         label.textContent = def.label;
-        tab.appendChild(dot);
         tab.appendChild(label);
         tab.addEventListener("click", () => {
           activeSurfaceTabId = def.id;
@@ -26688,6 +26678,22 @@ html.agy-custom-theme-active .agy-btn-primary {
           }
         }
       }
+    }
+    if (
+      (cfg?.tabStrip && typeof cfg.tabStrip === "object") ||
+      Array.isArray(cfg?.sidebarOrder)
+    ) {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("agy:tabstrip-config-sync", {
+            detail: {
+              tabStrip: cfg.tabStrip && typeof cfg.tabStrip === "object" ? cfg.tabStrip : null,
+              sidebarOrder: Array.isArray(cfg.sidebarOrder) ? cfg.sidebarOrder : null,
+              sidebarOrderUpdatedAt: Number(cfg.sidebarOrderUpdatedAt) || 0,
+            },
+          })
+        );
+      } catch {}
     }
     syncModsRuntime();
     if (modsTabActive) renderModsViewContent();

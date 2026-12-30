@@ -29,6 +29,8 @@ const SYNC_STORAGE_EXACT_KEYS = [
   "new-convo-last-selected-project",
   "new-convo-magic-workspace-selected",
   "pinned_conversations_order",
+  "agy.tabStrip.v1",
+  "agy.sidebarOrder.v1",
   "sidebarWidth",
   "auxPaneWidth",
   "zoomLevel",
@@ -2491,6 +2493,13 @@ class RemoteSyncHubServer {
           sendJson(res, 200, this.accountManager.exportCredentialBundle());
           return;
         }
+        const broadcastCurrentAccount = () => {
+          try {
+            if (typeof this.accountManager.getStatus === "function") {
+              this.broadcastAccount(this.accountManager.getStatus());
+            }
+          } catch {}
+        };
         if (method === "POST" && pathname === "/account/bundle") {
           const body = await readJsonBody(req);
           const payload = body && typeof body === "object" && !Array.isArray(body) ? { ...body } : {};
@@ -2502,6 +2511,7 @@ class RemoteSyncHubServer {
             payload.personaMod = sanitizeIncomingPersonaMod(payload.personaMod, localPm);
           }
           const extracted = this.accountManager.applyRemoteCredentialBundle(payload, { syncClaude: true });
+          broadcastCurrentAccount();
           sendJson(res, 200, { ok: true, ...extracted });
           return;
         }
@@ -2533,40 +2543,44 @@ class RemoteSyncHubServer {
         }
         if (method === "POST" && pathname === "/account/save-local") {
           const body = await readJsonBody(req);
-          sendJson(res, 200, await this.accountManager.saveLocalProfile(body?.name));
+          const saved = await this.accountManager.saveLocalProfile(body?.name);
+          broadcastCurrentAccount();
+          sendJson(res, 200, saved);
           return;
         }
         if (method === "POST" && pathname === "/account/save-aistudio-web") {
           const body = await readJsonBody(req);
-          sendJson(
-            res,
-            200,
-            await this.accountManager.saveAiStudioWebProfile(body?.name, body?.session || body)
-          );
+          const saved = await this.accountManager.saveAiStudioWebProfile(body?.name, body?.session || body);
+          broadcastCurrentAccount();
+          sendJson(res, 200, saved);
           return;
         }
         if (method === "POST" && pathname === "/account/save-chatgpt-web") {
           const body = await readJsonBody(req);
-          sendJson(
-            res,
-            200,
-            await this.accountManager.saveChatGptWebProfile(body?.name, body?.session || body)
-          );
+          const saved = await this.accountManager.saveChatGptWebProfile(body?.name, body?.session || body);
+          broadcastCurrentAccount();
+          sendJson(res, 200, saved);
           return;
         }
         if (method === "POST" && pathname === "/account/save-claude") {
           const body = await readJsonBody(req);
-          sendJson(res, 200, await this.accountManager.saveClaudeDesktopProfile(body?.name, body || {}));
+          const saved = await this.accountManager.saveClaudeDesktopProfile(body?.name, body || {});
+          broadcastCurrentAccount();
+          sendJson(res, 200, saved);
           return;
         }
         if (method === "POST" && pathname === "/account/sync-remote") {
           const body = await readJsonBody(req);
-          sendJson(res, 200, await this.accountManager.syncRemoteProfiles(body || {}));
+          const synced = await this.accountManager.syncRemoteProfiles(body || {});
+          broadcastCurrentAccount();
+          sendJson(res, 200, synced);
           return;
         }
         if (method === "POST" && pathname === "/account/config") {
           const body = await readJsonBody(req);
-          sendJson(res, 200, await this.accountManager.saveAgenticConfig(body || {}));
+          const savedCfg = await this.accountManager.saveAgenticConfig(body || {});
+          broadcastCurrentAccount();
+          sendJson(res, 200, savedCfg);
           return;
         }
         if (method === "POST" && pathname === "/account/switch") {
@@ -2600,6 +2614,9 @@ class RemoteSyncHubServer {
             const body = method === "POST" ? await readJsonBody(req) : null;
             const bodyBuf = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.alloc(0);
             await targetFn.call(this.accountManager, subPath, req, res, bodyBuf);
+            if (method === "POST") {
+              broadcastCurrentAccount();
+            }
             return;
           }
         }

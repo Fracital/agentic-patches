@@ -488,6 +488,7 @@ test("exports expected constants and defaults", () => {
     tabOrder: [],
     groups: {},
     tabGroupMap: {},
+    updatedAt: 0,
   });
 });
 

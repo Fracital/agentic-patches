@@ -58,6 +58,7 @@
     tabOrder: [],
     groups: {},
     tabGroupMap: {},
+    updatedAt: 0,
   };
 
   function isPlainObject(value) {
@@ -155,6 +156,7 @@
       tabOrder: [...(state.tabOrder || [])],
       groups,
       tabGroupMap: { ...(state.tabGroupMap || {}) },
+      updatedAt: Number.isFinite(Number(state.updatedAt)) && Number(state.updatedAt) > 0 ? Math.floor(Number(state.updatedAt)) : 0,
     };
   }
 
@@ -220,6 +222,11 @@
       }
     }
 
+    const updatedAt =
+      Number.isFinite(Number(src.updatedAt)) && Number(src.updatedAt) > 0
+        ? Math.floor(Number(src.updatedAt))
+        : 0;
+
     return {
       position,
       tabBarEnabled,
@@ -232,6 +239,7 @@
       tabOrder,
       groups,
       tabGroupMap,
+      updatedAt,
     };
   }
 
@@ -1668,15 +1676,20 @@
     }
 
     function persistState(nextState) {
+      const stamped = {
+        ...nextState,
+        updatedAt: Date.now(),
+      };
+      state = sanitizeTabStripState(stamped);
       try {
-        window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(nextState));
+        window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(state));
       } catch (_err) {
         // Ignore storage quota or sandbox errors.
       }
       try {
         const bridge = window.agyAccountBridge;
         if (bridge && typeof bridge.saveConfig === "function") {
-          void Promise.resolve(bridge.saveConfig({ tabStrip: cloneState(nextState) })).catch(
+          void Promise.resolve(bridge.saveConfig({ tabStrip: cloneState(state) })).catch(
             () => {}
           );
         }
@@ -3119,11 +3132,76 @@
       }
     }
 
-    function saveSidebarOrder(ids) {
+    const SIDEBAR_ORDER_UPDATED_AT_KEY = "agy.sidebarOrderUpdatedAt.v1";
+
+    function loadSidebarOrderUpdatedAt() {
       try {
-        window.localStorage?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(uniqueStringList(ids)));
+        const raw = window.localStorage?.getItem(SIDEBAR_ORDER_UPDATED_AT_KEY);
+        const ts = Number(raw);
+        return Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+      } catch (_err) {
+        return 0;
+      }
+    }
+
+    function saveSidebarOrder(ids, opts = {}) {
+      const clean = uniqueStringList(ids);
+      const ts =
+        Number.isFinite(Number(opts.updatedAt)) && Number(opts.updatedAt) > 0
+          ? Math.floor(Number(opts.updatedAt))
+          : Date.now();
+      try {
+        window.localStorage?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(clean));
+        window.localStorage?.setItem(SIDEBAR_ORDER_UPDATED_AT_KEY, String(ts));
       } catch (_err) {
         // Ignore storage errors.
+      }
+      if (opts.syncRemote !== false) {
+        try {
+          const bridge = window.agyAccountBridge;
+          if (bridge && typeof bridge.saveConfig === "function") {
+            void Promise.resolve(
+              bridge.saveConfig({ sidebarOrder: clean, sidebarOrderUpdatedAt: ts })
+            ).catch(() => {});
+          }
+        } catch (_err) {
+          // Ignore bridge errors so local UI stays responsive.
+        }
+      }
+    }
+
+    function onConfigTabStripSync(ev) {
+      const detail = ev?.detail;
+      if (!isPlainObject(detail)) return;
+      if (isPlainObject(detail.tabStrip)) {
+        const incoming = sanitizeTabStripState(detail.tabStrip);
+        const localTs = Number(state?.updatedAt) || 0;
+        const incomingTs = Number(incoming?.updatedAt) || 0;
+        const shouldApply =
+          (incomingTs > 0 && incomingTs > localTs) ||
+          (localTs === 0 && incoming.tabOrder.length > 0 && state.tabOrder.length === 0);
+        if (shouldApply) {
+          try {
+            window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(incoming));
+          } catch (_err) {}
+          commitState(incoming, { persist: false, notify: false });
+        }
+      }
+      if (Array.isArray(detail.sidebarOrder)) {
+        const incomingOrder = uniqueStringList(detail.sidebarOrder);
+        const localOrderTs = loadSidebarOrderUpdatedAt();
+        const incomingOrderTs =
+          Number.isFinite(Number(detail.sidebarOrderUpdatedAt)) && Number(detail.sidebarOrderUpdatedAt) > 0
+            ? Math.floor(Number(detail.sidebarOrderUpdatedAt))
+            : 0;
+        const localOrder = loadSidebarOrder();
+        const shouldApplyOrder =
+          (incomingOrderTs > 0 && incomingOrderTs > localOrderTs) ||
+          (localOrderTs === 0 && incomingOrder.length > 0 && localOrder.length === 0);
+        if (shouldApplyOrder) {
+          saveSidebarOrder(incomingOrder, { updatedAt: incomingOrderTs || Date.now(), syncRemote: false });
+          applySidebarOrderToRows(incomingOrder);
+        }
       }
     }
 
@@ -7192,6 +7270,7 @@
       window.addEventListener(ROUTE_CHANGE_EVENT, onLocationChange);
       window.addEventListener("resize", onWindowResize);
       window.addEventListener("storage", onStorageChange);
+      window.addEventListener("agy:tabstrip-config-sync", onConfigTabStripSync);
       bindHoverPrefetchListener();
       lastPathname = String(window.location?.pathname || "");
 
@@ -7260,6 +7339,7 @@
       }
       window.removeEventListener("resize", onWindowResize);
       window.removeEventListener("storage", onStorageChange);
+      window.removeEventListener("agy:tabstrip-config-sync", onConfigTabStripSync);
       unbindHoverPrefetchListener();
       if (observer) {
         observer.disconnect();

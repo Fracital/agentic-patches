@@ -72,7 +72,6 @@ const KNOWN_MODS = [
   "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
-  "thinkingTraces",
 ];
 exports.__KNOWN_MODS = KNOWN_MODS;
 
@@ -1459,8 +1458,24 @@ function registerIpcHandlers(mgr) {
         return mergeRemoteAndLocalUsage(remoteVal, localVal);
       },
       "agy-account:switch": async (event, name, opts) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().switchProfile(name, opts || {});
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
+        if (!client) {
+          const localSt = await requireLocalMgr().switchProfile(name, opts || {});
+          hubServer?.broadcastAccount(localSt);
+          broadcastStateChange(localSt);
+          if (remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/switch", { name, opts: opts || {} })
+                .then((rSt) => {
+                  const merged = mergeAccountStatuses(rSt, localSt);
+                  sendToLiveRemoteWindows(hId, "agy-account:state-changed", merged);
+                })
+                .catch(() => {});
+            }
+          }
+          return localSt;
+        }
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/switch", { name, opts: opts || {} }),
           mgr ? mgr.switchProfile(name, opts || {}) : Promise.resolve(null),
@@ -1468,12 +1483,31 @@ function registerIpcHandlers(mgr) {
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
         const localSt = localRes.status === "fulfilled" ? localRes.value : null;
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
-        return mergeAccountStatuses(remoteSt, localSt);
+        const merged = mergeAccountStatuses(remoteSt, localSt);
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", merged);
+        broadcastStateChange(merged);
+        return merged;
       },
       "agy-account:setAutoSwitch": async (event, enabled) => {
         const next = Boolean(enabled);
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().setAutoSwitch(next);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
+        if (!client) {
+          const localSt = await requireLocalMgr().setAutoSwitch(next);
+          hubServer?.broadcastAccount(localSt);
+          broadcastStateChange(localSt);
+          if (remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/auto-switch", { enabled: next })
+                .then((rSt) => {
+                  const merged = mergeAccountStatuses(rSt, localSt);
+                  sendToLiveRemoteWindows(hId, "agy-account:state-changed", merged);
+                })
+                .catch(() => {});
+            }
+          }
+          return localSt;
+        }
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/auto-switch", { enabled: next }),
           mgr ? Promise.resolve(mgr.setAutoSwitch(next)) : Promise.resolve(null),
@@ -1481,21 +1515,60 @@ function registerIpcHandlers(mgr) {
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
         const localSt = localRes.status === "fulfilled" ? localRes.value : null;
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
-        return mergeAccountStatuses(remoteSt, localSt);
+        const merged = mergeAccountStatuses(remoteSt, localSt);
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", merged);
+        broadcastStateChange(merged);
+        return merged;
       },
       "agy-account:getConfig": (event) =>
         callRemoteOrLocal(event, "GET", "/account/config", undefined, () =>
           requireLocalMgr().getAgenticConfig()
         ),
       "agy-account:saveConfig": async (event, partial) => {
-        const { client } = getRemoteContextForSender(event?.sender);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
         const result = await callRemoteOrLocal(event, "POST", "/account/config", partial || {}, () =>
           requireLocalMgr().saveAgenticConfig(partial || {})
         );
-        // Push local personaMod changes immediately so devbox/PC thread models do not wait for the 5m timer.
-        if (!client && partial?.personaMod && remoteClientsByHostId.size > 0) {
-          for (const [hId, rClient] of remoteClientsByHostId.entries()) {
-            void syncRemoteAccountBundleFromClient(hId, rClient, { pushLocal: true });
+        if (client && hostId) {
+          try {
+            const remoteSt = await client.callAccount("GET", "/account/status");
+            if (remoteSt) {
+              sendToLiveRemoteWindows(hostId, "agy-account:state-changed", remoteSt);
+              broadcastStateChange(remoteSt);
+            }
+          } catch {}
+        } else if (!client) {
+          try {
+            const localSt = mgr?.getStatus?.();
+            if (localSt) {
+              hubServer?.broadcastAccount(localSt);
+              broadcastStateChange(localSt);
+            }
+          } catch {}
+          const hasForwardableKeys = Boolean(
+            partial &&
+              (partial.personaMod ||
+                partial.tabStrip ||
+                Array.isArray(partial.sidebarOrder) ||
+                partial.mods ||
+                partial.accountNicknames ||
+                partial.disabledProfiles)
+          );
+          if (hasForwardableKeys && remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/config", partial)
+                .then(() => {
+                  if (partial?.personaMod) {
+                    void syncRemoteAccountBundleFromClient(hId, rClient, { pushLocal: true });
+                  }
+                })
+                .catch(() => {
+                  if (partial?.personaMod) {
+                    void syncRemoteAccountBundleFromClient(hId, rClient, { pushLocal: true });
+                  }
+                });
+            }
           }
         }
         return result;
@@ -1537,8 +1610,24 @@ function registerIpcHandlers(mgr) {
         }
       },
       "agy-account:removeProfile": async (event, name) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().removeProfile(name);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
+        if (!client) {
+          const localSt = await requireLocalMgr().removeProfile(name);
+          hubServer?.broadcastAccount(localSt);
+          broadcastStateChange(localSt);
+          if (remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/remove", { name })
+                .then((rSt) => {
+                  const merged = mergeAccountStatuses(rSt, localSt);
+                  sendToLiveRemoteWindows(hId, "agy-account:state-changed", merged);
+                })
+                .catch(() => {});
+            }
+          }
+          return localSt;
+        }
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/remove", { name }),
           mgr ? Promise.resolve(mgr.removeProfile(name)) : Promise.resolve(null),
@@ -1546,10 +1635,13 @@ function registerIpcHandlers(mgr) {
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
         const localSt = localRes.status === "fulfilled" ? localRes.value : null;
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
-        return mergeAccountStatuses(remoteSt, localSt);
+        const merged = mergeAccountStatuses(remoteSt, localSt);
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", merged);
+        broadcastStateChange(merged);
+        return merged;
       },
       "agy-account:disableProfile": async (event, name, emailArg) => {
-        const { client } = getRemoteContextForSender(event?.sender);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
         const resolveKnownEmail = () => {
           if (typeof emailArg === "string" && emailArg.includes("@")) return emailArg.trim().toLowerCase();
           try {
@@ -1562,8 +1654,24 @@ function registerIpcHandlers(mgr) {
           return "";
         };
         const knownEmail = resolveKnownEmail();
-        if (!client) return requireLocalMgr().disableProfile(name, knownEmail ? { email: knownEmail } : {});
         const payload = knownEmail ? { name, email: knownEmail } : { name };
+        if (!client) {
+          const localSt = await requireLocalMgr().disableProfile(name, knownEmail ? { email: knownEmail } : {});
+          hubServer?.broadcastAccount(localSt);
+          broadcastStateChange(localSt);
+          if (remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/disable", payload)
+                .then((rSt) => {
+                  const merged = mergeAccountStatuses(rSt, localSt);
+                  sendToLiveRemoteWindows(hId, "agy-account:state-changed", merged);
+                })
+                .catch(() => {});
+            }
+          }
+          return localSt;
+        }
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/disable", payload),
           mgr ? Promise.resolve(mgr.disableProfile(name, knownEmail ? { email: knownEmail } : {})) : Promise.resolve(null),
@@ -1578,10 +1686,13 @@ function registerIpcHandlers(mgr) {
           }
         }
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
-        return mergeAccountStatuses(remoteSt, localSt);
+        const merged = mergeAccountStatuses(remoteSt, localSt);
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", merged);
+        broadcastStateChange(merged);
+        return merged;
       },
       "agy-account:enableProfile": async (event, name, emailArg) => {
-        const { client } = getRemoteContextForSender(event?.sender);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
         const resolveKnownEmail = () => {
           if (typeof emailArg === "string" && emailArg.includes("@")) return emailArg.trim().toLowerCase();
           try {
@@ -1594,8 +1705,24 @@ function registerIpcHandlers(mgr) {
           return "";
         };
         const knownEmail = resolveKnownEmail();
-        if (!client) return requireLocalMgr().enableProfile(name, knownEmail ? { email: knownEmail } : {});
         const payload = knownEmail ? { name, email: knownEmail } : { name };
+        if (!client) {
+          const localSt = await requireLocalMgr().enableProfile(name, knownEmail ? { email: knownEmail } : {});
+          hubServer?.broadcastAccount(localSt);
+          broadcastStateChange(localSt);
+          if (remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/enable", payload)
+                .then((rSt) => {
+                  const merged = mergeAccountStatuses(rSt, localSt);
+                  sendToLiveRemoteWindows(hId, "agy-account:state-changed", merged);
+                })
+                .catch(() => {});
+            }
+          }
+          return localSt;
+        }
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/enable", payload),
           mgr ? Promise.resolve(mgr.enableProfile(name, knownEmail ? { email: knownEmail } : {})) : Promise.resolve(null),
@@ -1610,11 +1737,30 @@ function registerIpcHandlers(mgr) {
           }
         }
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
-        return mergeAccountStatuses(remoteSt, localSt);
+        const merged = mergeAccountStatuses(remoteSt, localSt);
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", merged);
+        broadcastStateChange(merged);
+        return merged;
       },
       "agy-account:setNickname": async (event, name, nickname) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().setProfileNickname(name, nickname);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
+        if (!client) {
+          const localSt = await requireLocalMgr().setProfileNickname(name, nickname);
+          hubServer?.broadcastAccount(localSt);
+          broadcastStateChange(localSt);
+          if (remoteClientsByHostId.size > 0) {
+            for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+              void rClient
+                .callAccount("POST", "/account/nickname", { name, nickname })
+                .then((rSt) => {
+                  const merged = mergeAccountStatuses(rSt, localSt);
+                  sendToLiveRemoteWindows(hId, "agy-account:state-changed", merged);
+                })
+                .catch(() => {});
+            }
+          }
+          return localSt;
+        }
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/nickname", { name, nickname }),
           mgr ? Promise.resolve(mgr.setProfileNickname(name, nickname)) : Promise.resolve(null),
@@ -1622,7 +1768,10 @@ function registerIpcHandlers(mgr) {
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
         const localSt = localRes.status === "fulfilled" ? localRes.value : null;
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
-        return mergeAccountStatuses(remoteSt, localSt);
+        const merged = mergeAccountStatuses(remoteSt, localSt);
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", merged);
+        broadcastStateChange(merged);
+        return merged;
       },
       "agy-account:getIdentity": (event) =>
         callRemoteOrLocal(event, "GET", "/account/identity", undefined, () =>
@@ -3085,6 +3234,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
           ? { ...evt.data, localCloudCodePort: localPort }
           : evt.data;
         sendToLiveRemoteWindows(hostId, "agy-account:state-changed", enriched);
+        broadcastStateChange(enriched);
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
       } else if (evt.type === "hello") {
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
