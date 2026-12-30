@@ -212,7 +212,11 @@ export function formatCosModelLabel(model = DEFAULT_COS_AUDIT_MODEL, effort = DE
 }
 
 export function parseCosAuditVerdict(rawText) {
-  const clean = sanitizeAscii(rawText || "").trim();
+  const clean = sanitizeAscii(rawText || "")
+    .trim()
+    .replace(/^<escape>\s*/i, "")
+    .replace(/\s*<\/escape>$/i, "")
+    .trim();
   if (!clean) {
     return {
       verdict: "APPROVED_WITH_NOTES",
@@ -774,11 +778,89 @@ export async function dispatchDirectChatGptAudit(
     model = DEFAULT_COS_AUDIT_MODEL,
     reasoningEffort = DEFAULT_COS_AUDIT_EFFORT,
     timeoutMs = DEFAULT_AUDIT_TIMEOUT_MS,
+    proxyUrl = process.env.AGY_ACCOUNT_PROXY_URL || "",
     accountsPath = process.env.CHATGPT_ACCOUNTS_PATH ||
       path.join(os.homedir(), ".config", "agentic-patches", "chatgpt-accounts.json"),
     handleProxyRequest = null,
+    fetchImpl = globalThis.fetch,
   } = {}
 ) {
+  const trimmedProxyUrl = String(proxyUrl || "").trim().replace(/\/+$/, "");
+  if (trimmedProxyUrl) {
+    const resolvedModel = mapDirectChatGptModel(model);
+    const endpoint = `${trimmedProxyUrl}/v1internal:generateContent`;
+    let resp;
+    let bodyText = "";
+    try {
+      resp = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: `raw@chatgpt:${resolvedModel}`,
+          request: {
+            contents: [{ role: "user", parts: [{ text: String(prompt || "") }] }],
+          },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      bodyText = await resp.text();
+    } catch (err) {
+      return {
+        ok: false,
+        error: sanitizeAscii(String(err?.message || err)),
+        model,
+        effort: reasoningEffort,
+        modelLabel: formatCosModelLabel(model, reasoningEffort),
+        transport: "agy-account-proxy",
+      };
+    }
+
+    if (resp.status >= 400) {
+      const cleanDetail = sanitizeAscii(bodyText).slice(0, 240);
+      return {
+        ok: false,
+        reason: resp.status === 401 ? "direct_chatgpt_auth_401" : resp.status === 403 ? "direct_chatgpt_blocked_403" : `direct_chatgpt_http_${resp.status}`,
+        statusCode: resp.status,
+        error: `agy-account-proxy ChatGPT HTTP ${resp.status}: ${cleanDetail}`,
+        model,
+        effort: reasoningEffort,
+        modelLabel: formatCosModelLabel(model, reasoningEffort),
+        transport: "agy-account-proxy",
+      };
+    }
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch {}
+    const candidates = parsed?.response?.candidates || parsed?.candidates;
+    const rawText = Array.isArray(candidates?.[0]?.content?.parts)
+      ? candidates[0].content.parts
+          .map((p) => (p && typeof p.text === "string" ? p.text : ""))
+          .join("")
+          .trim()
+      : "";
+    if (!rawText) {
+      return {
+        ok: false,
+        error: `agy-account-proxy ChatGPT returned empty response (${sanitizeAscii(bodyText).slice(0, 160)})`,
+        model,
+        effort: reasoningEffort,
+        modelLabel: formatCosModelLabel(model, reasoningEffort),
+        transport: "agy-account-proxy",
+      };
+    }
+
+    return {
+      ok: true,
+      rawText,
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+      transport: "agy-account-proxy",
+    };
+  }
+
   if (!fs.existsSync(accountsPath)) {
     return {
       ok: false,
@@ -997,10 +1079,20 @@ export async function dispatchAndCollectCosAudit(
     pollIntervalMs = 1500,
     projectId = "",
     sessionId: initialSessionId = "",
+    proxyUrl = process.env.AGY_ACCOUNT_PROXY_URL || "",
     disableDirectFallback = false,
     sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = {}
 ) {
+  const trimmedProxyUrl = String(proxyUrl || "").trim();
+  if (!disableDirectFallback && trimmedProxyUrl) {
+    return dispatchDirectChatGptAudit(prompt, {
+      model,
+      reasoningEffort,
+      timeoutMs,
+      proxyUrl: trimmedProxyUrl,
+    });
+  }
   let creds = null;
   try {
     creds = readCreds();
@@ -2621,6 +2713,35 @@ export async function auditPr({
     wait,
     sessionId: trust.isUntrusted ? "" : undefined,
   });
+  if (!auditRes || !auditRes.ok || auditRes.skipped || auditRes.reason) {
+    const modelLabel =
+      auditRes?.modelLabel || formatCosModelLabel(auditRes?.model || model, auditRes?.effort || reasoningEffort);
+    return {
+      ok: false,
+      skipped: Boolean(auditRes?.skipped),
+      reason: auditRes?.reason || "audit_failed",
+      repo,
+      prNumber,
+      headSha: ctx.headSha,
+      ownerAgentId,
+      isFork: trust.isFork,
+      isUntrusted: trust.isUntrusted,
+      authorAssociation: trust.authorAssociation,
+      trustBadge: trust.badge,
+      modelLabel,
+      verdict: null,
+      safeToShip: null,
+      summary: null,
+      insights: [],
+      followUpTasks: [],
+      followUpDispatches: [],
+      checkRun: null,
+      checkRunUrl: "",
+      prComment: null,
+      notifications: [],
+      auditRes,
+    };
+  }
   const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || auditRes.rawText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
   const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
@@ -2863,6 +2984,174 @@ function parseCliFlags(argv) {
   return flags;
 }
 
+export const DEFAULT_POLL_STATE_FILE = path.join(
+  os.homedir(),
+  ".local",
+  "state",
+  "agy-commit-auditor",
+  "state.json"
+);
+
+function loadPollState(stateFile) {
+  try {
+    if (fs.existsSync(stateFile)) {
+      const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        if (!parsed.auditedCommits || typeof parsed.auditedCommits !== "object") {
+          parsed.auditedCommits = {};
+        }
+        return parsed;
+      }
+    }
+  } catch {}
+  return { auditedCommits: {} };
+}
+
+function savePollState(stateFile, state) {
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
+  const tmp = `${stateFile}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, stateFile);
+}
+
+async function isCommitAlreadyAuditedOnGitHub(repo, sha, { execImpl = execFileAsync } = {}) {
+  try {
+    const { stdout: commentsOut } = await execImpl(
+      "gh",
+      ["api", `repos/${repo}/commits/${sha}/comments`],
+      { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    const comments = JSON.parse(commentsOut || "[]");
+    if (
+      Array.isArray(comments) &&
+      comments.some((c) => /holyWisp AI Audit/i.test(String(c?.body || "")))
+    ) {
+      return true;
+    }
+  } catch {}
+  try {
+    const { stdout: statusOut } = await execImpl(
+      "gh",
+      ["api", `repos/${repo}/commits/${sha}/status`],
+      { timeout: 15_000, maxBuffer: 1024 * 1024 }
+    );
+    const st = JSON.parse(statusOut || "{}");
+    const statuses = Array.isArray(st?.statuses) ? st.statuses : [];
+    if (statuses.some((s) => String(s?.context || "") === DEFAULT_AUDIT_CONTEXT)) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function pollAndAuditRepos({
+  repos = [],
+  maxPerRepo = 2,
+  lookback = 5,
+  stateFile = DEFAULT_POLL_STATE_FILE,
+  dryRun = false,
+  notify = false,
+  autoDispatchFollowUps = false,
+  execImpl = execFileAsync,
+  auditCommitFn = auditCommit,
+} = {}) {
+  const state = loadPollState(stateFile);
+  const results = [];
+  const errors = [];
+  let abortedOnTransportError = false;
+
+  for (const rawRepo of repos) {
+    if (abortedOnTransportError) break;
+    const repo = String(rawRepo || "").trim();
+    if (!repo) continue;
+    let commits = [];
+    try {
+      const { stdout } = await execImpl(
+        "gh",
+        ["api", `repos/${repo}/commits?per_page=${Math.max(1, Math.min(20, Number(lookback) || 5))}`],
+        { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
+      );
+      commits = JSON.parse(stdout || "[]");
+    } catch (err) {
+      errors.push({ repo, error: sanitizeAscii(String(err?.message || err)) });
+      continue;
+    }
+    if (!Array.isArray(commits)) continue;
+
+    let auditedForRepo = 0;
+    for (const c of commits) {
+      if (auditedForRepo >= maxPerRepo) break;
+      const sha = String(c?.sha || "").trim();
+      if (!sha) continue;
+      const key = `${repo.toLowerCase()}@${sha.toLowerCase()}`;
+      if (state.auditedCommits[key]?.ok) continue;
+
+      const alreadyOnGh = await isCommitAlreadyAuditedOnGitHub(repo, sha, { execImpl });
+      if (alreadyOnGh) {
+        state.auditedCommits[key] = { at: new Date().toISOString(), ok: true, existing: true };
+        if (!dryRun) savePollState(stateFile, state);
+        continue;
+      }
+
+      if (dryRun) {
+        results.push({ repo, sha, dryRun: true, ok: true });
+        auditedForRepo += 1;
+        continue;
+      }
+
+      const res = await auditCommitFn({
+        repo,
+        sha,
+        wait: true,
+        dryRun: false,
+        notify,
+        autoDispatchFollowUps,
+        execImpl,
+      });
+      if (!res || !res.ok) {
+        const statusCode = res?.auditRes?.statusCode || null;
+        const errMsg = res?.auditRes?.error || res?.reason || "audit_failed";
+        errors.push({ repo, sha, statusCode, error: sanitizeAscii(String(errMsg)) });
+        if (statusCode === 401 || statusCode === 403 || res?.reason === "cos_unavailable") {
+          abortedOnTransportError = true;
+          break;
+        }
+        continue;
+      }
+
+      state.auditedCommits[key] = {
+        at: new Date().toISOString(),
+        ok: true,
+        verdict: res.verdict || "",
+        modelLabel: res.modelLabel || "",
+        commentUrl: res.comment?.htmlUrl || "",
+      };
+      pruneMap(state.auditedCommits, 2000);
+      savePollState(stateFile, state);
+
+      results.push({
+        repo,
+        sha,
+        ok: true,
+        verdict: res.verdict || "",
+        riskLevel: res.auditRes?.parsed?.riskLevel || "",
+        modelLabel: res.modelLabel || "",
+        commentUrl: res.comment?.htmlUrl || "",
+        statusOk: Boolean(res.status?.ok),
+      });
+      auditedForRepo += 1;
+    }
+  }
+
+  return {
+    ok: !abortedOnTransportError && errors.length === 0,
+    abortedOnTransportError,
+    auditedCount: results.length,
+    audited: results,
+    errors,
+  };
+}
+
 export async function runAuditorCli(argv = process.argv.slice(2)) {
   const cmd = argv[0];
   const flags = parseCliFlags(argv.slice(1));
@@ -2872,9 +3161,31 @@ export async function runAuditorCli(argv = process.argv.slice(2)) {
         "Usage:",
         "  cos-github-auditor audit-commit --repo <owner/repo> --sha <sha> [--branch B] [--ci-url U] [--no-wait] [--dry-run] [--no-notify]",
         "  cos-github-auditor audit-pr --repo <owner/repo> --pr <num> [--rerun-failed] [--no-wait] [--dry-run] [--no-notify]",
+        "  cos-github-auditor poll-commits --repos <r1,r2,...> [--max-per-repo 2] [--lookback 5] [--state-file P] [--dry-run] [--notify]",
       ].join("\n")
     );
     return 0;
+  }
+  if (cmd === "poll-commits") {
+    const rawRepos = String(flags.repos || process.env.AUDIT_REPOS || "").trim();
+    const repos = rawRepos
+      .split(",")
+      .map((r) => r.trim())
+      .filter(Boolean);
+    if (repos.length === 0) {
+      throw new Error("poll-commits requires --repos <owner/repo,...> or AUDIT_REPOS");
+    }
+    const res = await pollAndAuditRepos({
+      repos,
+      maxPerRepo: flags["max-per-repo"] ? Number(flags["max-per-repo"]) : 2,
+      lookback: flags.lookback ? Number(flags.lookback) : 5,
+      stateFile: flags["state-file"] ? String(flags["state-file"]) : DEFAULT_POLL_STATE_FILE,
+      dryRun: Boolean(flags["dry-run"]),
+      notify: Boolean(flags.notify) && !flags["no-notify"],
+      autoDispatchFollowUps: Boolean(flags["dispatch-followups"]),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return res.abortedOnTransportError ? 1 : 0;
   }
   if (cmd === "audit-commit") {
     if (!flags.repo || !flags.sha) {
