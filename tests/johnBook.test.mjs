@@ -951,9 +951,20 @@ test("filterHotboxSwarmBoard keeps only allowed hotbox seat messages and returns
   const extractFn = (name) => {
     const start = src.indexOf(`function ${name}(`);
     assert.ok(start >= 0, `Could not find function ${name} in main.mjs`);
-    let depth = 0;
-    const bodyStart = src.indexOf("{", start);
+    let parenDepth = 0;
+    let bodyStart = -1;
+    for (let i = src.indexOf("(", start); i < src.length; i += 1) {
+      if (src[i] === "(") parenDepth += 1;
+      else if (src[i] === ")") {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          bodyStart = src.indexOf("{", i);
+          break;
+        }
+      }
+    }
     assert.ok(bodyStart >= 0, `Could not find body for ${name}`);
+    let depth = 0;
     for (let i = bodyStart; i < src.length; i += 1) {
       if (src[i] === "{") depth += 1;
       else if (src[i] === "}") {
@@ -967,7 +978,9 @@ test("filterHotboxSwarmBoard keeps only allowed hotbox seat messages and returns
   const sandbox = {};
   vm.runInNewContext(
     [
+      extractFn("parseIsoMs"),
       extractFn("buildAllowedHotboxSeats"),
+      extractFn("isHotboxBoardEntryAllowed"),
       extractFn("filterHotboxSwarmBoard"),
       "this.buildAllowedHotboxSeats = buildAllowedHotboxSeats;",
       "this.filterHotboxSwarmBoard = filterHotboxSwarmBoard;",
@@ -1022,5 +1035,387 @@ test("filterHotboxSwarmBoard keeps only allowed hotbox seat messages and returns
 
   // readBook preserves explicitEmptySeats when john-book.json explicitly sets seats: []
   assert.match(src, /const explicitEmptySeats = Boolean\(raw && typeof raw === 'object' && Array\.isArray\(raw\.seats\) && raw\.seats\.length === 0\);/);
-  assert.match(src, /const swarmBoard = bookInfo\.explicitEmptySeats\s*\?\s*\[\]\s*:\s*filterHotboxSwarmBoard\(rawSwarmBoard, book\);/);
+  assert.match(src, /!exists \|\| bookInfo\.explicitEmptySeats\s*\?\s*\[\]\s*:\s*filterHotboxSwarmBoard\(rawSwarmBoard, book, sessionStartMs\);/);
+});
+
+function loadHotboxPayloadHarness({ nowFn = () => Date.now() } = {}) {
+  const mainPath = path.join(ROOT, "plugins", "john-book", "sidecars", "john_book", "main.mjs");
+  const src = fs.readFileSync(mainPath, "utf8");
+
+  const extractFn = (name) => {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `Could not find function ${name} in main.mjs`);
+    let parenDepth = 0;
+    let bodyStart = -1;
+    for (let i = src.indexOf("(", start); i < src.length; i += 1) {
+      if (src[i] === "(") parenDepth += 1;
+      else if (src[i] === ")") {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          bodyStart = src.indexOf("{", i);
+          break;
+        }
+      }
+    }
+    assert.ok(bodyStart >= 0, `Could not find body for ${name}`);
+    let depth = 0;
+    for (let i = bodyStart; i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}") {
+        depth -= 1;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function ${name}`);
+  };
+
+  const { StringDecoder } = require("node:string_decoder");
+  const { createHash } = require("node:crypto");
+  const snippet = [
+    "const CONV_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;",
+    "const VALID_KINDS = new Set(['john', 'john-of-all-johns', 'idea', 'note', 'dispatch']);",
+    "const VALID_BAR_STATUS = new Set(['shame', 'grinding', 'proud']);",
+    "const ACTIVE_BUILDER_STATUSES = new Set(['working', 'running', 'active', 'in_progress', 'dispatched']);",
+    "const MAX_TRANSCRIPT_CACHE = 256;",
+    "const TRANSCRIPT_CHUNK_BYTES = 512 * 1024;",
+    "const MAX_TRANSCRIPT_STEPS = 300;",
+    "const MAX_PASS_TIMESTAMPS = 200;",
+    "const MAX_SWARM_BOARD_MESSAGES = 40;",
+    "const MAX_SWARM_BOARD_TEXT_CHARS = 400;",
+    "const SWARM_META_CACHE = new Map();",
+    "const MAX_SWARM_META_CACHE = 64;",
+    "const FIVE_MIN_MS = 5 * 60 * 1000;",
+    "const TEN_MIN_MS = 10 * 60 * 1000;",
+    "const ACTIVE_WINDOW_MS = 90 * 1000;",
+    "const DEFAULT_SEATS = [",
+    "  { name: 'diogenes', role: 'Homeless Street Cynic', icon: 'D' },",
+    "  { name: 'schizo', role: 'Pattern-Seer / Conspiracy Architect', icon: 'Z' },",
+    "  { name: 'socrates', role: 'Philosopher / Gadfly', icon: 'S' },",
+    "  { name: 'nietzsche', role: 'Iconoclast / Will-to-Power Thinker', icon: 'N' },",
+    "  { name: 'epictetus', role: 'Stoic Pragmatist', icon: 'E' },",
+    "  { name: 'dre', role: 'Note-Taker & Swarm Dispatcher', icon: 'R' },",
+    "];",
+    "const transcriptCache = new Map();",
+    "const transcriptSinceCache = new Map();",
+    "const __dirname = '/nonexistent';",
+    extractFn("brainDirPath"),
+    extractFn("isWithinDir"),
+    extractFn("isWithinBrain"),
+    extractFn("defaultSeatsClone"),
+    extractFn("defaultBook"),
+    extractFn("normalizeBook"),
+    extractFn("readBook"),
+    extractFn("buildAllowedHotboxSeats"),
+    extractFn("buildAllowedHotboxMembers"),
+    extractFn("filterHotboxSwarmMembers"),
+    extractFn("isHotboxBoardEntryAllowed"),
+    extractFn("filterHotboxSwarmBoard"),
+    extractFn("summarizeHotboxBoardIndex"),
+    extractFn("resolveSessionStartMs"),
+    extractFn("readSwarmMeta"),
+    extractFn("capTranscriptSteps"),
+    extractFn("readTranscriptStats"),
+    extractFn("readTranscriptStatsSince"),
+    extractFn("parseIsoMs"),
+    extractFn("isSwarmMemberWorking"),
+    extractFn("computeTelemetry"),
+    extractFn("computeEtag"),
+    extractFn("buildBookPayload"),
+    "this.buildBookPayload = buildBookPayload;",
+    "this.computeTelemetry = computeTelemetry;",
+    "this.readTranscriptStatsSince = readTranscriptStatsSince;",
+  ].join("\n\n");
+
+  const sandbox = {
+    Buffer,
+    StringDecoder,
+    createHash,
+    Date: Object.assign(
+      class MockDate extends Date {
+        static now() {
+          return nowFn();
+        }
+        static parse(s) {
+          return Date.parse(s);
+        }
+      },
+      { parse: Date.parse, now: nowFn }
+    ),
+    join: path.join,
+    resolvePath: path.resolve,
+    sep: path.sep,
+    existsSync: fs.existsSync,
+    readFileSync: fs.readFileSync,
+    statSync: fs.statSync,
+    openSync: fs.openSync,
+    readSync: fs.readSync,
+    closeSync: fs.closeSync,
+    realpathSync: fs.realpathSync,
+  };
+
+  vm.runInNewContext(snippet, sandbox);
+  return sandbox;
+}
+
+test("Hotbox SMOKE TELEMETRY starts at 0 on freshly sparked session and scopes strictly to session members and post-spark turns", () => {
+  const appData = createTempBrainDir();
+  try {
+    const parentConvId = "conv_parent_0001";
+    const apiCompatConvId = "conv_apicompat_01";
+    const diogenesConvId = "conv_diogenes_01";
+    const socratesConvId = "conv_socrates_01";
+    const builderConvId = "conv_builder_01";
+
+    const sparkIso = "2026-12-30T23:20:30.000Z";
+    const sparkMs = Date.parse(sparkIso);
+    let nowMs = sparkMs + 120_000; // 2 minutes after spark, still 0 hits
+
+    const writeTranscript = (cid, rows) => {
+      const logDir = path.join(appData, "brain", cid, ".system_generated", "logs");
+      fs.mkdirSync(logDir, { recursive: true });
+      const file = path.join(logDir, "transcript.jsonl");
+      fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const future = new Date(Date.now() + 2000);
+      fs.utimesSync(file, future, future);
+      return file;
+    };
+
+    // Parent conversation has hundreds of millions of historical tokens (both days old and recent).
+    writeTranscript(parentConvId, [
+      {
+        created_at: "2026-12-28T10:00:00.000Z",
+        input_tokens: 250_000_000,
+        output_tokens: 39_660_000,
+        cache_read_tokens: 4_500_000_000,
+      },
+      {
+        created_at: new Date(sparkMs + 30_000).toISOString(),
+        input_tokens: 500_000,
+        output_tokens: 100_000,
+        cache_read_tokens: 2_000_000,
+      },
+    ]);
+
+    // Unrelated swarm worker running in the same parent conversation.
+    writeTranscript(apiCompatConvId, [
+      {
+        created_at: new Date(sparkMs - 60_000).toISOString(),
+        input_tokens: 40_000_000,
+        output_tokens: 5_000_000,
+        cache_read_tokens: 120_000_000,
+      },
+      {
+        created_at: new Date(sparkMs + 45_000).toISOString(),
+        input_tokens: 2_000_000,
+        output_tokens: 500_000,
+        cache_read_tokens: 10_000_000,
+      },
+    ]);
+
+    // Reused/prior-session diogenes has tokens strictly BEFORE spark.
+    writeTranscript(diogenesConvId, [
+      {
+        created_at: new Date(sparkMs - 300_000).toISOString(),
+        input_tokens: 4_000_000,
+        output_tokens: 1_000_000,
+        cache_read_tokens: 5_320_000,
+      },
+    ]);
+
+    // Swarm members + board with 50 historical non-hotbox messages and a pre-spark diogenes message.
+    const swarmDir = path.join(appData, "brain", parentConvId, ".system_generated", "swarm");
+    fs.mkdirSync(swarmDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(swarmDir, "members.json"),
+      JSON.stringify({
+        members: {
+          "api-compat": {
+            conversation_id: apiCompatConvId,
+            state: "working",
+            phase: "RUNNING",
+            wake_mode: "working",
+            killed: false,
+          },
+          diogenes: {
+            conversation_id: diogenesConvId,
+            state: "waiting",
+            killed: false,
+          },
+        },
+      })
+    );
+    const boardLines = [];
+    for (let i = 1; i <= 50; i += 1) {
+      boardLines.push(
+        JSON.stringify({
+          seq: i,
+          agent: "api-compat",
+          time: new Date(sparkMs - 60_000 + i * 1000).toISOString(),
+          text: `historical message ${i}`,
+        })
+      );
+    }
+    boardLines.push(
+      JSON.stringify({
+        seq: 51,
+        agent: "diogenes",
+        time: new Date(sparkMs - 5_000).toISOString(),
+        text: "pre-spark message from earlier rotation",
+      })
+    );
+    fs.writeFileSync(path.join(swarmDir, "board.jsonl"), boardLines.join("\n") + "\n");
+
+    // Freshly sparked john-book.json (R1, 0 hits, no createdAt, only updatedAt like live coordinator writes).
+    const bookPath = path.join(appData, "brain", parentConvId, "john-book.json");
+    const bookObj = {
+      title: "Blunt Rotation: Test Session",
+      topic: "Verify zeroed telemetry on spark",
+      inTheBlunt: "Sparking Round 1",
+      round: 1,
+      activeHolder: "diogenes",
+      updatedAt: sparkIso,
+      seats: [
+        { name: "diogenes", role: "Homeless Street Cynic", icon: "D" },
+        { name: "socrates", role: "Philosopher", icon: "S" },
+        { name: "dre", role: "Note-Taker", icon: "R" },
+      ],
+      entries: [],
+      dispatchedBuilders: [],
+    };
+    fs.writeFileSync(bookPath, JSON.stringify(bookObj, null, 2));
+    const sparkDate = new Date(sparkMs);
+    fs.utimesSync(bookPath, sparkDate, sparkDate);
+
+    const harness = loadHotboxPayloadHarness({ nowFn: () => nowMs });
+    const initial = harness.buildBookPayload(appData, parentConvId);
+
+    assert.equal(initial.telemetry.tokensCrunched, 0);
+    assert.equal(initial.telemetry.cacheReadTokens, 0);
+    assert.equal(initial.telemetry.puffRate, 0);
+    assert.equal(initial.telemetry.smokeDensityPct, 0);
+    assert.equal(initial.telemetry.collectedAshLevel.pct, 0);
+    assert.equal(initial.telemetry.collectedAshLevel.label, "Clean");
+    assert.equal(initial.telemetry.activeWorkersCount, 0);
+    assert.equal(initial.swarmHead, 0);
+    assert.equal(initial.swarmBoard.length, 0);
+    assert.deepEqual(Object.keys(initial.swarmMembers), ["diogenes"]);
+    assert.equal(initial.telemetry.seatTokens.diogenes, undefined);
+
+    // Phase 2: Hotbox seats + dispatched builder run turns AFTER spark; non-member also runs more turns.
+    nowMs = sparkMs + 180_000;
+    // Append post-spark turn to diogenes (straddling pre-spark and post-spark lines).
+    const dioFile = path.join(appData, "brain", diogenesConvId, ".system_generated", "logs", "transcript.jsonl");
+    fs.appendFileSync(
+      dioFile,
+      JSON.stringify({
+        created_at: new Date(sparkMs + 140_000).toISOString(),
+        input_tokens: 120_000,
+        output_tokens: 30_000,
+        cache_read_tokens: 450_000,
+      }) + "\n"
+    );
+    fs.utimesSync(dioFile, new Date(nowMs + 4000), new Date(nowMs + 4000));
+
+    // Newly spawned socrates and dispatched builder.
+    writeTranscript(socratesConvId, [
+      {
+        created_at: new Date(sparkMs + 160_000).toISOString(),
+        input_tokens: 80_000,
+        output_tokens: 20_000,
+        cache_read_tokens: 150_000,
+      },
+    ]);
+    writeTranscript(builderConvId, [
+      {
+        created_at: new Date(sparkMs + 170_000).toISOString(),
+        input_tokens: 50_000,
+        output_tokens: 10_000,
+        cache_read_tokens: 25_000,
+      },
+    ]);
+
+    // Update members.json and board.jsonl with both Hotbox and non-hotbox activity.
+    const membersPath = path.join(swarmDir, "members.json");
+    fs.writeFileSync(
+      membersPath,
+      JSON.stringify({
+        members: {
+          "api-compat": {
+            conversation_id: apiCompatConvId,
+            state: "working",
+            killed: false,
+          },
+          diogenes: {
+            conversation_id: diogenesConvId,
+            state: "waiting",
+            killed: false,
+          },
+          socrates: {
+            conversation_id: socratesConvId,
+            state: "working",
+            killed: false,
+          },
+          "env-builder": {
+            conversation_id: builderConvId,
+            state: "working",
+            killed: false,
+          },
+        },
+      })
+    );
+    fs.utimesSync(membersPath, new Date(nowMs + 4000), new Date(nowMs + 4000));
+
+    const boardPath = path.join(swarmDir, "board.jsonl");
+    fs.appendFileSync(
+      boardPath,
+      [
+        JSON.stringify({
+          seq: 52,
+          agent: "api-compat",
+          time: new Date(sparkMs + 130_000).toISOString(),
+          text: "non-hotbox post-spark message",
+        }),
+        JSON.stringify({
+          seq: 53,
+          agent: "diogenes",
+          time: new Date(sparkMs + 145_000).toISOString(),
+          text: "First hotbox hit",
+        }),
+        JSON.stringify({
+          seq: 54,
+          agent: "socrates",
+          time: new Date(sparkMs + 165_000).toISOString(),
+          text: "Second hotbox hit",
+        }),
+      ].join("\n") + "\n"
+    );
+    fs.utimesSync(boardPath, new Date(nowMs + 4000), new Date(nowMs + 4000));
+
+    bookObj.createdAt = sparkIso;
+    bookObj.updatedAt = new Date(sparkMs + 170_000).toISOString();
+    bookObj.dispatchedBuilders = [
+      { name: "env-builder", johnTitle: "Build pool", status: "working", model: "default", timestamp: bookObj.updatedAt },
+    ];
+    fs.writeFileSync(bookPath, JSON.stringify(bookObj, null, 2));
+
+    const after = harness.buildBookPayload(appData, parentConvId);
+
+    // Expected tokens: diogenes post-spark (150k) + socrates (100k) + env-builder (60k) = 310,000
+    assert.equal(after.telemetry.tokensCrunched, 310_000);
+    // Expected cache reads: 450k + 150k + 25k = 625,000
+    assert.equal(after.telemetry.cacheReadTokens, 625_000);
+    assert.equal(after.telemetry.seatTokens.diogenes, 150_000);
+    assert.equal(after.telemetry.seatTokens.socrates, 100_000);
+    assert.ok(after.telemetry.puffRate > 0, `expected positive puffRate, got ${after.telemetry.puffRate}`);
+    assert.ok(after.telemetry.collectedAshLevel.pct > 0, `expected positive ash pct, got ${after.telemetry.collectedAshLevel.pct}`);
+    assert.equal(after.swarmHead, 2);
+    assert.equal(after.swarmBoard.length, 2);
+    assert.deepEqual(
+      Array.from(after.swarmBoard, (m) => m.agent),
+      ["diogenes", "socrates"]
+    );
+    assert.equal(after.swarmMembers["api-compat"], undefined);
+  } finally {
+    fs.rmSync(appData, { recursive: true, force: true });
+  }
 });

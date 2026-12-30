@@ -75,6 +75,7 @@ const STATIC = {
 };
 
 const transcriptCache = new Map();
+const transcriptSinceCache = new Map();
 const recentBookConvCache = new Map();
 
 function safeReaddir(dir) {
@@ -349,32 +350,116 @@ function buildAllowedHotboxSeats(book) {
   return allowed;
 }
 
-function filterHotboxSwarmBoard(swarmBoard, book) {
+function buildAllowedHotboxMembers(book, explicitEmptySeats = false) {
+  if (explicitEmptySeats) return new Set();
+  const allowed = buildAllowedHotboxSeats(book);
+  const builders = book && Array.isArray(book.dispatchedBuilders) ? book.dispatchedBuilders : [];
+  for (const b of builders) {
+    const name = String(b && typeof b === 'object' ? b.name : b || '')
+      .trim()
+      .toLowerCase();
+    if (name) allowed.add(name);
+  }
+  return allowed;
+}
+
+function filterHotboxSwarmMembers(swarmMembers, book, explicitEmptySeats = false) {
+  if (!swarmMembers || typeof swarmMembers !== 'object' || explicitEmptySeats) return {};
+  const allowed = buildAllowedHotboxMembers(book, explicitEmptySeats);
+  if (!allowed.size) return {};
+  const filtered = {};
+  for (const [name, member] of Object.entries(swarmMembers)) {
+    const lowerName = String(name || '').trim().toLowerCase();
+    if (!lowerName || !allowed.has(lowerName)) continue;
+    filtered[name] = member;
+  }
+  return filtered;
+}
+
+function isHotboxBoardEntryAllowed(entry, allowed, sinceMs = 0) {
+  if (!entry || !allowed.size) return false;
+  const author = String(entry.agent || entry.sender || entry.author || '')
+    .trim()
+    .toLowerCase();
+  if (!author || !allowed.has(author)) return false;
+  // Exclude coordinator briefs addressed to a non-hotbox worker even if coordinator is seated.
+  if (author === 'coordinator') {
+    const firstMention =
+      typeof entry.firstMention === 'string'
+        ? entry.firstMention
+        : (() => {
+            const text = String(entry.text || '').trim();
+            const mention = /^@([a-z0-9][a-z0-9_-]*)/i.exec(text);
+            return mention ? mention[1].toLowerCase() : '';
+          })();
+    if (firstMention && !allowed.has(firstMention)) return false;
+  }
+  if (sinceMs > 0) {
+    const msgMs = parseIsoMs(entry.time);
+    if (msgMs > 0 && msgMs < sinceMs) return false;
+  }
+  return true;
+}
+
+function filterHotboxSwarmBoard(swarmBoard, book, sinceMs = 0) {
   if (!Array.isArray(swarmBoard) || !swarmBoard.length) return [];
   const allowed = buildAllowedHotboxSeats(book);
   if (!allowed.size) return [];
-  return swarmBoard.filter((m) => {
-    const author = String(m?.agent || m?.sender || m?.author || '')
-      .trim()
-      .toLowerCase();
-    if (!author || !allowed.has(author)) return false;
-    // Exclude coordinator briefs addressed to a non-hotbox worker even if coordinator is seated.
-    if (author === 'coordinator') {
-      const text = String(m?.text || '').trim();
-      const mention = /^@([a-z0-9][a-z0-9_-]*)/i.exec(text);
-      if (mention && !allowed.has(mention[1].toLowerCase())) return false;
+  return swarmBoard.filter((m) => isHotboxBoardEntryAllowed(m, allowed, sinceMs));
+}
+
+function summarizeHotboxBoardIndex(boardIndex, book, sinceMs = 0) {
+  if (!Array.isArray(boardIndex) || !boardIndex.length) {
+    return { count: 0, latestMs: 0 };
+  }
+  const allowed = buildAllowedHotboxSeats(book);
+  if (!allowed.size) return { count: 0, latestMs: 0 };
+  let count = 0;
+  let latestMs = 0;
+  for (let i = 0; i < boardIndex.length; i += 1) {
+    const item = boardIndex[i];
+    if (!isHotboxBoardEntryAllowed(item, allowed, sinceMs)) continue;
+    count += 1;
+    const ms = parseIsoMs(item.time);
+    if (ms > latestMs) latestMs = ms;
+  }
+  return { count, latestMs };
+}
+
+function resolveSessionStartMs(book, fileBirthtimeMs = 0, fileMtimeMs = 0) {
+  const createdMs = parseIsoMs(book?.createdAt);
+  if (createdMs > 0) return createdMs;
+  let earliestMs = 0;
+  const consider = (ms) => {
+    if (Number.isFinite(ms) && ms > 0 && (!earliestMs || ms < earliestMs)) {
+      earliestMs = ms;
     }
-    return true;
-  });
+  };
+  for (const e of book?.entries || []) consider(parseIsoMs(e?.timestamp));
+  for (const t of book?.passTimestamps || []) consider(parseIsoMs(t));
+  consider(fileBirthtimeMs);
+  consider(parseIsoMs(book?.updatedAt));
+  consider(fileMtimeMs);
+  return earliestMs;
 }
 
 function readSwarmMeta(appData, convId) {
   if (!convId || !CONV_ID_RE.test(convId)) {
-    return { swarmMembers: {}, swarmHead: 0, swarmBoard: [], seqTimes: {}, boardMtimeMs: 0, boardLatestMs: 0 };
+    return {
+      swarmMembers: {},
+      allSwarmMembers: {},
+      swarmHead: 0,
+      swarmBoard: [],
+      boardIndex: [],
+      seqTimes: {},
+      boardMtimeMs: 0,
+      boardLatestMs: 0,
+    };
   }
   let swarmMembers = {};
   let swarmHead = 0;
   let swarmBoard = [];
+  let boardIndex = [];
   const seqTimes = Object.create(null);
   let boardMtimeMs = 0;
   let boardLatestMs = 0;
@@ -439,7 +524,6 @@ function readSwarmMeta(appData, convId) {
               ? Math.floor(Number(obj.seq))
               : i + 1;
           if (time && seq > 0) seqTimes[seq] = time;
-          if (i < startIdx) continue;
           const rawMsgText =
             typeof obj.text === 'string'
               ? obj.text
@@ -449,10 +533,6 @@ function readSwarmMeta(appData, convId) {
                   ? obj.content
                   : '';
           if (!rawMsgText.trim()) continue;
-          const msgText =
-            rawMsgText.length > MAX_SWARM_BOARD_TEXT_CHARS
-              ? `${rawMsgText.slice(0, MAX_SWARM_BOARD_TEXT_CHARS - 3)}...`
-              : rawMsgText;
           const agent =
             typeof obj.agent === 'string' && obj.agent.trim()
               ? obj.agent.trim()
@@ -461,6 +541,18 @@ function readSwarmMeta(appData, convId) {
                 : typeof obj.author === 'string' && obj.author.trim()
                   ? obj.author.trim()
                   : 'unknown';
+          const mentionMatch = /^@([a-z0-9][a-z0-9_-]*)/i.exec(rawMsgText.trim());
+          boardIndex.push({
+            seq,
+            agent,
+            time,
+            firstMention: mentionMatch ? mentionMatch[1].toLowerCase() : '',
+          });
+          if (i < startIdx) continue;
+          const msgText =
+            rawMsgText.length > MAX_SWARM_BOARD_TEXT_CHARS
+              ? `${rawMsgText.slice(0, MAX_SWARM_BOARD_TEXT_CHARS - 3)}...`
+              : rawMsgText;
           const kind = typeof obj.kind === 'string' && obj.kind.trim() ? obj.kind.trim() : 'message';
           swarmBoard.push({ seq, agent, kind, time, text: msgText });
         } catch {
@@ -483,6 +575,7 @@ function readSwarmMeta(appData, convId) {
     } catch {
       swarmHead = 0;
       swarmBoard = [];
+      boardIndex = [];
       boardMtimeMs = 0;
       boardLatestMs = 0;
     }
@@ -498,6 +591,7 @@ function readSwarmMeta(appData, convId) {
     allSwarmMembers: swarmMembers,
     swarmHead,
     swarmBoard,
+    boardIndex,
     seqTimes,
     boardMtimeMs,
     boardLatestMs,
@@ -659,6 +753,152 @@ function readTranscriptStats(filePath) {
   return entry;
 }
 
+function readTranscriptStatsSince(filePath, sinceMs) {
+  const stats = readTranscriptStats(filePath);
+  if (!stats) return null;
+  if (!Number.isFinite(sinceMs) || sinceMs <= 0) return stats;
+  if (stats.firstTsMs > 0 && stats.firstTsMs >= sinceMs) return stats;
+  if (stats.lastTsMs > 0 && stats.lastTsMs < sinceMs) {
+    return {
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      firstTsMs: 0,
+      lastTsMs: 0,
+      steps: [],
+    };
+  }
+  if (stats.firstTsMs === 0 && stats.lastTsMs === 0) {
+    if (stats.mtimeMs < sinceMs) {
+      return {
+        mtimeMs: stats.mtimeMs,
+        size: stats.size,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        firstTsMs: 0,
+        lastTsMs: 0,
+        steps: [],
+      };
+    }
+    return stats;
+  }
+
+  const cacheKey = `${filePath}\0${Math.floor(sinceMs)}`;
+  const cached = transcriptSinceCache.get(cacheKey);
+  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    transcriptSinceCache.delete(cacheKey);
+    transcriptSinceCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let firstTsMs = 0;
+  let lastTsMs = 0;
+  let steps = [];
+  let remainder = '';
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    if (
+      !line.includes('"input_tokens"') &&
+      !line.includes('"output_tokens"') &&
+      !line.includes('"created_at"')
+    ) {
+      return;
+    }
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!obj || typeof obj !== 'object') return;
+    const tsMs = typeof obj.created_at === 'string' ? Date.parse(obj.created_at) : NaN;
+    if (!Number.isFinite(tsMs) || tsMs < sinceMs) return;
+    const inTok = Number(obj.input_tokens);
+    const outTok = Number(obj.output_tokens);
+    const cacheTok = Number(obj.cache_read_tokens);
+    const safeIn = Number.isFinite(inTok) && inTok > 0 ? inTok : 0;
+    const safeOut = Number.isFinite(outTok) && outTok > 0 ? outTok : 0;
+    const safeCache = Number.isFinite(cacheTok) && cacheTok > 0 ? cacheTok : 0;
+    inputTokens += safeIn;
+    outputTokens += safeOut;
+    cacheReadTokens += safeCache;
+    if (!firstTsMs || tsMs < firstTsMs) firstTsMs = tsMs;
+    if (tsMs > lastTsMs) lastTsMs = tsMs;
+    if (safeIn + safeOut > 0) {
+      steps.push({ tsMs, tokens: safeIn + safeOut });
+      if (steps.length > MAX_TRANSCRIPT_STEPS * 2) {
+        steps = capTranscriptSteps(steps, MAX_TRANSCRIPT_STEPS);
+      }
+    }
+  };
+
+  let fd = -1;
+  try {
+    fd = openSync(filePath, 'r');
+    let offset = 0;
+    const bufSize = Math.min(TRANSCRIPT_CHUNK_BYTES, Math.max(1, stats.size));
+    const buf = Buffer.allocUnsafe(bufSize);
+    const decoder = new StringDecoder('utf8');
+    while (offset < stats.size) {
+      const toRead = Math.min(buf.length, stats.size - offset);
+      const bytesRead = readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+      const chunk = decoder.write(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+      const text = remainder + chunk;
+      let lineStart = 0;
+      while (true) {
+        const nlIdx = text.indexOf('\n', lineStart);
+        if (nlIdx === -1) {
+          remainder = text.slice(lineStart);
+          break;
+        }
+        processLine(text.slice(lineStart, nlIdx));
+        lineStart = nlIdx + 1;
+      }
+    }
+    const tail = decoder.end();
+    if (tail) remainder += tail;
+    if (remainder.trim()) processLine(remainder);
+  } catch {
+    return null;
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  steps = capTranscriptSteps(steps, MAX_TRANSCRIPT_STEPS);
+  const filtered = {
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    firstTsMs,
+    lastTsMs,
+    steps,
+  };
+  if (!transcriptSinceCache.has(cacheKey) && transcriptSinceCache.size >= MAX_TRANSCRIPT_CACHE) {
+    const oldestKey = transcriptSinceCache.keys().next().value;
+    if (oldestKey !== undefined) transcriptSinceCache.delete(oldestKey);
+  }
+  transcriptSinceCache.set(cacheKey, filtered);
+  return filtered;
+}
+
 function parseIsoMs(value) {
   if (typeof value !== 'string' || !value) return 0;
   const ms = Date.parse(value);
@@ -681,27 +921,38 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
   // Bucket the clock used for sliding-window rate denominators so back-to-back
   // GET and /wait calls see the same ETag when no files changed on disk.
   const rateNowMs = Math.floor(nowMs / 10_000) * 10_000;
+  const bookExists = meta.exists !== false;
+  const explicitEmptySeats = Boolean(meta.explicitEmptySeats);
+  const fileMtimeMs = Number(meta.fileMtimeMs) || 0;
+  const sessionStartMs =
+    Number.isFinite(Number(meta.sessionStartMs)) && Number(meta.sessionStartMs) > 0
+      ? Number(meta.sessionStartMs)
+      : bookExists
+        ? resolveSessionStartMs(book, fileBirthtimeMs, fileMtimeMs)
+        : 0;
 
+  const allowedMembers = bookExists ? buildAllowedHotboxMembers(book, explicitEmptySeats) : new Set();
+  const seatNames = bookExists && !explicitEmptySeats ? buildAllowedHotboxSeats(book) : new Set();
   const convIds = new Set();
   const seatByConvId = new Map();
-  const seatNames = new Set((book.seats || []).map((s) => s.name));
-  if (convId && CONV_ID_RE.test(convId)) convIds.add(convId);
-  if (swarmMembers && typeof swarmMembers === 'object') {
+  // Scope strictly to current Hotbox session members (never the parent coordinator
+  // conversation or unrelated swarm workers sharing the same parent conversation).
+  if (bookExists && allowedMembers.size > 0 && swarmMembers && typeof swarmMembers === 'object') {
     for (const [memberName, member] of Object.entries(swarmMembers)) {
+      const lowerName = String(memberName || '').trim().toLowerCase();
+      if (!lowerName || !allowedMembers.has(lowerName)) continue;
       const mId = typeof member?.conversation_id === 'string' ? member.conversation_id.trim() : '';
-      if (mId && CONV_ID_RE.test(mId)) {
-        convIds.add(mId);
-        const lowerName = String(memberName || '').trim().toLowerCase();
-        if (seatNames.has(lowerName)) {
-          seatByConvId.set(mId, lowerName);
-        }
+      if (!mId || !CONV_ID_RE.test(mId)) continue;
+      if (convId && mId === convId) continue;
+      convIds.add(mId);
+      if (seatNames.has(lowerName)) {
+        seatByConvId.set(mId, lowerName);
       }
     }
   }
 
   let transcriptTokens = 0;
   let cacheReadTokens = 0;
-  let primaryFirstTsMs = 0;
   let latestTranscriptMs = 0;
   const allSteps = [];
   const seatTokens = {};
@@ -715,7 +966,7 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
   for (const cid of convIds) {
     const tPath = brainDirPath(appData, cid, '.system_generated', 'logs', 'transcript.jsonl');
     if (!tPath || !existsSync(tPath) || !isWithinBrain(appData, tPath)) continue;
-    const stats = readTranscriptStats(tPath);
+    const stats = readTranscriptStatsSince(tPath, sessionStartMs);
     if (!stats) continue;
     const cidTokens = stats.inputTokens + stats.outputTokens;
     transcriptTokens += cidTokens;
@@ -724,11 +975,8 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
     if (matchedSeat && cidTokens > 0 && seatTokens[matchedSeat] === undefined) {
       seatTokens[matchedSeat] = Math.round(cidTokens);
     }
-    if (stats.mtimeMs > latestTranscriptMs) latestTranscriptMs = stats.mtimeMs;
     if (stats.lastTsMs > latestTranscriptMs) latestTranscriptMs = stats.lastTsMs;
-    if (cid === convId && stats.firstTsMs > 0) {
-      primaryFirstTsMs = stats.firstTsMs;
-    }
+    if (cidTokens > 0 && stats.mtimeMs > latestTranscriptMs) latestTranscriptMs = stats.mtimeMs;
     for (let i = 0; i < stats.steps.length; i += 1) {
       allSteps.push(stats.steps[i]);
     }
@@ -738,19 +986,7 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
   const tokensCrunched = Math.max(0, Math.round(transcriptTokens + puffTokens));
   const smokeDensityPct = Math.min(100, Math.round((tokensCrunched / 2_000_000) * 100));
 
-  // Earliest session timestamp from book creation, entries, passes, or primary transcript
-  let earliestMs = 0;
-  const considerStart = (ms) => {
-    if (ms > 0 && (!earliestMs || ms < earliestMs)) earliestMs = ms;
-  };
-  considerStart(parseIsoMs(book.createdAt));
-  for (const e of book.entries) considerStart(parseIsoMs(e.timestamp));
-  for (const t of book.passTimestamps) considerStart(parseIsoMs(t));
-  considerStart(primaryFirstTsMs);
-  if (!earliestMs) considerStart(parseIsoMs(book.updatedAt));
-  if (!earliestMs && fileBirthtimeMs > 0) considerStart(fileBirthtimeMs);
-
-  const seshDurationMs = earliestMs > 0 ? Math.max(0, nowMs - earliestMs) : 0;
+  const seshDurationMs = sessionStartMs > 0 ? Math.max(0, nowMs - sessionStartMs) : 0;
 
   // Rotation frequency (passes/min, 2 decimal precision)
   const eventTimes = [];
@@ -828,7 +1064,7 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
 
   // Collected ash level (0-100, buildup since last ashAt reset)
   const ashAtMs = parseIsoMs(book.ashAt);
-  const ashBaseMs = ashAtMs || earliestMs || nowMs;
+  const ashBaseMs = ashAtMs || sessionStartMs || nowMs;
   const elapsedAshMin = Math.max(0, (nowMs - ashBaseMs) / 60_000);
   let entriesSinceAsh = 0;
   for (const e of book.entries) {
@@ -843,11 +1079,14 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
   } else {
     tokensSinceAsh = tokensCrunched;
   }
-  const ashRaw =
-    Math.min(50, Math.round(elapsedAshMin * 1.5)) +
-    Math.min(35, entriesSinceAsh * 4) +
-    Math.min(25, Math.round((tokensSinceAsh / 500_000) * 25)) +
-    Number(book.ashOffset || 0);
+  const ashOffset = Number(book.ashOffset || 0);
+  const hasAshActivity = tokensSinceAsh > 0 || entriesSinceAsh > 0 || ashOffset > 0;
+  const ashRaw = hasAshActivity
+    ? Math.min(50, Math.round(elapsedAshMin * 1.5)) +
+      Math.min(35, entriesSinceAsh * 4) +
+      Math.min(25, Math.round((tokensSinceAsh / 500_000) * 25)) +
+      ashOffset
+    : 0;
   const ashPct = Math.max(0, Math.min(100, ashRaw));
   const ashLabel =
     ashPct >= 75 ? 'Heavy' : ashPct >= 45 ? 'Building' : ashPct >= 20 ? 'Light' : 'Clean';
@@ -856,9 +1095,10 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
     book.inTheBlunt || book.topic || book.targetBar?.label || 'Waiting to spark';
 
   let workingSwarmCount = 0;
-  if (swarmMembers && typeof swarmMembers === 'object') {
+  if (bookExists && allowedMembers.size > 0 && swarmMembers && typeof swarmMembers === 'object') {
     for (const [name, member] of Object.entries(swarmMembers)) {
-      if (name === 'coordinator') continue;
+      const lowerName = String(name || '').trim().toLowerCase();
+      if (!lowerName || lowerName === 'coordinator' || !allowedMembers.has(lowerName)) continue;
       if (isSwarmMemberWorking(member)) workingSwarmCount += 1;
     }
   }
@@ -880,14 +1120,11 @@ function computeTelemetry(appData, convId, book, swarmMembers, fileBirthtimeMs, 
   const activeWorkersCount = hasBookSession ? workingSwarmCount + activeBuildersCount : 0;
 
   const bookUpdatedMs = parseIsoMs(book.updatedAt);
-  const fileMtimeMs = Number(meta.fileMtimeMs) || 0;
-  const boardMtimeMs = Number(meta.boardMtimeMs) || 0;
   const boardLatestMs = Number(meta.boardLatestMs) || 0;
   const lastActivityMs = Math.max(
     0,
     bookUpdatedMs,
     fileMtimeMs,
-    boardMtimeMs,
     boardLatestMs,
     latestTranscriptMs
   );
@@ -1060,17 +1297,12 @@ function buildBookPayload(appData, convId, precomputed) {
   const { exists, fileMtimeMs, fileBirthtimeMs } = bookInfo;
   let book = bookInfo.data;
   const {
-    swarmMembers,
-    allSwarmMembers,
-    swarmHead,
+    swarmMembers: rawSwarmMembers,
+    allSwarmMembers: rawAllSwarmMembers,
     swarmBoard: rawSwarmBoard,
+    boardIndex,
     seqTimes,
-    boardMtimeMs,
-    boardLatestMs,
   } = readSwarmMeta(appData, convId);
-  const swarmBoard = bookInfo.explicitEmptySeats
-    ? []
-    : filterHotboxSwarmBoard(rawSwarmBoard, book);
   if (book && Array.isArray(book.entries) && book.entries.length > 0) {
     let hydrated = false;
     const nextEntries = book.entries.map((entry) => {
@@ -1086,10 +1318,30 @@ function buildBookPayload(appData, convId, precomputed) {
     });
     if (hydrated) book = { ...book, entries: nextEntries };
   }
-  const telemetry = computeTelemetry(appData, convId, book, allSwarmMembers || swarmMembers, fileBirthtimeMs, {
+  const sessionStartMs = exists ? resolveSessionStartMs(book, fileBirthtimeMs, fileMtimeMs) : 0;
+  const swarmBoard =
+    !exists || bookInfo.explicitEmptySeats
+      ? []
+      : filterHotboxSwarmBoard(rawSwarmBoard, book, sessionStartMs);
+  const boardSummary =
+    !exists || bookInfo.explicitEmptySeats
+      ? { count: 0, latestMs: 0 }
+      : summarizeHotboxBoardIndex(boardIndex, book, sessionStartMs);
+  const swarmHead = boardSummary.count;
+  const swarmMembers =
+    !exists || bookInfo.explicitEmptySeats
+      ? {}
+      : filterHotboxSwarmMembers(rawSwarmMembers, book, bookInfo.explicitEmptySeats);
+  const allHotboxSwarmMembers =
+    !exists || bookInfo.explicitEmptySeats
+      ? {}
+      : filterHotboxSwarmMembers(rawAllSwarmMembers || rawSwarmMembers, book, bookInfo.explicitEmptySeats);
+  const telemetry = computeTelemetry(appData, convId, book, allHotboxSwarmMembers, fileBirthtimeMs, {
+    exists,
+    explicitEmptySeats: bookInfo.explicitEmptySeats,
     fileMtimeMs,
-    boardMtimeMs,
-    boardLatestMs,
+    boardLatestMs: boardSummary.latestMs,
+    sessionStartMs,
   });
   let cssVersion = 0;
   let jsVersion = 0;
