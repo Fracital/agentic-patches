@@ -13192,6 +13192,23 @@ class AccountProxyManager {
       const isPlannerTurn = requestRole === "planner";
       let resolvedActiveVariantId = isPlannerTurn ? pSettings.orchestratorVariantId : pSettings.activeVariantId;
       let resolvedThinkingLevel = isPlannerTurn ? pSettings.orchestratorThinkingLevel : pSettings.thinkingLevel;
+      const pendingOrchCandidate =
+        pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
+          ? pSettings.pendingNewThreadOrchestratorVariant
+          : this.getPinnedOrchestratorModel("")?.activeVariantId
+            ? this.getPinnedOrchestratorModel("")
+            : null;
+      const pendingOrchTs = Number(pendingOrchCandidate?.updatedAtMs || 0);
+      const pendingDirectTs = Number(pSettings.pendingNewThreadVariant?.updatedAtMs || 0);
+      const isDefaultNeonOrOrchReq =
+        isPlannerTurn ||
+        cleanRequestModel === NEON_LOCK_DEFAULT_MODEL ||
+        /^gemini-(?:4-)?neon\b/i.test(cleanRequestModel) ||
+        /orchestrator/i.test(cleanRequestModel);
+      const allowPendingOrchPromo = Boolean(
+        pendingOrchCandidate &&
+          (isPlannerTurn || (isDefaultNeonOrOrchReq && pendingOrchTs >= pendingDirectTs))
+      );
       if (explicitPersonaVariant) {
         // Explicit persona:* requests (e.g. swarm/subagent calls) must never be clobbered by pendingNewThreadVariant.
         const matchingTv =
@@ -13212,15 +13229,11 @@ class AccountProxyManager {
         pSettings.enabled &&
         conversationId &&
         !resolvedActiveVariantId &&
-        isPlannerTurn &&
+        allowPendingOrchPromo &&
         !Object.prototype.hasOwnProperty.call(pSettings.orchestratorThreadVariants || {}, conversationId) &&
-        (pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId ||
-          this.getPinnedOrchestratorModel("")?.activeVariantId)
+        pendingOrchCandidate?.activeVariantId
       ) {
-        const pendingOrch =
-          pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
-            ? pSettings.pendingNewThreadOrchestratorVariant
-            : this.getPinnedOrchestratorModel("");
+        const pendingOrch = pendingOrchCandidate;
         const pendingOrchAgeMs = Date.now() - Number(pendingOrch.updatedAtMs || 0);
         // Match the 10-minute pending TTL used by getPersonaSettings and live.js so a new
         // orchestrator thread does not silently fall back to native Gemini after 2 minutes.

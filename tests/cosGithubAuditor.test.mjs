@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   formatCosModelLabel,
   parseCosAuditVerdict,
@@ -284,7 +287,7 @@ test("notifyAuditChats routes directly to repo owner by default and includes coo
   });
   assert.deepEqual(
     sent.map((s) => s.id),
-    ["01a8cacf-b620-46f7-81e6-911a9275fb20"]
+    ["3c586f6a-7b0b-4998-8791-7af6fcb7cb60"]
   );
 
   sent.length = 0;
@@ -297,20 +300,20 @@ test("notifyAuditChats routes directly to repo owner by default and includes coo
   });
   assert.deepEqual(
     sent.map((s) => s.id),
-    ["01a8cacf-b620-46f7-81e6-911a9275fb20", "cc2d7e88-3b3b-467b-84ff-d5587c44944c"]
+    ["3c586f6a-7b0b-4998-8791-7af6fcb7cb60", "cc2d7e88-3b3b-467b-84ff-d5587c44944c"]
   );
 
   sent.length = 0;
   await notifyAuditChats({
     repo: "Fracital/agentic-patches",
     message: "hello self",
-    chatId: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+    chatId: "63c7b80c-4ae1-44d1-ac1d-c45396c0879d",
     includeCoordinator: true,
     sendChat,
   });
   assert.deepEqual(
     sent.map((s) => s.id),
-    ["cc2d7e88-3b3b-467b-84ff-d5587c44944c"]
+    ["63c7b80c-4ae1-44d1-ac1d-c45396c0879d"]
   );
   assert.equal(resolveOwnerAgentForRepo("Fracital/CantSeeGravity"), "c83b9aa3-e36d-495d-989c-24b829f94229");
 });
@@ -404,7 +407,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   assert.equal(cRes.ok, true);
   assert.equal(cRes.status.state, "success");
   assert.equal(notified.length, 1);
-  assert.equal(notified[0].id, "01a8cacf-b620-46f7-81e6-911a9275fb20");
+  assert.equal(notified[0].id, "3c586f6a-7b0b-4998-8791-7af6fcb7cb60");
   assert.ok(!notified[0].msg.includes("[AI AUDIT]"));
   assert.ok(notified[0].msg.startsWith("### `Fracital/powerMouse`"));
   assert.ok(notified[0].msg.includes("| Verdict | Risk | Safe to Ship | Reviewer |"));
@@ -453,7 +456,7 @@ test("auditCommit and auditPr end-to-end mocked pipeline posts non-blocking stat
   assert.deepEqual(pRes.prComment.rerunIds, [555]);
   assert.equal(pRes.prComment.status.state, "success");
   assert.equal(notified.length, 1);
-  assert.equal(notified[0].id, "01a8cacf-b620-46f7-81e6-911a9275fb20");
+  assert.equal(notified[0].id, "3c586f6a-7b0b-4998-8791-7af6fcb7cb60");
   assert.ok(!notified[0].msg.includes("[AI PR AUDIT]"));
   assert.ok(notified[0].msg.startsWith("### `Fracital/powerMouse#42`"));
   assert.ok(notified[0].msg.includes("| Verdict | Safe to Ship | Reviewer |"));
@@ -553,9 +556,22 @@ test("postAuditCheckRun never posts failure conclusion and skips when app unconf
 });
 
 test("resolveCosProjectForRepo matches case-insensitively and dispatchAndCollectCosAudit reuses sessionId with projectId fallback", async () => {
-  const proj = resolveCosProjectForRepo("Fracital/KrunkNative");
+  const tmpProjects = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cos-proj-")), "projects.json");
+  fs.writeFileSync(
+    tmpProjects,
+    JSON.stringify([
+      {
+        id: "proj-kn",
+        name: "krunknative",
+        path: "/home/user/src/KrunkNative",
+        chatgpt: { id: "g-p-6b00c607b1588191accf9bab22b47dd0" },
+      },
+    ])
+  );
+  const proj = resolveCosProjectForRepo("Fracital/KrunkNative", { projectsPath: tmpProjects });
   assert.ok(proj && proj.projectId);
   assert.equal(proj.chatgptProjectId, "g-p-6b00c607b1588191accf9bab22b47dd0");
+  fs.rmSync(path.dirname(tmpProjects), { recursive: true, force: true });
 
   const posts = [];
   let attempt = 0;

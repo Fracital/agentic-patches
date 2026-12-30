@@ -8518,7 +8518,7 @@ let geminiWebCachedTargetId = "";
 const AISTUDIO_DEFAULT_CATALOG = [
   {
     id: "gemini-4-carbon",
-    label: "Gemini 4 Carbon",
+    label: "Gemini Carbon",
     contextWindow: 1048576,
     maxOutput: 65536,
     supportsThinking: true,
@@ -8527,7 +8527,7 @@ const AISTUDIO_DEFAULT_CATALOG = [
   },
   {
     id: "gemini-4-argon",
-    label: "Gemini 4 Argon",
+    label: "Gemini Argon",
     contextWindow: 1048576,
     maxOutput: 65536,
     supportsThinking: true,
@@ -8536,7 +8536,7 @@ const AISTUDIO_DEFAULT_CATALOG = [
   },
   {
     id: "gemini-4-neon",
-    label: "Gemini 4 Neon",
+    label: "Gemini Neon",
     contextWindow: 1048576,
     maxOutput: 65536,
     supportsThinking: true,
@@ -8545,7 +8545,7 @@ const AISTUDIO_DEFAULT_CATALOG = [
   },
   {
     id: "gemini-4-hydrogen",
-    label: "Gemini 4 Hydrogen",
+    label: "Gemini Hydrogen",
     contextWindow: 1048576,
     maxOutput: 65536,
     supportsThinking: true,

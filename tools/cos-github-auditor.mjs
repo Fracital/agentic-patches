@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import {
   readCosControlApiCreds,
   cosRequest,
@@ -15,7 +16,7 @@ import { loadGhAppConfig, ghAppApiRequest } from "./gh-app-auth.mjs";
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_CHAT_ID = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
+export const DEFAULT_CHAT_ID = "63c7b80c-4ae1-44d1-ac1d-c45396c0879d";
 export const DEFAULT_COS_PROJECTS_PATH = path.join(os.homedir(), ".config", "chat-on-steroids", "state", "projects.json");
 
 export function resolveCosProjectForRepo(repo, { projectsPath = DEFAULT_COS_PROJECTS_PATH } = {}) {
@@ -50,15 +51,19 @@ export const DEFAULT_STATE_DIR = path.join(os.homedir(), ".local", "state", "ci-
 export const DEFAULT_SRC_DIR = path.join(os.homedir(), "src");
 
 export const REPO_OWNER_AGENT_MAP = Object.freeze({
-  holywisp: "2411d36b-d176-4ac1-ad5c-993c757cc7ed",
-  powermouse: "01a8cacf-b620-46f7-81e6-911a9275fb20",
-  vibeos: "d02e8dfa-ffb7-4737-905a-0b3ab7206e65",
-  krunknative: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
-  krunkrust: "036e8c31-eabc-4b8a-91b6-4315a5a1fe84",
-  holt: "1afbb6bb-1fce-4eab-830e-669035ae4f0f",
-  cantseegravity: "c83b9aa3-e36d-495d-989c-24b829f94229",
-  infra: "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
-  "agentic-patches": "cc2d7e88-3b3b-467b-84ff-d5587c44944c",
+  holywisp: "0289116f-3f43-449b-8ba4-2c06a6cf31e6",
+  powermouse: "3c586f6a-7b0b-4998-8791-7af6fcb7cb60",
+  vibeos: "31414e73-8e73-40d9-b95d-77ce295e71c9",
+  krunknative: "28171ec9-dc16-491c-af46-8cff947267dc",
+  krunkrust: "28171ec9-dc16-491c-af46-8cff947267dc",
+  holt: "68cdb519-fb83-46be-a53b-0b61ab8e1fd8",
+  cantseegravity: "88edda33-fc71-43da-aced-f88b17c81748",
+  darkmatter: "88edda33-fc71-43da-aced-f88b17c81748",
+  kewl: "a79114b4-4f17-4e49-b34a-addb9d8079e1",
+  estrogen: "0df4535b-796b-4c51-9adf-9059e00c3193",
+  fracital: "42f91cd8-5daa-4e65-aa25-aa6c63934075",
+  infra: "63c7b80c-4ae1-44d1-ac1d-c45396c0879d",
+  "agentic-patches": "63c7b80c-4ae1-44d1-ac1d-c45396c0879d",
 });
 
 export const MAX_PR_TITLE_CHARS = 300;
@@ -717,6 +722,179 @@ function extractLastAssistantMessage(events = []) {
   return "";
 }
 
+const directChatGptTokenCache = new Map();
+const DIRECT_CHATGPT_TOKEN_TTL_MS = 30 * 60_000;
+
+function mapDirectChatGptModel(model) {
+  const m = String(model || "").trim().toLowerCase();
+  if (!m || m === "default" || m === "gpt-instant-fallback") return "gpt-5-4-mini";
+  return m;
+}
+
+export async function dispatchDirectChatGptAudit(
+  prompt,
+  {
+    model = DEFAULT_COS_AUDIT_MODEL,
+    reasoningEffort = DEFAULT_COS_AUDIT_EFFORT,
+    timeoutMs = DEFAULT_AUDIT_TIMEOUT_MS,
+    accountsPath = process.env.CHATGPT_ACCOUNTS_PATH ||
+      path.join(os.homedir(), ".config", "agentic-patches", "chatgpt-accounts.json"),
+  } = {}
+) {
+  if (!fs.existsSync(accountsPath)) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "cos_unavailable",
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+    };
+  }
+  let store;
+  try {
+    store = JSON.parse(fs.readFileSync(accountsPath, "utf8"));
+  } catch {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "cos_unavailable",
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+    };
+  }
+  const accounts = Array.isArray(store?.accounts) ? store.accounts : [];
+  const active =
+    accounts.find((a) => a && a.id === store.activeId && !a.authExpired) ||
+    accounts.find((a) => a && !a.authExpired && (a.cookieHeader || a.accessToken));
+  if (!active || (!active.cookieHeader && !active.accessToken)) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "cos_unavailable",
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+    };
+  }
+
+  const require = createRequire(import.meta.url);
+  const chatgptCos = require("../patches/antigravity/chatgptCos.js");
+  const acctKey = String(active.id || active.email || "default");
+  // ChatGPT's backend-api accepts the session cookie directly; sending the JWT from
+  // /api/auth/session as Authorization: Bearer triggers HTTP 401 unauthorized_unknown.
+  const accessToken = active.cookieHeader ? "" : String(active.accessToken || "").trim();
+  if (!accessToken && !active.cookieHeader) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "cos_unavailable",
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+    };
+  }
+
+  const resolvedModel = mapDirectChatGptModel(model);
+  const collector = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    statusCode: 200,
+    headers: {},
+    chunks: [],
+    writeHead(code, headers) {
+      this.statusCode = Number(code) || 200;
+      this.headers = headers || {};
+      this.headersSent = true;
+    },
+    write(chunk) {
+      if (chunk != null) {
+        this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      return true;
+    },
+    end(chunk) {
+      if (chunk != null) {
+        this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      this.writableEnded = true;
+    },
+  };
+
+  try {
+    const proxyPromise = chatgptCos.handleChatGptProxyRequest({
+      reqUrl: `/v1beta/models/${resolvedModel}:generateContent`,
+      reqObj: { contents: [{ role: "user", parts: [{ text: String(prompt || "") }] }] },
+      modelId: resolvedModel,
+      account: { ...active, accessToken },
+      thinkingLevel: reasoningEffort,
+      res: collector,
+    });
+    const timerPromise = new Promise((_, reject) => {
+      const t = setTimeout(() => reject(new Error(`direct ChatGPT audit timeout after ${timeoutMs}ms`)), timeoutMs);
+      t.unref?.();
+    });
+    await Promise.race([proxyPromise, timerPromise]);
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeAscii(String(err?.message || err)),
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+      transport: "chatgpt-direct",
+    };
+  }
+
+  const bodyText = Buffer.concat(collector.chunks).toString("utf8");
+  if (collector.statusCode >= 400) {
+    if (collector.statusCode === 401) {
+      directChatGptTokenCache.delete(acctKey);
+    }
+    return {
+      ok: false,
+      error: `ChatGPT direct HTTP ${collector.statusCode}: ${sanitizeAscii(bodyText).slice(0, 240)}`,
+      statusCode: collector.statusCode,
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+      transport: "chatgpt-direct",
+    };
+  }
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {}
+  const rawText = Array.isArray(parsed?.candidates?.[0]?.content?.parts)
+    ? parsed.candidates[0].content.parts
+        .map((p) => (p && typeof p.text === "string" ? p.text : ""))
+        .join("")
+        .trim()
+    : "";
+  if (!rawText) {
+    return {
+      ok: false,
+      error: `ChatGPT direct returned empty response (${sanitizeAscii(bodyText).slice(0, 160)})`,
+      model,
+      effort: reasoningEffort,
+      modelLabel: formatCosModelLabel(model, reasoningEffort),
+      transport: "chatgpt-direct",
+    };
+  }
+
+  return {
+    ok: true,
+    rawText,
+    model,
+    effort: reasoningEffort,
+    modelLabel: formatCosModelLabel(model, reasoningEffort),
+    transport: "chatgpt-direct",
+  };
+}
+
 export async function dispatchAndCollectCosAudit(
   prompt,
   {
@@ -731,6 +909,7 @@ export async function dispatchAndCollectCosAudit(
     pollIntervalMs = 1500,
     projectId = "",
     sessionId: initialSessionId = "",
+    disableDirectFallback = false,
     sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = {}
 ) {
@@ -739,6 +918,9 @@ export async function dispatchAndCollectCosAudit(
     creds = readCreds();
   } catch {}
   if (!creds) {
+    if (!disableDirectFallback && process.env.CI_FIREHOSE_ALLOW_DIRECT_CHATGPT === "1") {
+      return dispatchDirectChatGptAudit(prompt, { model, reasoningEffort, timeoutMs });
+    }
     return {
       ok: false,
       skipped: true,
@@ -1139,6 +1321,20 @@ export async function postNonBlockingCommitStatus({
   ghAppRequest = ghAppApiRequest,
 } = {}) {
   if (!repo || !sha) return { ok: false, error: "missing repo or sha" };
+  let resolvedSha = String(sha).trim();
+  if (execImpl === execFileAsync && !/^[0-9a-f]{40}$/i.test(resolvedSha)) {
+    try {
+      const { stdout: fullOut } = await execImpl(
+        "gh",
+        ["api", `repos/${repo}/commits/${resolvedSha}`, "--jq", ".sha"],
+        { timeout: 15_000, maxBuffer: 64 * 1024 }
+      );
+      const candidate = String(fullOut || "").trim();
+      if (/^[0-9a-f]{40}$/i.test(candidate)) {
+        resolvedSha = candidate;
+      }
+    } catch {}
+  }
   // Never fail/block commits: completed audits always post "success" (only "pending" while in flight).
   const safeState = state === "pending" ? "pending" : "success";
   const description = buildNonBlockingStatusDescription({ verdict, modelLabel, summary });
@@ -1149,7 +1345,7 @@ export async function postNonBlockingCommitStatus({
     const data = await ghAppRequest({
       repo,
       method: "POST",
-      endpoint: `repos/${repo}/statuses/${sha}`,
+      endpoint: `repos/${repo}/statuses/${resolvedSha}`,
       body: payload,
       config: appCfg,
     });
@@ -1159,7 +1355,7 @@ export async function postNonBlockingCommitStatus({
     "api",
     "-X",
     "POST",
-    `repos/${repo}/statuses/${sha}`,
+    `repos/${repo}/statuses/${resolvedSha}`,
     "-f",
     `state=${safeState}`,
     "-f",

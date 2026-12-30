@@ -63,7 +63,7 @@ const FREEBUFF_FALLBACK_CATALOG = [
     key: "google/gemini-4-argon",
     id: "google/gemini-4-argon",
     handle: "google/gemini-4-argon",
-    displayName: "Gemini 4 Argon",
+    displayName: "Gemini Argon",
     tagline: "Frontier reasoning and coding",
     availability: "always",
     premium: true,

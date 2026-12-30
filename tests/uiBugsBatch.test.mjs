@@ -923,7 +923,7 @@ test("account toggle in Settings runs suppressIntrusivePopups and clears stale b
   assert.match(LIVE_CSS, /\[role="dialog"\]:has\(#agy-settings-accounts-view\)[\s\S]*?filter:\s*none\s*!important/);
 });
 
-test("no invisible flyout bridge overlay, no native models in Kali picker, Gemini 4 Carbon wired, AI Studio tool sanitization & Kali precedence", async () => {
+test("no invisible flyout bridge overlay, no native models in Kali picker, unified Gemini names, flyout mutual exclusion, AI Studio tool sanitization & Kali precedence", async () => {
   // Verify the broken invisible bridge overlay and corridor guard are gone.
   assert.equal(LIVE_CSS.includes('[data-agy-flyout-bridge="1"]'), false, "live.css must not define [data-agy-flyout-bridge]");
   assert.equal(LIVE_SRC.includes("syncFlyoutBridge"), false, "live.js must not call syncFlyoutBridge");
@@ -961,23 +961,28 @@ test("no invisible flyout bridge overlay, no native models in Kali picker, Gemin
   listeners.get("pointerleave:true")({ relatedTarget: { inFlyout: true }, stopImmediatePropagation() { stoppedFlyout = true; } });
   assert.equal(stoppedFlyout, true, "leave event into active flyout must be suppressed");
 
-  // Keep root data-agy-flyout-open, provider chevron, and debounced native pointerover.
+  // Keep root data-agy-flyout-open, provider chevron, and clean native pointerover dismissal.
   assert.match(LIVE_SRC, /document\.documentElement\?\.setAttribute\?\.\("data-agy-flyout-open",\s*"1"\)/);
   assert.match(LIVE_SRC, /document\.documentElement\?\.removeAttribute\?\.\("data-agy-flyout-open"\)/);
   assert.ok(LIVE_SRC.includes('chevWrap.setAttribute("data-agy-provider-chevron", "1")'));
-  assert.match(LIVE_SRC, /scheduleCloseKaliFlyout\(220\);\s*scheduleCloseEffortFlyout\(200\);/);
+  assert.match(LIVE_SRC, /if \(activeKaliFlyout && popEl !== activeKaliFlyout\.el\) \{\s*closeActiveKaliFlyout\(\);\s*\}/);
+  assert.match(LIVE_SRC, /scheduleCloseKaliFlyout\(120\);\s*scheduleCloseEffortFlyout\(120\);/);
+  assert.match(LIVE_SRC, /testId === "orchestrator-picker-row" \|\|\s*testId === "orchestrator-picker-default" \|\|\s*testId === "model-selector-effort-group-row"/);
 
   // Antigravity native models are removed from openKaliBaseModelFlyout.
   assert.equal(LIVE_SRC.includes("const nativeKaliModels = ["), false, "nativeKaliModels must be removed from Kali submodel picker");
   assert.ok(LIVE_SRC.includes('const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));'));
   assert.ok(LIVE_SRC.includes("const topAisTargetId = `raw@aistudio:${topAisId}`;"));
-  assert.ok(LIVE_SRC.includes('"Gemini 4 Carbon"'));
+  assert.ok(LIVE_SRC.includes('"Gemini Carbon"'));
+  assert.match(LIVE_SRC, /const normalizeUnifiedGeminiLabel = \(label\) =>/);
 
-  // AI Studio default catalog, tool schema sanitization, OAuth upstream, thinkingLevel, and MakerSuite functionCall parsing.
+  // AI Studio default catalog, unified labels, tool schema sanitization, OAuth upstream, thinkingLevel, and MakerSuite functionCall parsing.
   const pm = require("../patches/antigravity/personaMod.js");
   assert.ok(Array.isArray(pm.AISTUDIO_DEFAULT_CATALOG) && pm.AISTUDIO_DEFAULT_CATALOG.length > 0);
   assert.equal(pm.AISTUDIO_DEFAULT_CATALOG[0].id, "gemini-4-carbon");
-  assert.equal(pm.AISTUDIO_DEFAULT_CATALOG[0].label, "Gemini 4 Carbon");
+  assert.equal(pm.AISTUDIO_DEFAULT_CATALOG[0].label, "Gemini Carbon");
+  assert.equal(pm.AISTUDIO_DEFAULT_CATALOG.every((m) => !/\bGemini\s+4\s+(Carbon|Argon|Neon|Hydrogen|Helium)\b/i.test(m.label)), true);
+  assert.match(PROXY_SRC, /const allowPendingOrchPromo = Boolean\(/);
 
   const sanitized = pm.sanitizeGeminiToolsForAiStudio([
     {

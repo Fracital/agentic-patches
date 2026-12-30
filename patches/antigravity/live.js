@@ -14283,6 +14283,9 @@ const OPENCODE_LOGO_SVG =
         return;
       }
       closeActiveEffortFlyout();
+      if (activeKaliFlyout && popEl !== activeKaliFlyout.el) {
+        closeActiveKaliFlyout();
+      }
       if (!popEl || !popEl.isConnected) return;
 
       const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
@@ -14553,11 +14556,31 @@ const OPENCODE_LOGO_SVG =
       }
 
       if (hasEffort) {
-        row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
-        row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("pointerenter", () => {
+          clearEffortFlyoutCloseTimer();
+          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false);
+        });
+        row.addEventListener("mouseenter", () => {
+          clearEffortFlyoutCloseTimer();
+          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false);
+        });
         row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout());
         row.addEventListener("mouseleave", () => scheduleCloseEffortFlyout());
         row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+      } else {
+        const dismissSiblingFlyouts = () => {
+          closeActiveEffortFlyout();
+          if (
+            activeKaliFlyout &&
+            popEl !== activeKaliFlyout.el &&
+            !row.hasAttribute("data-agy-provider-family") &&
+            row.getAttribute("aria-haspopup") !== "menu"
+          ) {
+            closeActiveKaliFlyout();
+          }
+        };
+        row.addEventListener("pointerenter", dismissSiblingFlyouts);
+        row.addEventListener("mouseenter", dismissSiblingFlyouts);
       }
 
       const activateRow = async (ev) => {
@@ -14886,14 +14909,34 @@ const OPENCODE_LOGO_SVG =
           const eventMenu = ev.target?.closest?.('[role="menu"], [role="listbox"]');
           if (eventMenu && eventMenu !== pop) return;
           const row = ev.target?.closest?.(
-            '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="model-selector-view-usage"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [role="option"], [role="menuitem"]'
+            '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="model-selector-view-usage"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [data-agy-persona-option="1"], [role="option"], [role="menuitem"]'
           );
           if (!row) return;
           if (row.getAttribute?.("data-agy-persona-option") === "1" || row.hasAttribute?.("data-agy-provider-family")) {
+            if (
+              activeKaliFlyout &&
+              activeKaliFlyout.row !== row &&
+              row.getAttribute?.("aria-haspopup") !== "menu"
+            ) {
+              closeActiveKaliFlyout();
+            }
             return;
           }
-          scheduleCloseKaliFlyout(220);
-          scheduleCloseEffortFlyout(200);
+          pop.removeAttribute?.("data-agy-flyout-open");
+          if (typeof document !== "undefined") {
+            document.documentElement?.removeAttribute?.("data-agy-flyout-open");
+          }
+          const testId = row.getAttribute?.("data-testid") || "";
+          if (
+            testId === "orchestrator-picker-row" ||
+            testId === "orchestrator-picker-default" ||
+            testId === "model-selector-effort-group-row"
+          ) {
+            closeAllModelFlyouts();
+            return;
+          }
+          scheduleCloseKaliFlyout(120);
+          scheduleCloseEffortFlyout(120);
         });
       }
 
@@ -14938,11 +14981,14 @@ const OPENCODE_LOGO_SVG =
       const activeVariant = scopedActiveVariant;
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
 
+      const normalizeUnifiedGeminiLabel = (label) =>
+        String(label || "").replace(/\bGemini\s+4\s+(Carbon|Argon|Neon|Hydrogen|Helium)\b/gi, "Gemini $1");
+
       const formatProviderModelLabel = (providerId, m) => {
         const explicit = String(m?.displayName || m?.label || m?.name || "").trim();
         const rawId = String(m?.id || m?.key || "").trim();
-        if (explicit && explicit !== rawId) return explicit;
-        return humanizeModelId(providerId, rawId || explicit);
+        if (explicit && explicit !== rawId) return normalizeUnifiedGeminiLabel(explicit);
+        return normalizeUnifiedGeminiLabel(humanizeModelId(providerId, rawId || explicit));
       };
 
       const openProviderFamilyFlyout = (anchorEl, providerId, title, models, logoSvg, popEl) => {
@@ -15247,7 +15293,7 @@ const OPENCODE_LOGO_SVG =
           const topAisTargetId = `raw@aistudio:${topAisId}`;
           const topAisLabel =
             topAisId.toLowerCase() === "gemini-4-carbon"
-              ? "Gemini 4 Carbon"
+              ? "Gemini Carbon"
               : formatProviderModelLabel("aistudio", topAis);
           const topAisActive = highlightPersonaRows && activeVariant === topAisTargetId;
           listEl.appendChild(
@@ -15322,8 +15368,10 @@ const OPENCODE_LOGO_SVG =
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
           const mLabel =
             String(m.id).toLowerCase() === "gemini-4-carbon"
-              ? "Gemini 4 Carbon"
-              : aisLabelMap.get(String(m.id).trim()) || m.displayName || m.label || m.name || humanizeModelId("aistudio", m.id);
+              ? "Gemini Carbon"
+              : normalizeUnifiedGeminiLabel(
+                  aisLabelMap.get(String(m.id).trim()) || m.displayName || m.label || m.name || humanizeModelId("aistudio", m.id)
+                );
           const bRow = buildOptionRow(
             targetId,
             mLabel,
