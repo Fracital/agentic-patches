@@ -7760,6 +7760,7 @@
 
   if (typeof window !== "undefined") {
     try { window.__agyTabStrip?.destroy?.({ preserveLayout: true }); } catch {}
+    window.__agyTabStripGeneration = (Number(window.__agyTabStripGeneration) || 0) + 1;
     window.__agyTabStrip = createBrowserController();
   }
   if (typeof module !== "undefined" && module.exports) {

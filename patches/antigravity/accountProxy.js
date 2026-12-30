@@ -14,6 +14,8 @@ const personaModPath = require.resolve("./personaMod.js");
 const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
 const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 const cosBridgePath = path.join(path.dirname(personaModPath), "cosBridge.js");
+const systemPromptPreamblePath = path.join(path.dirname(personaModPath), "systemPromptPreamble.js");
+const orchestratorPolicerPath = path.join(path.dirname(personaModPath), "orchestratorPolicer.js");
 const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
 const freebuffProvider = require("./freebuffProvider.js");
@@ -27,24 +29,23 @@ let loadedMtimeKey = "";
 let lastStatCheckMs = 0;
 let personaModGeneration = 0;
 
+function readFileStatSig(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
 function readPersonaModMtimeKey() {
   const pmStat = fs.statSync(personaModPath);
-  let tcKey = "none";
-  try {
-    const tcStat = fs.statSync(toolCompatPath);
-    tcKey = `${tcStat.mtimeMs}:${tcStat.size}`;
-  } catch {}
-  let cgKey = "none";
-  try {
-    const cgStat = fs.statSync(chatgptCosPath);
-    cgKey = `${cgStat.mtimeMs}:${cgStat.size}`;
-  } catch {}
-  let cbKey = "none";
-  try {
-    const cbStat = fs.statSync(cosBridgePath);
-    cbKey = `${cbStat.mtimeMs}:${cbStat.size}`;
-  } catch {}
-  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}:${cgKey}:${cbKey}`;
+  const tcKey = readFileStatSig(toolCompatPath);
+  const cgKey = readFileStatSig(chatgptCosPath);
+  const cbKey = readFileStatSig(cosBridgePath);
+  const spKey = readFileStatSig(systemPromptPreamblePath);
+  const opKey = readFileStatSig(orchestratorPolicerPath);
+  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}:${cgKey}:${cbKey}:${spKey}:${opKey}`;
 }
 
 function reloadPersonaModIfChanged(force = false) {
@@ -61,6 +62,8 @@ function reloadPersonaModIfChanged(force = false) {
     delete require.cache[toolCompatPath];
     delete require.cache[chatgptCosPath];
     delete require.cache[cosBridgePath];
+    delete require.cache[systemPromptPreamblePath];
+    delete require.cache[orchestratorPolicerPath];
     delete require.cache[personaModPath];
     const fresh = require(personaModPath);
     let freshCg = null;
@@ -3815,7 +3818,13 @@ function discoverProfiles(opts = {}) {
     opts.disabledEmails instanceof Set ? Array.from(opts.disabledEmails).sort().join(",") : "";
   const activeProfileKey = typeof opts.activeProfile === "string" ? opts.activeProfile : "";
   const skipClaudeDesktop = opts.skipClaudeDesktop === true;
-  const baseKey = `${home}|${snapRoot}|${disabledProfilesKey}|${disabledEmailsKey}|${activeProfileKey}`;
+  const profilesDiskSig = [
+    readFileStatSig(snapRoot),
+    readFileStatSig(getAccountStateFile()),
+    readFileStatSig(getProxyStateFile()),
+    readFileStatSig(path.join(geminiDir, "jetski-standalone-oauth-token")),
+  ].join("|");
+  const baseKey = `${home}|${snapRoot}|${disabledProfilesKey}|${disabledEmailsKey}|${activeProfileKey}|${profilesDiskSig}`;
   const now = Date.now();
   if (
     !bypassCache &&
@@ -4120,12 +4129,43 @@ class AccountProxyManager {
     this._holywispEnvsGen = 0;
     this._nativeConsecutiveTransportErrors = 0;
     this._lastAgentEvictAtMs = 0;
+    this._proxyStateFileSig = "";
+    this._inFlightRequests = 0;
+    this._drainWaiters = new Set();
 
     this.loadProxyState();
   }
 
+  getProxyStateFileSig() {
+    return readFileStatSig(getProxyStateFile());
+  }
+
+  syncProxyStateFromDiskIfChanged() {
+    if (!this._proxyStateFileSig || this._proxyStateSaveTimer) return false;
+    const sig = this.getProxyStateFileSig();
+    if (sig === this._proxyStateFileSig) {
+      return false;
+    }
+    this.loadProxyState();
+    invalidateDiscoverProfilesCache();
+    this.invalidateResponseCaches();
+    this.invalidateAvailableModelsCache();
+    return true;
+  }
+
   loadProxyState() {
-    const saved = readJsonSafe(getProxyStateFile(), {});
+    const stateFile = getProxyStateFile();
+    this._proxyStateFileSig = readFileStatSig(stateFile);
+    const saved = readJsonSafe(stateFile, {});
+    this.autoSwitch = true;
+    this.activeProfileOverride = null;
+    this.disabledProfiles = new Set();
+    this.disabledEmails = new Set();
+    this.deletedProfiles = new Set();
+    this.deletedEmails = new Set();
+    this.suspended = new Map();
+    this.cooldowns = new Map();
+    this.modelCooldowns = new Map();
     if (typeof saved?.autoSwitch === "boolean") {
       this.autoSwitch = saved.autoSwitch;
     }
@@ -4236,7 +4276,9 @@ class AccountProxyManager {
       return;
     }
     try {
-      writeJsonAtomic(getProxyStateFile(), this.buildProxyStateSnapshot());
+      const targetPath = getProxyStateFile();
+      writeJsonAtomic(targetPath, this.buildProxyStateSnapshot());
+      this._proxyStateFileSig = readFileStatSig(targetPath);
     } catch {}
   }
 
@@ -4257,6 +4299,9 @@ class AccountProxyManager {
         .mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 })
         .then(() => fs.promises.writeFile(tmpPath, payload, { mode: 0o600 }))
         .then(() => fs.promises.rename(tmpPath, targetPath))
+        .then(() => {
+          this._proxyStateFileSig = readFileStatSig(targetPath);
+        })
         .catch(() => {
           fs.promises.unlink(tmpPath).catch(() => {});
         });
@@ -4317,6 +4362,7 @@ class AccountProxyManager {
   }
 
   getActiveProfileName(discovered = null) {
+    this.syncProxyStateFromDiskIfChanged();
     const disc = discovered || this.discoverProfiles();
     const byName = new Map((disc.profiles || []).map((p) => [p.name, p]));
     if (this.activeProfileOverride && byName.has(this.activeProfileOverride)) {
@@ -4942,6 +4988,7 @@ class AccountProxyManager {
   }
 
   getStatus() {
+    this.syncProxyStateFromDiskIfChanged();
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
       disabledEmails: this.disabledEmails,
@@ -5374,7 +5421,16 @@ class AccountProxyManager {
         freebuffTransport: freebuffProvider.normalizeFreebuffTransport(saved?.personaMod?.freebuffTransport),
       },
     };
+    const hadPrevConfigCache = Boolean(this._agenticConfigCache);
     this._agenticConfigCache = { key: cfgKey, value: normalized };
+    if (hadPrevConfigCache) {
+      this._agenticConfigRev = (this._agenticConfigRev || 0) + 1;
+      this._providersStateCache = null;
+      if (this._personaStateCache && typeof this._personaStateCache.clear === "function") {
+        this._personaStateCache.clear();
+      }
+      this.invalidateAvailableModelsCache();
+    }
     return normalized;
   }
 
@@ -6548,11 +6604,31 @@ class AccountProxyManager {
         });
       };
 
+      const trackRequestLifecycle = (upstream, req, res) => {
+        this._inFlightRequests = (this._inFlightRequests || 0) + 1;
+        let done = false;
+        const onDone = () => {
+          if (done) return;
+          done = true;
+          this._inFlightRequests = Math.max(0, (this._inFlightRequests || 0) - 1);
+          if (this._inFlightRequests === 0 && this._drainWaiters && this._drainWaiters.size > 0) {
+            for (const fn of [...this._drainWaiters]) {
+              try {
+                fn();
+              } catch {}
+            }
+          }
+        };
+        res.once?.("finish", onDone);
+        res.once?.("close", onDone);
+        safeHandleProxyRequest(upstream, req, res);
+      };
+
       this.cloudCodeServer = http.createServer((req, res) => {
-        safeHandleProxyRequest(ccUpstream, req, res);
+        trackRequestLifecycle(ccUpstream, req, res);
       });
       this.apiServer = http.createServer((req, res) => {
-        safeHandleProxyRequest(apiUpstream, req, res);
+        trackRequestLifecycle(apiUpstream, req, res);
       });
       for (const srv of [this.cloudCodeServer, this.apiServer]) {
         // Outlive Go http.Transport's 90s idle keep-alive pool so pooled sockets are not reset mid-reuse.
@@ -6625,7 +6701,8 @@ class AccountProxyManager {
     }
   }
 
-  async stop() {
+  async stop(opts = {}) {
+    const gracefulDrainMs = Math.max(0, Number(opts?.gracefulDrainMs) || 0);
     if (this._proxyStateSaveTimer) {
       this.saveProxyState();
     }
@@ -6644,9 +6721,38 @@ class AccountProxyManager {
     const closeServer = (srv) =>
       new Promise((resolve) => {
         if (!srv) return resolve();
-        srv.close(() => resolve());
-        srv.closeIdleConnections?.();
-        srv.closeAllConnections?.();
+        let settled = false;
+        let drainTimer = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (drainTimer) {
+            clearTimeout(drainTimer);
+            drainTimer = null;
+          }
+          if (this._drainWaiters) this._drainWaiters.delete(onDrained);
+          resolve();
+        };
+        const onDrained = () => {
+          srv.closeIdleConnections?.();
+        };
+        srv.close(() => finish());
+        if (gracefulDrainMs > 0) {
+          srv.closeIdleConnections?.();
+          if ((this._inFlightRequests || 0) <= 0) {
+            srv.closeIdleConnections?.();
+          } else if (this._drainWaiters) {
+            this._drainWaiters.add(onDrained);
+          }
+          drainTimer = setTimeout(() => {
+            srv.closeAllConnections?.();
+            finish();
+          }, gracefulDrainMs);
+          drainTimer.unref?.();
+        } else {
+          srv.closeIdleConnections?.();
+          srv.closeAllConnections?.();
+        }
       });
     await Promise.all([closeServer(this.cloudCodeServer), closeServer(this.apiServer)]);
     this.cloudCodeServer = null;
@@ -7314,6 +7420,7 @@ class AccountProxyManager {
   }
 
   chooseCandidateOrder(family = "gemini", modelId = "") {
+    this.syncProxyStateFromDiskIfChanged();
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
       disabledEmails: this.disabledEmails,
@@ -7868,6 +7975,47 @@ class AccountProxyManager {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  getProviderStoresDiskSig() {
+    const cfgDir = getAgenticConfigDir();
+    const files = [
+      getAgenticConfigFile(),
+      getProxyStateFile(),
+      getAccountStateFile(),
+      path.join(cfgDir, "minimax-accounts.json"),
+      path.join(cfgDir, "claude-providers.json"),
+      path.join(cfgDir, "aistudio-accounts.json"),
+      path.join(cfgDir, "geminiweb-accounts.json"),
+      path.join(cfgDir, "opencode-accounts.json"),
+      path.join(cfgDir, "chatgpt-accounts.json"),
+      path.join(cfgDir, "tokenmaxxing-accounts.json"),
+      path.join(cfgDir, "freebuff-accounts.json"),
+      path.join(cfgDir, "system-prompts.json"),
+    ];
+    return files.map((p) => readFileStatSig(p)).join("|");
+  }
+
+  getPersonasDiskSig() {
+    try {
+      const dirs = typeof personaMod.getDefaultPersonaDirs === "function" ? personaMod.getDefaultPersonaDirs() : [];
+      const parts = [];
+      for (const dir of dirs) {
+        try {
+          const dst = fs.statSync(dir);
+          parts.push(`D:${dir}:${dst.mtimeMs}`);
+          for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (!ent.isFile() || !ent.name.endsWith(".json")) continue;
+            parts.push(`F:${ent.name}:${readFileStatSig(path.join(dir, ent.name))}`);
+          }
+        } catch {
+          parts.push(`M:${dir}`);
+        }
+      }
+      return parts.join("|");
+    } catch {
+      return "";
     }
   }
 
@@ -8956,7 +9104,8 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
-        const revKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}`;
+        const diskSig = this.getProviderStoresDiskSig();
+        const revKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${diskSig}`;
         const nowMs = Date.now();
         const cached = this._providersStateCache;
         const ttlMs = typeof this.providersStateCacheTtlMs === "number" ? this.providersStateCacheTtlMs : PROVIDERS_STATE_CACHE_TTL_MS;
@@ -9010,7 +9159,7 @@ class AccountProxyManager {
         }
         const payload = this.buildProvidersStatePayload();
         const buf = Buffer.from(JSON.stringify(payload), "utf8");
-        const freshRevKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}`;
+        const freshRevKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this.getProviderStoresDiskSig()}`;
         const etag = computeWeakEtag("providers", freshRevKey, buf);
         this._providersStateCache = { revKey: freshRevKey, etag, buf, atMs: Date.now() };
         if (matchesIfNoneMatch(req, etag)) {
@@ -9844,7 +9993,8 @@ class AccountProxyManager {
           queryCid = new URL(req.url || "/", "http://127.0.0.1").searchParams.get("conversationId") || "";
         } catch {}
         const cidKey = String(queryCid || "").trim().toLowerCase();
-        const revKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this._lastRouteRev || 0}`;
+        const diskSig = `${this.getProviderStoresDiskSig()}|${this.getPersonasDiskSig()}`;
+        const revKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this._lastRouteRev || 0}:${diskSig}`;
         const nowMs = Date.now();
         const ttlMs = typeof this.personaStateCacheTtlMs === "number" ? this.personaStateCacheTtlMs : PERSONA_STATE_CACHE_TTL_MS;
         if (!this._personaStateCache) this._personaStateCache = new Map();
@@ -9881,7 +10031,7 @@ class AccountProxyManager {
             });
         }
         const buf = Buffer.from(JSON.stringify(payload), "utf8");
-        const freshRevKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this._lastRouteRev || 0}`;
+        const freshRevKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this._lastRouteRev || 0}:${this.getProviderStoresDiskSig()}|${this.getPersonasDiskSig()}`;
         const etag = computeWeakEtag("persona", freshRevKey, buf);
         this._personaStateCache.set(cidKey, { revKey: freshRevKey, etag, buf, atMs: Date.now() });
         if (this._personaStateCache.size > 50) {
@@ -15116,13 +15266,7 @@ class AccountProxyManager {
               ? req.headers["x-aicode-account-track"].trim()
               : "consumer";
           const fetchModelsPayload = reqBody && reqBody.length ? reqBody : Buffer.from("{}", "utf8");
-          const readConfigMtimeMs = () => {
-            try {
-              return fs.statSync(getAgenticConfigFile()).mtimeMs || 0;
-            } catch {
-              return 0;
-            }
-          };
+          const readConfigMtimeMs = () => readFileStatSig(getAgenticConfigFile());
           const curCfgMtime = readConfigMtimeMs();
 
           const refreshAvailableModels = () => {

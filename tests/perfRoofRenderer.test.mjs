@@ -709,3 +709,219 @@ test("live.js and tabStrip.js enforce passive scroll/wheel, tracked cooldown bad
   assert.match(TAB_STRIP_JS, /lastDragStorageRaw/);
   assert.match(TAB_STRIP_JS, /\.prose, \.markdown, article, \[data-testid="conversation-list-sidebar"\]/);
 });
+
+test("applyLiveCssInPlace swaps live.css in place on one style node without flicker or duplicate elements", () => {
+  const fnSrc = extractFunction(LIVE_JS, "applyLiveCssInPlace");
+  const headChildren = [];
+  const byId = new Map();
+  let createCount = 0;
+
+  const fakeHead = {
+    appendChild(el) {
+      headChildren.push(el);
+      if (el.id) byId.set(el.id, el);
+      return el;
+    },
+  };
+  const fakeDoc = {
+    head: fakeHead,
+    documentElement: fakeHead,
+    getElementById(id) {
+      return byId.get(id) || null;
+    },
+    createElement(tag) {
+      createCount += 1;
+      const attrs = new Map();
+      return {
+        tagName: tag.toUpperCase(),
+        id: "",
+        textContent: "",
+        setAttribute(k, v) {
+          attrs.set(k, String(v));
+        },
+        getAttribute(k) {
+          return attrs.has(k) ? attrs.get(k) : null;
+        },
+      };
+    },
+  };
+
+  const applyLiveCssInPlace = vm.runInNewContext(
+    `const LIVE_CSS_STYLE_ID = "agy-live-css"; ${fnSrc}; applyLiveCssInPlace`,
+    { document: fakeDoc }
+  );
+
+  assert.equal(applyLiveCssInPlace("body { color: #fff; }", { rev: 1 }), true);
+  assert.equal(createCount, 1);
+  assert.equal(headChildren.length, 1);
+  const styleEl = byId.get("agy-live-css");
+  assert.ok(styleEl);
+  assert.equal(styleEl.getAttribute("data-agy-own"), "1");
+  assert.equal(styleEl.getAttribute("data-agy-css-rev"), "1");
+  assert.equal(styleEl.textContent, "body { color: #fff; }");
+
+  // Identical CSS skips mutation and returns false.
+  assert.equal(applyLiveCssInPlace("body { color: #fff; }", { rev: 1 }), false);
+  assert.equal(createCount, 1);
+  assert.equal(headChildren.length, 1);
+
+  // Updated CSS mutates the exact same <style> element in place.
+  assert.equal(applyLiveCssInPlace("body { color: #000; }", { rev: 2 }), true);
+  assert.equal(createCount, 1);
+  assert.equal(headChildren.length, 1);
+  assert.equal(byId.get("agy-live-css"), styleEl);
+  assert.equal(styleEl.getAttribute("data-agy-css-rev"), "2");
+  assert.equal(styleEl.textContent, "body { color: #000; }");
+
+  // Cleanup must not remove #agy-live-css so hot-reloading live.js never flashes unstyled UI.
+  assert.doesNotMatch(LIVE_JS, /"agy-live-css",\s*\n\s*\]/);
+});
+
+test("installAgyHotStateSync refreshes UI on /_agy/ state changes, proxy restart recovery, and cleans up timers/listeners", async () => {
+  const fnSrc = extractFunction(LIVE_JS, "installAgyHotStateSync");
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const clearedIntervals = [];
+  let intervalIdSeq = 0;
+  let nowVal = 50_000;
+
+  let renderCount = 0;
+  let hydrateCount = 0;
+  let domScanCount = 0;
+  let usageForceCount = 0;
+  let cssUpdates = [];
+  let failProviders = false;
+  let nextProviderModels = null;
+
+  const state = {
+    latestStatus: { activeProfile: "p1", activeEmail: "a@example.com", localCloudCodePort: 29413 },
+    latestConfig: { mods: { personaMod: true }, theme: { id: "dark" } },
+    cachedProvidersState: { chatgpt: { accounts: [{}], activeAccount: "a", enabledModels: ["gpt-6"] } },
+    cachedPersonaState: { activeVariantId: "kali-neon", orchestratorVariantId: "kali-neon", updatedAt: "1" },
+  };
+
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  const fakeDoc = {
+    hidden: false,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+
+  const hotSync = vm.runInNewContext(
+    `
+    let latestStatus = state.latestStatus;
+    let latestConfig = state.latestConfig;
+    let cachedProvidersState = state.cachedProvidersState;
+    let cachedPersonaState = state.cachedPersonaState;
+    let usageFetchedAt = 12345;
+    let lastFullWalkAt = 12345;
+    let modsTabActive = false;
+    const Date = { now: () => getNow() };
+    ${fnSrc}
+    installAgyHotStateSync();
+    `,
+    {
+      window: fakeWin,
+      document: fakeDoc,
+      state,
+      getNow: () => nowVal,
+      setInterval: () => {
+        intervalIdSeq += 1;
+        return { id: intervalIdSeq, unref() {} };
+      },
+      clearInterval: (h) => clearedIntervals.push(h),
+      computeAccountListSignature: () => `${state.latestStatus.activeProfile}:${state.latestStatus.activeEmail}`,
+      refreshStatus: async () => state.latestStatus,
+      refreshConfigAndIdentity: async () => state.latestConfig,
+      refreshProvidersStateCache: async () => {
+        if (failProviders) throw new Error("ECONNREFUSED");
+        if (nextProviderModels) {
+          state.cachedProvidersState.chatgpt.enabledModels = nextProviderModels.slice();
+          nextProviderModels = null;
+        }
+        return state.cachedProvidersState;
+      },
+      refreshPersonaStateCache: async () => state.cachedPersonaState,
+      refreshTokenmaxxingStateCache: async () => null,
+      refreshUsage: async (force) => {
+        if (force) usageForceCount += 1;
+      },
+      applyLiveCssInPlace: (css, meta) => {
+        cssUpdates.push({ css, meta });
+        return true;
+      },
+      hydrateConfigAppearance: () => {
+        hydrateCount += 1;
+      },
+      scheduleAccountUiRender: () => {
+        renderCount += 1;
+      },
+      renderModsViewContent: () => {},
+      scheduleDomScan: () => {
+        domScanCount += 1;
+      },
+    }
+  );
+
+  // Unchanged state must not trigger redundant DOM/UI work.
+  const r1 = await hotSync.syncNow({ force: false, reason: "poll" });
+  assert.equal(r1.skipped, false);
+  assert.equal(r1.changed, false);
+  assert.equal(renderCount, 0);
+  assert.equal(domScanCount, 0);
+
+  // Throttled within 15s window when not forced.
+  nowVal += 5_000;
+  const rThrottled = await hotSync.syncNow({ force: false, reason: "focus" });
+  assert.equal(rThrottled.skipped, true);
+
+  // State change fetched from /_agy/ after throttle window triggers UI refresh.
+  nowVal += 16_000;
+  nextProviderModels = ["gpt-6", "gpt-6-mini"];
+  const rChanged = await hotSync.syncNow({ force: false, reason: "interval" });
+  assert.equal(rChanged.changed, true);
+  assert.equal(renderCount, 1);
+  assert.equal(hydrateCount, 1);
+  assert.equal(domScanCount, 1);
+
+  // Transient proxy failure followed by recovery triggers forced usage + UI refresh.
+  nowVal += 16_000;
+  failProviders = true;
+  await hotSync.syncNow({ force: false, reason: "interval" });
+  nowVal += 16_000;
+  failProviders = false;
+  const rRecovered = await hotSync.syncNow({ force: false, reason: "interval" });
+  assert.equal(rRecovered.recoveredFromProxyRestart, true);
+  assert.equal(rRecovered.changed, true);
+  assert.equal(usageForceCount, 1);
+  assert.equal(renderCount, 2);
+
+  // agy:live-css-update event hot-swaps CSS in place.
+  for (const fn of winListeners.get("agy:live-css-update") || []) {
+    fn({ detail: { css: ".a { opacity: 1; }", rev: 9 } });
+  }
+  assert.equal(cssUpdates.length, 1);
+  assert.equal(cssUpdates[0].css, ".a { opacity: 1; }");
+
+  // Cleanup clears interval and unregisters all listeners + globals.
+  hotSync.cleanup();
+  assert.equal(clearedIntervals.length, 1);
+  assert.equal(winListeners.get("focus")?.size || 0, 0);
+  assert.equal(winListeners.get("agy:live-css-update")?.size || 0, 0);
+  assert.equal(winListeners.get("agy:hot-reload")?.size || 0, 0);
+  assert.equal(docListeners.get("visibilitychange")?.size || 0, 0);
+  assert.equal(fakeWin.__agyHotReloadState, undefined);
+});

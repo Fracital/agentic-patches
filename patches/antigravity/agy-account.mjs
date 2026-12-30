@@ -10,6 +10,128 @@ const require = createRequire(import.meta.url);
 const { getManager, discoverProfiles } = require("./accountProxy.js");
 const { RemoteSyncHubServer, resolveAppStoragePath, resolveStateDir } = require("./remoteSyncHub.js");
 
+export const HOT_RELOAD_WATCH_FILES = [
+  "accountProxy.js",
+  "personaMod.js",
+  "chatgptCos.js",
+  "systemPromptPreamble.js",
+  "orchestratorPolicer.js",
+  "toolCompat.js",
+];
+
+const DEFAULT_HOT_RELOAD_POLL_MS = 2000;
+const DEFAULT_HOT_RELOAD_DEBOUNCE_MS = 250;
+const DEFAULT_HOT_RELOAD_DRAIN_MS = 10_000;
+
+async function readAsyncFileStatSig(filePath) {
+  try {
+    const st = await fs.promises.stat(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+export function resolveHotReloadWatchFiles(baseDir = path.dirname(fileURLToPath(import.meta.url))) {
+  const override = String(process.env.AGY_PROXY_HOT_RELOAD_FILES || "").trim();
+  if (override) {
+    return override
+      .split(path.delimiter)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => path.resolve(p));
+  }
+  return HOT_RELOAD_WATCH_FILES.map((name) => path.join(baseDir, name));
+}
+
+export function createHotReloadWatcher({
+  files = resolveHotReloadWatchFiles(),
+  pollIntervalMs = DEFAULT_HOT_RELOAD_POLL_MS,
+  debounceMs = DEFAULT_HOT_RELOAD_DEBOUNCE_MS,
+  onChange = () => {},
+} = {}) {
+  const targetFiles = [...new Set((Array.isArray(files) ? files : []).filter(Boolean))];
+  const intervalMs = Math.max(25, Number(pollIntervalMs) || DEFAULT_HOT_RELOAD_POLL_MS);
+  const settleMs = Math.max(0, Number(debounceMs) || 0);
+
+  let baseline = null;
+  let stopped = false;
+  let polling = false;
+  let triggered = false;
+  let pollTimer = null;
+  let debounceTimer = null;
+  const pendingChanged = new Set();
+
+  const stop = () => {
+    stopped = true;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  };
+
+  const captureSnapshot = async () => {
+    const entries = await Promise.all(
+      targetFiles.map(async (filePath) => [filePath, await readAsyncFileStatSig(filePath)])
+    );
+    return new Map(entries);
+  };
+
+  const pollOnce = async () => {
+    if (stopped || triggered || polling) return;
+    polling = true;
+    try {
+      const current = await captureSnapshot();
+      if (stopped || triggered) return;
+      if (!baseline) {
+        baseline = current;
+        return;
+      }
+      let sawDiff = false;
+      for (const [filePath, sig] of current.entries()) {
+        if (baseline.get(filePath) !== sig) {
+          pendingChanged.add(filePath);
+          baseline.set(filePath, sig);
+          sawDiff = true;
+        }
+      }
+      if (sawDiff) {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          if (stopped || triggered) return;
+          triggered = true;
+          stop();
+          try {
+            onChange({ changedFiles: [...pendingChanged] });
+          } catch {}
+        }, settleMs);
+        debounceTimer.unref?.();
+      }
+    } catch {
+    } finally {
+      polling = false;
+    }
+  };
+
+  // Capture initial baseline asynchronously without blocking the event loop.
+  void pollOnce();
+  pollTimer = setInterval(() => {
+    void pollOnce();
+  }, intervalMs);
+  pollTimer.unref?.();
+
+  return {
+    stop,
+    pollOnce,
+    getFiles: () => targetFiles.slice(),
+  };
+}
+
 function readJsonIfPidMatches(filePath, pid) {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -114,6 +236,31 @@ async function runProxySubcommand(mgr, argv) {
     return 0;
   }
 
+  const pollIntervalMs = Number(process.env.AGY_PROXY_HOT_RELOAD_POLL_MS) || DEFAULT_HOT_RELOAD_POLL_MS;
+  const debounceMs =
+    process.env.AGY_PROXY_HOT_RELOAD_DEBOUNCE_MS !== undefined
+      ? Number(process.env.AGY_PROXY_HOT_RELOAD_DEBOUNCE_MS)
+      : DEFAULT_HOT_RELOAD_DEBOUNCE_MS;
+  const drainTimeoutMs = Number(process.env.AGY_PROXY_DRAIN_TIMEOUT_MS) || DEFAULT_HOT_RELOAD_DRAIN_MS;
+
+  // Register signal handlers before ensureStarted() writes proxy.json so an early
+  // SIGHUP or SIGTERM during hub startup never hits the default OS terminate action.
+  let pendingShutdownOpts = null;
+  let triggerShutdown = null;
+  const onSig = () => {
+    const opts = { gracefulDrainMs: 0, reason: "signal" };
+    if (triggerShutdown) void triggerShutdown(opts);
+    else pendingShutdownOpts = opts;
+  };
+  const onReloadSig = () => {
+    const opts = { gracefulDrainMs: drainTimeoutMs, reason: "SIGHUP" };
+    if (triggerShutdown) void triggerShutdown(opts);
+    else if (!pendingShutdownOpts) pendingShutdownOpts = opts;
+  };
+  process.on("SIGINT", onSig);
+  process.on("SIGTERM", onSig);
+  process.on("SIGHUP", onReloadSig);
+
   await mgr.ensureStarted({ daemon: true });
   const hub = new RemoteSyncHubServer({
     accountManager: mgr,
@@ -141,23 +288,44 @@ async function runProxySubcommand(mgr, argv) {
 
   await new Promise((resolve) => {
     let shuttingDown = false;
-    const shutdown = async () => {
+    let watcher = null;
+    const shutdown = async ({ gracefulDrainMs = 0, reason = "signal" } = {}) => {
       if (shuttingDown) return;
       shuttingDown = true;
+      try {
+        watcher?.stop();
+      } catch {}
       process.off("SIGINT", onSig);
       process.off("SIGTERM", onSig);
+      process.off("SIGHUP", onReloadSig);
       try {
         unsub();
       } catch {}
-      await hub.stop().catch(() => {});
-      await mgr.stop().catch(() => {});
+      if (gracefulDrainMs > 0) {
+        try {
+          console.error(`[agy-account] hot-reload triggered (${reason}), draining up to ${gracefulDrainMs}ms`);
+        } catch {}
+      }
+      await Promise.all([
+        hub.stop().catch(() => {}),
+        mgr.stop({ gracefulDrainMs }).catch(() => {}),
+      ]);
       resolve();
     };
-    const onSig = () => {
-      void shutdown();
-    };
-    process.on("SIGINT", onSig);
-    process.on("SIGTERM", onSig);
+    triggerShutdown = shutdown;
+    if (pendingShutdownOpts) {
+      void shutdown(pendingShutdownOpts);
+      return;
+    }
+    watcher = createHotReloadWatcher({
+      files: resolveHotReloadWatchFiles(),
+      pollIntervalMs,
+      debounceMs,
+      onChange: ({ changedFiles }) => {
+        const names = changedFiles.map((f) => path.basename(f)).join(",");
+        void shutdown({ gracefulDrainMs: drainTimeoutMs, reason: `file-change:${names}` });
+      },
+    });
   });
   return 0;
 }

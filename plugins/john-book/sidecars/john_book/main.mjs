@@ -28,7 +28,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const SELF_FILE_PATH = fileURLToPath(import.meta.url);
+const __dirname = dirname(SELF_FILE_PATH);
 const ASSETS_DIR = join(__dirname, '..', '..', 'assets');
 const LOGO_PATH = join(ASSETS_DIR, 'logo.svg');
 const JOINT_PNG_PATH = join(ASSETS_DIR, 'joint.png');
@@ -40,7 +41,8 @@ const AVATAR_NAME_RE = /^[a-z0-9_-]{1,32}$/;
 const VALID_KINDS = new Set(['john', 'john-of-all-johns', 'idea', 'note', 'dispatch']);
 const VALID_BAR_STATUS = new Set(['shame', 'grinding', 'proud']);
 const ACTIVE_BUILDER_STATUSES = new Set(['working', 'running', 'active', 'in_progress', 'dispatched']);
-const PNG_HEADERS = { 'Cache-Control': 'private, max-age=3600' };
+const PNG_HEADERS = { 'Cache-Control': 'no-store' };
+const SELF_WATCH_INTERVAL_MS = 2000;
 const MAX_TRANSCRIPT_CACHE = 2048;
 const TRANSCRIPT_CHUNK_BYTES = 512 * 1024;
 const MAX_TRANSCRIPT_STEPS = 300;
@@ -1948,6 +1950,64 @@ app.api(
   'POST'
 );
 
+function createSelfReloadWatcher(filePath, opts = {}) {
+  const intervalMs =
+    Number.isFinite(Number(opts.intervalMs)) && Number(opts.intervalMs) >= 100
+      ? Math.floor(Number(opts.intervalMs))
+      : SELF_WATCH_INTERVAL_MS;
+  const statFn = typeof opts.statFn === 'function' ? opts.statFn : statSync;
+  const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
+
+  const readSig = () => {
+    try {
+      const st = statFn(filePath);
+      if (!st || (typeof st.isFile === 'function' && !st.isFile())) return null;
+      return { mtimeMs: Number(st.mtimeMs) || 0, size: Number(st.size) || 0 };
+    } catch {
+      return null;
+    }
+  };
+
+  let initial = readSig();
+  let triggered = false;
+  let timer = null;
+
+  const stop = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const checkNow = () => {
+    if (triggered) return false;
+    const next = readSig();
+    if (!next) return false;
+    if (!initial) {
+      initial = next;
+      return false;
+    }
+    if (next.mtimeMs !== initial.mtimeMs || next.size !== initial.size) {
+      triggered = true;
+      stop();
+      onChange({ prev: initial, next });
+      return true;
+    }
+    return false;
+  };
+
+  if (opts.autoStart !== false && typeof setInterval === 'function') {
+    timer = setInterval(checkNow, intervalMs);
+    timer.unref?.();
+  }
+
+  return {
+    stop,
+    checkNow,
+    getInitial: () => initial,
+  };
+}
+
 const server = await app.run();
 const [sdkHandler] = server.listeners('request');
 if (typeof sdkHandler === 'function') {
@@ -1971,3 +2031,26 @@ if (typeof sdkHandler === 'function') {
     sdkHandler(req, res);
   });
 }
+
+// Watch main.mjs on disk so syncing the plugin triggers a clean exit and immediate sidecar restart.
+createSelfReloadWatcher(SELF_FILE_PATH, {
+  intervalMs: SELF_WATCH_INTERVAL_MS,
+  onChange: () => {
+    for (const [convId, pool] of [...convWatchPools.entries()]) {
+      closeWatchPool(convId, pool);
+    }
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 250);
+    forceExitTimer.unref?.();
+    try {
+      server.closeIdleConnections?.();
+      server.close(() => {
+        clearTimeout(forceExitTimer);
+        process.exit(0);
+      });
+    } catch {
+      process.exit(0);
+    }
+  },
+});

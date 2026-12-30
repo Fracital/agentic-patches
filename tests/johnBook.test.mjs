@@ -1419,3 +1419,77 @@ test("Hotbox SMOKE TELEMETRY starts at 0 on freshly sparked session and scopes s
     fs.rmSync(appData, { recursive: true, force: true });
   }
 });
+
+test("john_book sidecar serves static and PNG assets with Cache-Control: no-store and self-exits on main.mjs mtime/size change", () => {
+  const sidecarMainPath = path.join(ROOT, "plugins", "john-book", "sidecars", "john_book", "main.mjs");
+  const src = fs.readFileSync(sidecarMainPath, "utf8");
+  assert.match(src, /const PNG_HEADERS = \{ 'Cache-Control': 'no-store' \};/);
+  assert.match(src, /const SELF_WATCH_INTERVAL_MS = 2000;/);
+  assert.match(src, /createSelfReloadWatcher\(SELF_FILE_PATH,\s*\{/);
+  assert.match(src, /process\.exit\(0\)/);
+  assert.doesNotMatch(src, /max-age=3600/);
+
+  const startIdx = src.indexOf("function createSelfReloadWatcher(");
+  assert.ok(startIdx >= 0, "createSelfReloadWatcher must exist in main.mjs");
+  const bodyStart = src.indexOf(") {", startIdx);
+  assert.ok(bodyStart > startIdx, "createSelfReloadWatcher body start must exist");
+  let depth = 0;
+  let endIdx = -1;
+  for (let i = bodyStart + 2; i < src.length; i += 1) {
+    if (src[i] === "{") depth += 1;
+    else if (src[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = i + 1;
+        break;
+      }
+    }
+  }
+  assert.ok(endIdx > startIdx, "createSelfReloadWatcher block must parse cleanly");
+  const fnSrc = src.slice(startIdx, endIdx);
+
+  const createSelfReloadWatcher = vm.runInNewContext(
+    `const SELF_WATCH_INTERVAL_MS = 2000; ${fnSrc}; createSelfReloadWatcher`,
+    { statSync: fs.statSync, setInterval, clearInterval }
+  );
+
+  let currentStat = { isFile: () => true, mtimeMs: 1000, size: 500 };
+  let changes = [];
+  const watcher = createSelfReloadWatcher("/fake/main.mjs", {
+    autoStart: false,
+    statFn: () => {
+      if (!currentStat) throw new Error("ENOENT");
+      return currentStat;
+    },
+    onChange: (info) => changes.push(info),
+  });
+
+  // Unchanged mtime/size must not fire.
+  assert.equal(watcher.checkNow(), false);
+  assert.equal(changes.length, 0);
+
+  // Transient ENOENT during cp/mv must be ignored without throwing.
+  currentStat = null;
+  assert.equal(watcher.checkNow(), false);
+  assert.equal(changes.length, 0);
+
+  // Restoring identical stat still does not fire.
+  currentStat = { isFile: () => true, mtimeMs: 1000, size: 500 };
+  assert.equal(watcher.checkNow(), false);
+  assert.equal(changes.length, 0);
+
+  // Updating mtimeMs or size triggers onChange exactly once.
+  currentStat = { isFile: () => true, mtimeMs: 2500, size: 512 };
+  assert.equal(watcher.checkNow(), true);
+  assert.equal(changes.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(changes[0])), {
+    prev: { mtimeMs: 1000, size: 500 },
+    next: { mtimeMs: 2500, size: 512 },
+  });
+
+  // Subsequent checks after trigger are no-ops.
+  currentStat = { isFile: () => true, mtimeMs: 3000, size: 600 };
+  assert.equal(watcher.checkNow(), false);
+  assert.equal(changes.length, 1);
+  watcher.stop();
+});

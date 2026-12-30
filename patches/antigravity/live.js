@@ -62,6 +62,36 @@
       window.__agyPatchCleanup();
     } catch {}
   }
+  if (typeof window !== "undefined") {
+    window.__agyLiveGeneration = (Number(window.__agyLiveGeneration) || 0) + 1;
+  }
+
+  const LIVE_CSS_STYLE_ID = "agy-live-css";
+  function applyLiveCssInPlace(cssText, meta) {
+    if (typeof document === "undefined" || typeof cssText !== "string") return false;
+    const parent = document.head || document.documentElement;
+    if (!parent) return false;
+    let styleEl = document.getElementById(LIVE_CSS_STYLE_ID);
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = LIVE_CSS_STYLE_ID;
+      styleEl.setAttribute("data-agy-own", "1");
+      parent.appendChild(styleEl);
+    }
+    const rev = meta && (meta.rev ?? meta.mtimeMs);
+    if (rev !== undefined && rev !== null && String(rev).length > 0) {
+      styleEl.setAttribute("data-agy-css-rev", String(rev));
+    }
+    if (styleEl.textContent === cssText) {
+      return false;
+    }
+    // Mutating textContent in place swaps rules atomically without removing the style node.
+    styleEl.textContent = cssText;
+    return true;
+  }
+  if (typeof window !== "undefined") {
+    window.__agyHotReloadCss = applyLiveCssInPlace;
+  }
 
   function ensureAgyDomBus() {
     if (window.__agyDomBus && typeof window.__agyDomBus.subscribeChildList === "function") {
@@ -27330,6 +27360,175 @@ html.agy-custom-theme-active .agy-btn-primary {
     });
   }
 
+  function installAgyHotStateSync() {
+    const HOT_STATE_POLL_INTERVAL_MS = 30_000;
+    const HOT_STATE_MIN_INTERVAL_MS = 15_000;
+    let lastSyncAt = 0;
+    let inFlight = null;
+    let proxyWasUnreachable = false;
+    let pollTimer = null;
+
+    const buildHotStateFingerprint = () => {
+      const statusSig = computeAccountListSignature();
+      const activeProf = String(latestStatus?.activeProfile || "");
+      const activeEmail = String(latestStatus?.activeEmail || "");
+      const proxyPort = String(latestStatus?.localCloudCodePort || latestStatus?.cloudCodePort || "");
+      const personaVar = String(cachedPersonaState?.activeVariantId || "");
+      const orchVar = String(cachedPersonaState?.orchestratorVariantId || "");
+      const personaUpdated = String(cachedPersonaState?.updatedAt || cachedPersonaState?.threadUpdatedAtMs || "");
+      const providerKeys =
+        cachedProvidersState && typeof cachedProvidersState === "object"
+          ? Object.keys(cachedProvidersState)
+              .sort()
+              .map((k) => {
+                const entry = cachedProvidersState[k];
+                const acctLen = Array.isArray(entry?.accounts) ? entry.accounts.length : 0;
+                const activeAcc = String(entry?.activeAccount || entry?.active || "");
+                const modLen = Array.isArray(entry?.enabledModels)
+                  ? entry.enabledModels.length
+                  : Array.isArray(entry?.models)
+                    ? entry.models.length
+                    : 0;
+                return `${k}:${acctLen}:${activeAcc}:${modLen}`;
+              })
+              .join(",")
+          : "";
+      const modsSig =
+        latestConfig?.mods && typeof latestConfig.mods === "object"
+          ? JSON.stringify(latestConfig.mods)
+          : "";
+      const themeSig =
+        latestConfig?.theme && typeof latestConfig.theme === "object"
+          ? JSON.stringify(latestConfig.theme)
+          : "";
+      return [statusSig, activeProf, activeEmail, proxyPort, personaVar, orchVar, personaUpdated, providerKeys, modsSig, themeSig].join("|");
+    };
+
+    const syncNow = (opts = {}) => {
+      const force = Boolean(opts && opts.force);
+      const now = Date.now();
+      if (!force && now - lastSyncAt < HOT_STATE_MIN_INTERVAL_MS) {
+        return Promise.resolve({ skipped: true, changed: false });
+      }
+      if (inFlight) return inFlight;
+      lastSyncAt = now;
+      const beforeSig = buildHotStateFingerprint();
+
+      const run = (async () => {
+        let hadProxyError = false;
+        const safeStep = (fn) => {
+          if (typeof fn !== "function") return Promise.resolve(null);
+          return Promise.resolve()
+            .then(() => fn())
+            .catch(() => {
+              hadProxyError = true;
+              return null;
+            });
+        };
+
+        await Promise.all([
+          safeStep(() => refreshStatus()),
+          safeStep(() => refreshConfigAndIdentity()),
+          safeStep(() => refreshProvidersStateCache()),
+          safeStep(() => refreshPersonaStateCache()),
+          safeStep(() => refreshTokenmaxxingStateCache()),
+        ]);
+
+        const recoveredFromProxyRestart = proxyWasUnreachable && !hadProxyError;
+        proxyWasUnreachable = hadProxyError;
+        if (recoveredFromProxyRestart) {
+          usageFetchedAt = 0;
+          await safeStep(() => refreshUsage(true));
+        }
+
+        const afterSig = buildHotStateFingerprint();
+        const changed = force || recoveredFromProxyRestart || afterSig !== beforeSig;
+        if (changed) {
+          hydrateConfigAppearance(latestConfig);
+          scheduleAccountUiRender();
+          if (modsTabActive) renderModsViewContent();
+          lastFullWalkAt = 0;
+          scheduleDomScan();
+        }
+        return { skipped: false, changed, recoveredFromProxyRestart };
+      })().finally(() => {
+        if (inFlight === run) inFlight = null;
+      });
+
+      inFlight = run;
+      return run;
+    };
+
+    const onWindowFocus = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void syncNow({ force: false, reason: "focus" });
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void syncNow({ force: false, reason: "visibility" });
+    };
+
+    const onLiveCssUpdate = (ev) => {
+      const detail = ev && ev.detail;
+      if (typeof detail === "string") {
+        applyLiveCssInPlace(detail);
+      } else if (detail && typeof detail.css === "string") {
+        applyLiveCssInPlace(detail.css, detail);
+      }
+    };
+
+    const onHotReloadEvent = (ev) => {
+      const detail = ev && ev.detail && typeof ev.detail === "object" ? ev.detail : {};
+      if (typeof detail.css === "string") {
+        applyLiveCssInPlace(detail.css, detail);
+      }
+      void syncNow({ force: true, reason: detail.reason || "event" });
+    };
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("focus", onWindowFocus);
+      window.addEventListener("agy:live-css-update", onLiveCssUpdate);
+      window.addEventListener("agy:hot-reload", onHotReloadEvent);
+      window.__agyHotReloadState = syncNow;
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof setInterval === "function") {
+      pollTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        void syncNow({ force: false, reason: "interval" });
+      }, HOT_STATE_POLL_INTERVAL_MS);
+      pollTimer.unref?.();
+    }
+
+    return {
+      syncNow,
+      cleanup: () => {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+          window.removeEventListener("focus", onWindowFocus);
+          window.removeEventListener("agy:live-css-update", onLiveCssUpdate);
+          window.removeEventListener("agy:hot-reload", onHotReloadEvent);
+          if (window.__agyHotReloadState === syncNow) {
+            delete window.__agyHotReloadState;
+          }
+          if (window.__agyHotReloadCss === applyLiveCssInPlace) {
+            delete window.__agyHotReloadCss;
+          }
+        }
+        if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+          document.removeEventListener("visibilitychange", onVisibilityChange);
+        }
+      },
+    };
+  }
+  const hotStateSync = installAgyHotStateSync();
+
   const cachedNativeSidebarButtons = typeof WeakMap === "function" ? new WeakMap() : null;
 
   function isNativeSshSidebarButton(el) {
@@ -28508,6 +28707,9 @@ html.agy-custom-theme-active .agy-btn-primary {
         unsubscribeBridge();
       } catch {}
     }
+    try {
+      hotStateSync?.cleanup?.();
+    } catch {}
     if (unsubLocalAppearance) {
       try {
         unsubLocalAppearance();

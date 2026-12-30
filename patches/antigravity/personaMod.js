@@ -2484,7 +2484,9 @@ function loadPersonas(dirs) {
   const nowMs = Date.now();
   const cached = _personaLoadCache.get(cacheKey);
 
-  // Fast path: check only directory mtimes within TTL to skip readdirSync + per-file statSync on hot calls.
+  // Fast path: when directory mtimes are unchanged within TTL, skip readdirSync
+  // but still verify (mtimeMs, size) on every cached persona file so in-place edits
+  // hot-reload immediately without waiting for TTL expiry.
   if (cached && nowMs - cached.checkedAtMs < PERSONA_FILE_STAT_TTL_MS) {
     const dirSigParts = [];
     for (const dir of searchDirs) {
@@ -2495,13 +2497,29 @@ function loadPersonas(dirs) {
         dirSigParts.push(`M:${dir}`);
       }
     }
-    if (dirSigParts.join("|") === cached.dirSig) {
-      return cached.personas;
+    if (dirSigParts.join("|") === cached.dirSig && Array.isArray(cached.fileEntries)) {
+      let filesUnchanged = true;
+      for (const entry of cached.fileEntries) {
+        try {
+          const st = fs.statSync(entry.fullPath);
+          if (`${st.mtimeMs}:${st.size}` !== entry.sig) {
+            filesUnchanged = false;
+            break;
+          }
+        } catch {
+          filesUnchanged = false;
+          break;
+        }
+      }
+      if (filesUnchanged) {
+        return cached.personas;
+      }
     }
   }
 
   const dirSigParts = [];
   const sigParts = [];
+  const fileEntries = [];
   for (const dir of searchDirs) {
     let entries;
     try {
@@ -2515,9 +2533,12 @@ function loadPersonas(dirs) {
         .sort((a, b) => a.localeCompare(b));
       sigParts.push(dPart);
       for (const fileName of jsonFiles) {
+        const fullPath = path.join(dir, fileName);
         try {
-          const st = fs.statSync(path.join(dir, fileName));
-          sigParts.push(`F:${fileName}:${st.mtimeMs}:${st.size}`);
+          const st = fs.statSync(fullPath);
+          const fSig = `${st.mtimeMs}:${st.size}`;
+          sigParts.push(`F:${fileName}:${fSig}`);
+          fileEntries.push({ fullPath, sig: fSig });
         } catch {}
       }
     } catch {
@@ -2530,6 +2551,7 @@ function loadPersonas(dirs) {
   const sig = sigParts.join("|");
   if (cached && cached.sig === sig) {
     cached.dirSig = dirSig;
+    cached.fileEntries = fileEntries;
     cached.checkedAtMs = nowMs;
     return cached.personas;
   }
@@ -2700,7 +2722,7 @@ function loadPersonas(dirs) {
   }
   const rest = Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
   const result = ordered.concat(rest);
-  _personaLoadCache.set(cacheKey, { sig, dirSig, checkedAtMs: nowMs, personas: result });
+  _personaLoadCache.set(cacheKey, { sig, dirSig, fileEntries, checkedAtMs: nowMs, personas: result });
   return result;
 }
 
@@ -8076,19 +8098,42 @@ function createTokenmaxxingManager({
     return false;
   }
 
+  let _tmAccountsStoreCache = null;
+
   function readAccountsStore() {
-    const parsed = readJsonFileOrNull(accountsPath);
-    if (parsed && Array.isArray(parsed.accounts)) {
+    let sig = "missing";
+    try {
+      const st = fs.statSync(accountsPath);
+      if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
+    } catch {}
+    if (_tmAccountsStoreCache && _tmAccountsStoreCache.sig === sig) {
       return {
         version: 1,
-        activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
-        accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id && a.token),
+        activeId: _tmAccountsStoreCache.store.activeId,
+        accounts: _tmAccountsStoreCache.store.accounts.map((a) => ({ ...a })),
       };
     }
-    return { version: 1, activeId: "", accounts: [] };
+    let store = { version: 1, activeId: "", accounts: [] };
+    if (sig !== "missing") {
+      const parsed = readJsonFileOrNull(accountsPath);
+      if (parsed && Array.isArray(parsed.accounts)) {
+        store = {
+          version: 1,
+          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id && a.token),
+        };
+      }
+    }
+    _tmAccountsStoreCache = { sig, store };
+    return {
+      version: 1,
+      activeId: store.activeId,
+      accounts: store.accounts.map((a) => ({ ...a })),
+    };
   }
 
   function writeAccountsStore(store) {
+    _tmAccountsStoreCache = null;
     return writeJsonFileAtomic0600(accountsPath, {
       version: 1,
       activeId: store.activeId || "",

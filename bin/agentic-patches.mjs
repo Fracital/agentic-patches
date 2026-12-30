@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getConfigFilePath, loadConfig, writeJsonAtomic } from "../core/config.mjs";
@@ -142,6 +143,73 @@ async function cmdStatus(argv) {
   return 0;
 }
 
+function resolveAgyAccountStateDir() {
+  if (process.env.AGY_ACCOUNT_STATE_DIR) {
+    return path.resolve(process.env.AGY_ACCOUNT_STATE_DIR);
+  }
+  if (process.env.AGY_STATE_DIR) {
+    return path.resolve(process.env.AGY_STATE_DIR);
+  }
+  const home = process.env.HOME || os.homedir();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account");
+  }
+  return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
+}
+
+function runSyncPluginsScript() {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const scriptPath = path.join(repoRoot, "scripts", "sync-plugins.sh");
+  if (!fs.existsSync(scriptPath)) {
+    return { synced: false, skipped: true, reason: "missing_script", script: scriptPath };
+  }
+  try {
+    const res = spawnSync("bash", [scriptPath], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    return {
+      synced: res.status === 0,
+      script: scriptPath,
+      status: res.status,
+      ...(res.error ? { error: String(res.error.message || res.error) } : {}),
+      ...(res.stderr && res.status !== 0 ? { stderr: res.stderr.trim() } : {}),
+    };
+  } catch (err) {
+    return { synced: false, script: scriptPath, error: String(err?.message || err) };
+  }
+}
+
+function signalRunningProxyReload() {
+  const proxyFile = path.join(resolveAgyAccountStateDir(), "proxy.json");
+  let meta = null;
+  try {
+    meta = JSON.parse(fs.readFileSync(proxyFile, "utf8"));
+  } catch {
+    return { signaled: false, reason: "no_proxy_json", proxyFile };
+  }
+  const pid = Number(meta?.pid);
+  if (!Number.isInteger(pid) || pid <= 1) {
+    return { signaled: false, reason: "invalid_pid", proxyFile };
+  }
+  let alive = false;
+  try {
+    process.kill(pid, 0);
+    alive = true;
+  } catch (err) {
+    alive = err?.code === "EPERM";
+  }
+  if (!alive) {
+    return { signaled: false, reason: "not_running", pid, proxyFile };
+  }
+  try {
+    process.kill(pid, "SIGHUP");
+    return { signaled: true, pid, signal: "SIGHUP", proxyFile };
+  } catch (err) {
+    return { signaled: false, reason: "signal_failed", pid, proxyFile, error: String(err?.message || err) };
+  }
+}
+
 async function cmdApply(argv) {
   const liveOnly = argv.includes("--live-only");
   const agyOnly = argv.includes("--antigravity-only");
@@ -206,6 +274,10 @@ async function cmdApply(argv) {
     }
     results.electronChatMcp = registerElectronChatMcp({ includeClaude: !agyOnly });
     results.vibeosMcp = registerVibeosMcp({ includeClaude: !agyOnly });
+  }
+  if (!claudeOnly && !opencodeOnly) {
+    results.plugins = runSyncPluginsScript();
+    results.proxyReload = signalRunningProxyReload();
   }
   const cfg = loadConfig();
   if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {
