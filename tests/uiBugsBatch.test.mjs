@@ -969,15 +969,34 @@ test("no invisible flyout bridge overlay, no native models in Kali picker, unifi
   assert.match(LIVE_SRC, /scheduleCloseKaliFlyout\(120\);\s*scheduleCloseEffortFlyout\(120\);/);
   assert.match(LIVE_SRC, /testId === "orchestrator-picker-row" \|\|\s*testId === "orchestrator-picker-default" \|\|\s*testId === "model-selector-effort-group-row"/);
 
-  // Kali base-model flyout displays Antigravity and AI Studio in separate labeled sections.
-  assert.ok(LIVE_SRC.includes('appendSectionHeader("Antigravity", "antigravity", false);'), "Antigravity section header must exist in Kali submodel picker");
-  assert.ok(LIVE_SRC.includes('appendSectionHeader("AI Studio", "aistudio", true);'), "AI Studio section header must exist in Kali submodel picker");
-  assert.ok(LIVE_SRC.includes('const antigravityKaliModels = ['), "Antigravity native models list must exist in Kali submodel picker");
-  assert.ok(LIVE_SRC.includes('const baseVal = `native:${nm.id}`;'), "Antigravity native base values must remain selectable");
-  assert.ok(LIVE_SRC.includes('const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));'));
-  assert.ok(LIVE_SRC.includes('emptyAis.setAttribute("data-agy-kali-empty", "aistudio");'), "AI Studio empty status hint must exist when disconnected");
-  assert.ok(LIVE_SRC.includes('appendSectionHeader("MiniMax", "minimax", true);'), "MiniMax section header must exist");
-  assert.ok(LIVE_SRC.includes('appendSectionHeader("Other Providers", "other", true);'), "Other Providers section header must exist");
+  // Kali base-model flyout uses the clean pre-17330f3 layout with native models at top and AI Studio as a nested provider row.
+  const kaliFlyoutStart = LIVE_SRC.indexOf("const openKaliBaseModelFlyout =");
+  assert.ok(kaliFlyoutStart > 0, "openKaliBaseModelFlyout must exist");
+  const kaliFlyoutEnd = LIVE_SRC.indexOf("let kaliInsertBefore =", kaliFlyoutStart);
+  assert.ok(kaliFlyoutEnd > kaliFlyoutStart, "expected end of openKaliBaseModelFlyout");
+  const kaliFlyoutSrc = LIVE_SRC.slice(kaliFlyoutStart, kaliFlyoutEnd);
+  assert.equal(kaliFlyoutSrc.includes("appendSectionHeader"), false, "Kali submodel picker must not use appendSectionHeader");
+  assert.equal(kaliFlyoutSrc.includes("data-agy-kali-section"), false, "Kali submodel picker must not render data-agy-kali-section headers");
+  assert.equal(kaliFlyoutSrc.includes('data-agy-kali-empty'), false, "Kali submodel picker must not render inline AI Studio empty hint");
+  assert.equal(kaliFlyoutSrc.includes("const aisBaseModels ="), false, "Kali submodel picker must not dump AI Studio models inline");
+  assert.ok(kaliFlyoutSrc.includes("const nativeKaliModels = ["), "Native Antigravity models list must exist at top of Kali submodel picker");
+  assert.ok(kaliFlyoutSrc.includes("const baseVal = `native:${nm.id}`;"), "Native Antigravity base values must remain selectable");
+  assert.ok(
+    kaliFlyoutSrc.indexOf("const nativeKaliModels = [") < kaliFlyoutSrc.indexOf("const sortedMm ="),
+    "Native Antigravity models must appear before MiniMax models"
+  );
+  assert.ok(
+    kaliFlyoutSrc.indexOf("const sortedMm =") < kaliFlyoutSrc.indexOf("const flyoutProviders = ["),
+    "MiniMax models must appear before flyoutProviders"
+  );
+  assert.match(kaliFlyoutSrc, /const flyoutProviders = \[[\s\S]*?\["aistudio",\s*GEMINI_LOGO_SVG\]/);
+  assert.ok(kaliFlyoutSrc.includes('if (pid === "aistudio") {'), "aistudio must render as a nested provider row");
+  assert.ok(kaliFlyoutSrc.includes('famRow.setAttribute("data-agy-provider-family", pid);'), "AI Studio row must set data-agy-provider-family");
+  assert.ok(kaliFlyoutSrc.includes('famRow.setAttribute("data-agy-kali-provider-row", pid);'), "AI Studio row must set data-agy-kali-provider-row");
+  assert.ok(kaliFlyoutSrc.includes('subFlyEl.setAttribute("data-agy-provider-flyout", pid);'), "AI Studio sub-flyout must set data-agy-provider-flyout");
+  assert.ok(kaliFlyoutSrc.includes('subFlyEl.setAttribute("data-agy-kali-nested-flyout", pid);'), "AI Studio sub-flyout must set data-agy-kali-nested-flyout");
+  assert.ok(kaliFlyoutSrc.includes("const baseVal = `${pid}:${m.id}`;"), "AI Studio sub-flyout options must use aistudio:<id>");
+  assert.ok(kaliFlyoutSrc.includes("const targetId = `${persona.id}@${baseVal}`;"), "AI Studio sub-flyout options must target persona@aistudio:<id>");
   assert.ok(LIVE_SRC.includes("const topAisTargetId = `raw@aistudio:${topAisId}`;"));
   assert.ok(LIVE_SRC.includes('"Gemini Carbon"'));
   assert.match(LIVE_SRC, /const normalizeUnifiedGeminiLabel = \(label\) =>/);

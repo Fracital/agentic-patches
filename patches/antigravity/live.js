@@ -12750,6 +12750,13 @@ const OPENCODE_LOGO_SVG =
     clearKaliFlyoutCloseTimer();
     const { el, row, popEl, onDocKey, removeLeaveGuards } = activeKaliFlyout;
     activeKaliFlyout = null;
+    if (
+      typeof closeActiveEffortFlyout === "function" &&
+      activeEffortFlyout &&
+      activeEffortFlyout.popEl === el
+    ) {
+      closeActiveEffortFlyout();
+    }
     popEl?.removeAttribute?.("data-agy-flyout-open");
     if (typeof document !== "undefined") {
       document.documentElement?.removeAttribute?.("data-agy-flyout-open");
@@ -14742,7 +14749,14 @@ const OPENCODE_LOGO_SVG =
         row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
       } else {
         const dismissSiblingFlyouts = () => {
-          closeActiveEffortFlyout();
+          if (
+            !(
+              activeEffortFlyout?.el?.hasAttribute?.("data-agy-kali-nested-flyout") &&
+              activeEffortFlyout.el.contains?.(row)
+            )
+          ) {
+            closeActiveEffortFlyout();
+          }
           if (
             activeKaliFlyout &&
             popEl !== activeKaliFlyout.el &&
@@ -15530,21 +15544,7 @@ const OPENCODE_LOGO_SVG =
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-        const appendSectionHeader = (label, sectionId, withBorder = false) => {
-          const hdr = document.createElement("div");
-          hdr.setAttribute("role", "presentation");
-          hdr.setAttribute("data-agy-kali-section", sectionId);
-          hdr.className =
-            "select-none px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground" +
-            (withBorder ? " mt-1 border-t border-border pt-1.5" : "");
-          hdr.textContent = label;
-          flyEl.appendChild(hdr);
-          return hdr;
-        };
-
-        // Antigravity native models stay available alongside AI Studio in their own section.
-        appendSectionHeader("Antigravity", "antigravity", false);
-        const antigravityKaliModels = [
+        const nativeKaliModels = [
           { id: "gemini-4-neon-medium", label: "Gemini Neon", effort: "Medium", logo: GEMINI_LOGO_SVG },
           { id: "gemini-4-neon-low", label: "Gemini Neon", effort: "Low", logo: GEMINI_LOGO_SVG },
           { id: "gemini-4-helium-medium", label: "Gemini Helium", effort: "Medium", logo: GEMINI_LOGO_SVG },
@@ -15554,13 +15554,13 @@ const OPENCODE_LOGO_SVG =
           { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5", effort: "Medium", logo: CLAUDE_LOGO_SVG },
           { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5", effort: "Low", logo: CLAUDE_LOGO_SVG },
         ];
-        for (const nm of antigravityKaliModels) {
+        for (const nm of nativeKaliModels) {
           const baseVal = `native:${nm.id}`;
           const targetId = `${persona.id}@${baseVal}`;
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
           const bRow = buildOptionRow(
             targetId,
-            `${nm.label} (${nm.effort})`,
+            nm.label,
             isBaseActive,
             nm.logo,
             isOrchestratorSubmenu,
@@ -15573,52 +15573,7 @@ const OPENCODE_LOGO_SVG =
           flyEl.appendChild(bRow);
         }
 
-        appendSectionHeader("AI Studio", "aistudio", true);
-        const aisBaseModels = sortModelsForProvider("aistudio", getConnectedProviderModels("aistudio"));
-        const aisLabelMap =
-          typeof buildProviderModelLabelMap === "function"
-            ? buildProviderModelLabelMap("aistudio", aisBaseModels)
-            : new Map();
-        let renderedAisCount = 0;
-        for (const m of aisBaseModels) {
-          if (!m || !m.id) continue;
-          const baseVal = `aistudio:${m.id}`;
-          const targetId = `${persona.id}@${baseVal}`;
-          const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
-          const mLabel =
-            String(m.id).toLowerCase() === "gemini-4-carbon"
-              ? "Gemini Carbon"
-              : normalizeUnifiedGeminiLabel(
-                  aisLabelMap.get(String(m.id).trim()) || m.displayName || m.label || m.name || humanizeModelId("aistudio", m.id)
-                );
-          const bRow = buildOptionRow(
-            targetId,
-            mLabel,
-            isBaseActive,
-            GEMINI_LOGO_SVG,
-            isOrchestratorSubmenu,
-            flyEl,
-            "",
-            false,
-            { personaBaseModels: { [persona.id]: baseVal } },
-            { hideNewBadge: true }
-          );
-          flyEl.appendChild(bRow);
-          renderedAisCount += 1;
-        }
-        if (renderedAisCount === 0) {
-          const emptyAis = document.createElement("div");
-          emptyAis.setAttribute("role", "presentation");
-          emptyAis.setAttribute("data-agy-kali-empty", "aistudio");
-          emptyAis.className = "select-none px-2 py-1 text-compact text-muted-foreground opacity-70";
-          emptyAis.textContent = "Sign in to AI Studio in Settings";
-          flyEl.appendChild(emptyAis);
-        }
-
         const sortedMm = sortModelsForProvider("minimax", catalog);
-        if (sortedMm.length > 0) {
-          appendSectionHeader("MiniMax", "minimax", true);
-        }
         for (const m of sortedMm) {
           const baseVal = `minimax:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
@@ -15626,20 +15581,224 @@ const OPENCODE_LOGO_SVG =
           const bRow = buildOptionRow(targetId, m.label || humanizeModelId("minimax", m.id), isBaseActive, pickModelLogoSvg("minimax", m.id, MINIMAX_LOGO_SVG), isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: baseVal } });
           flyEl.appendChild(bRow);
         }
+
+        const openKaliProviderSubFlyout = (subAnchorEl, pid, pTitle, pLogo, pModels) => {
+          if (!flyEl?.isConnected || !subAnchorEl?.isConnected || !popEl?.isConnected) return;
+          if (Date.now() < suppressFlyoutHoverUntil) return;
+          if (activeEffortFlyout?.row === subAnchorEl && activeEffortFlyout.el?.isConnected) {
+            clearEffortFlyoutCloseTimer();
+            clearKaliFlyoutCloseTimer();
+            positionEffortFlyout(activeEffortFlyout.el, subAnchorEl, flyEl);
+            return;
+          }
+          closeActiveEffortFlyout();
+          if (!Array.isArray(pModels) || pModels.length === 0) return;
+          const subFlyEl = document.createElement("div");
+          subFlyEl.setAttribute("role", "menu");
+          subFlyEl.setAttribute("aria-label", `${persona.name} ${pTitle} models`);
+          subFlyEl.setAttribute("data-agy-provider-flyout", pid);
+          subFlyEl.setAttribute("data-agy-kali-nested-flyout", pid);
+          subFlyEl.className =
+            "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
+          subFlyEl.style.maxHeight = "360px";
+          subFlyEl.style.zIndex = "6010";
+          const subLabelMap =
+            typeof buildProviderModelLabelMap === "function"
+              ? buildProviderModelLabelMap(pid, pModels)
+              : new Map();
+          const subLimit = pid === "opencode" || pid === "freebuff" ? 24 : pModels.length;
+          for (const m of pModels.slice(0, subLimit)) {
+            if (!m || !m.id) continue;
+            const baseVal = `${pid}:${m.id}`;
+            const targetId = `${persona.id}@${baseVal}`;
+            const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
+            const rawLabel =
+              pid === "aistudio" && String(m.id).toLowerCase() === "gemini-4-carbon"
+                ? "Gemini Carbon"
+                : subLabelMap.get(String(m.id).trim()) || m.displayName || m.label || m.name || humanizeModelId(pid, m.id);
+            const mLabel = normalizeUnifiedGeminiLabel(rawLabel);
+            const sRow = buildOptionRow(
+              targetId,
+              mLabel,
+              isBaseActive,
+              pickModelLogoSvg(pid, `${m.displayName || m.label || m.name || ""} ${m.id}`, pLogo),
+              isOrchestratorSubmenu,
+              flyEl,
+              "",
+              true,
+              { personaBaseModels: { [persona.id]: baseVal } },
+              { hideNewBadge: pid === "aistudio" || pid === "opencode" || pid === "freebuff" || pid === "geminiweb" || pid === "chatgpt" || pid === "claude" }
+            );
+            subFlyEl.appendChild(sRow);
+          }
+          subFlyEl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+          subFlyEl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+          subFlyEl.addEventListener("pointerenter", () => {
+            clearEffortFlyoutCloseTimer();
+            clearKaliFlyoutCloseTimer();
+          });
+          subFlyEl.addEventListener("mouseenter", () => {
+            clearEffortFlyoutCloseTimer();
+            clearKaliFlyoutCloseTimer();
+          });
+          subFlyEl.addEventListener("pointerleave", () => {
+            scheduleCloseEffortFlyout();
+            scheduleCloseKaliFlyout();
+          });
+          subFlyEl.addEventListener("mouseleave", () => {
+            scheduleCloseEffortFlyout();
+            scheduleCloseKaliFlyout();
+          });
+          const onSubDocKey = (ev) => {
+            if (ev.key === "Escape") {
+              closeActiveEffortFlyout();
+            }
+          };
+          document.addEventListener("keydown", onSubDocKey, true);
+          const removeSubLeaveGuards = attachFlyoutLeaveGuards(flyEl);
+          subFlyEl.setAttribute("data-starting-style", "");
+          document.body.appendChild(subFlyEl);
+          positionEffortFlyout(subFlyEl, subAnchorEl, flyEl);
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                if (subFlyEl.isConnected) subFlyEl.removeAttribute("data-starting-style");
+              });
+            });
+          } else {
+            subFlyEl.removeAttribute("data-starting-style");
+          }
+          subAnchorEl.setAttribute("aria-expanded", "true");
+          activeEffortFlyout = {
+            el: subFlyEl,
+            row: subAnchorEl,
+            popEl: flyEl,
+            timer: null,
+            onDocKey: onSubDocKey,
+            removeLeaveGuards: removeSubLeaveGuards,
+          };
+        };
+
         const flyoutProviders = [
           ["claude", CLAUDE_LOGO_SVG],
           ["chatgpt", OPENAI_LOGO_SVG],
+          ["aistudio", GEMINI_LOGO_SVG],
           ["geminiweb", GEMINI_LOGO_SVG],
           ["opencode", OPENCODE_LOGO_SVG],
           ["freebuff", FREEBUFF_LOGO_SVG],
         ];
-        let appendedOtherHeader = false;
         for (const [pid, pLogo] of flyoutProviders) {
           let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
           if (pModels.length === 0) continue;
-          if (!appendedOtherHeader) {
-            appendSectionHeader("Other Providers", "other", true);
-            appendedOtherHeader = true;
+          if (pid === "aistudio") {
+            const pTitle = "AI Studio";
+            const prefix = `${pid}:`;
+            const isFamilyActive =
+              highlightPersonaRows &&
+              (activeVariant.startsWith(`${persona.id}@${prefix}`) ||
+                (activeVariant.startsWith(`${persona.id}@`) && chosenBase.startsWith(prefix)));
+            const activeModelId = isFamilyActive
+              ? (activeVariant.startsWith(`${persona.id}@${prefix}`)
+                  ? activeVariant.slice(`${persona.id}@${prefix}`.length)
+                  : chosenBase.slice(prefix.length))
+              : "";
+            const activeModel = activeModelId
+              ? pModels.find((m) => String(m?.id || m?.key || "").toLowerCase() === activeModelId.toLowerCase())
+              : null;
+            const famRow = document.createElement("button");
+            famRow.type = "button";
+            famRow.setAttribute("role", "menuitem");
+            famRow.setAttribute("data-testid", "agy-model-selector-item");
+            famRow.setAttribute("data-agy-persona-option", "1");
+            famRow.setAttribute("data-agy-provider-family", pid);
+            famRow.setAttribute("data-agy-kali-provider-row", pid);
+            famRow.setAttribute("aria-selected", isFamilyActive ? "true" : "false");
+            famRow.setAttribute("aria-haspopup", "menu");
+            famRow.setAttribute("aria-expanded", "false");
+            famRow.className =
+              "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+              (isFamilyActive ? " bg-secondary text-foreground" : "");
+
+            const left = document.createElement("span");
+            left.className = "flex min-w-0 items-center gap-1.5";
+            const iconWrap = document.createElement("span");
+            iconWrap.setAttribute("aria-hidden", "true");
+            iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
+            iconWrap.innerHTML = uniqueLogoSvg(pLogo);
+            const lbl = document.createElement("span");
+            lbl.className = "truncate text-sm";
+            lbl.textContent = pTitle;
+            left.appendChild(iconWrap);
+            left.appendChild(lbl);
+            if (isFamilyActive && activeModel) {
+              const famLabelMap =
+                typeof buildProviderModelLabelMap === "function"
+                  ? buildProviderModelLabelMap(pid, pModels)
+                  : new Map();
+              const activeKey = String(activeModel.id || activeModel.key || "").trim();
+              const subLbl = document.createElement("span");
+              subLbl.className = "truncate text-sm opacity-70";
+              subLbl.textContent =
+                activeKey.toLowerCase() === "gemini-4-carbon"
+                  ? "Gemini Carbon"
+                  : normalizeUnifiedGeminiLabel(
+                      famLabelMap.get(activeKey) || formatProviderModelLabel(pid, activeModel)
+                    );
+              left.appendChild(subLbl);
+            }
+            famRow.appendChild(left);
+
+            const right = document.createElement("span");
+            right.className = "ml-auto flex shrink-0 items-center gap-1.5";
+            if (isFamilyActive) {
+              const checkWrap = document.createElement("span");
+              checkWrap.setAttribute("data-testid", "agy-menu-item-check");
+              checkWrap.setAttribute("aria-hidden", "true");
+              checkWrap.className = "flex shrink-0 items-center justify-center";
+              checkWrap.style.cssText = "width:14px;height:14px;";
+              checkWrap.innerHTML = CHECK_ICON_SVG;
+              right.appendChild(checkWrap);
+            }
+            const chevWrap = document.createElement("span");
+            chevWrap.setAttribute("aria-hidden", "true");
+            chevWrap.setAttribute("data-agy-provider-chevron", "1");
+            chevWrap.className = "flex shrink-0 items-center justify-center pl-1 opacity-50";
+            chevWrap.style.cssText = "width:14px;height:14px;";
+            chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
+            right.appendChild(chevWrap);
+            famRow.appendChild(right);
+
+            famRow.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+            famRow.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+            famRow.addEventListener("pointerenter", () => {
+              clearEffortFlyoutCloseTimer();
+              clearKaliFlyoutCloseTimer();
+              openKaliProviderSubFlyout(famRow, pid, pTitle, pLogo, pModels);
+            });
+            famRow.addEventListener("mouseenter", () => {
+              clearEffortFlyoutCloseTimer();
+              clearKaliFlyoutCloseTimer();
+              openKaliProviderSubFlyout(famRow, pid, pTitle, pLogo, pModels);
+            });
+            famRow.addEventListener("pointerleave", () => scheduleCloseEffortFlyout());
+            famRow.addEventListener("mouseleave", () => scheduleCloseEffortFlyout());
+            famRow.addEventListener("focus", () => openKaliProviderSubFlyout(famRow, pid, pTitle, pLogo, pModels));
+            famRow.addEventListener("keydown", (ev) => {
+              if (ev.key === "ArrowRight") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                openKaliProviderSubFlyout(famRow, pid, pTitle, pLogo, pModels);
+              }
+            });
+            famRow.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              clearEffortFlyoutCloseTimer();
+              clearKaliFlyoutCloseTimer();
+              openKaliProviderSubFlyout(famRow, pid, pTitle, pLogo, pModels);
+            });
+            flyEl.appendChild(famRow);
+            continue;
           }
           const flyLabelMap =
             typeof buildProviderModelLabelMap === "function"
