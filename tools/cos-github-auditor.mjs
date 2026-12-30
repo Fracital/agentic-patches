@@ -53,7 +53,7 @@ export const DEFAULT_COS_AUDIT_MODEL = "gpt-6";
 export const FALLBACK_COS_AUDIT_MODELS = Object.freeze(["gpt-6", "gpt-5-6"]);
 export const DEFAULT_COS_AUDIT_EFFORT = "none";
 export const DEFAULT_AUDIT_CONTEXT = "chatgpt-audit/signoff";
-export const DEFAULT_AUDIT_TIMEOUT_MS = 90_000;
+export const DEFAULT_AUDIT_TIMEOUT_MS = Number(process.env.COS_AUDIT_TIMEOUT_MS) || 180_000;
 export const DEFAULT_STATE_DIR = path.join(os.homedir(), ".local", "state", "ci-firehose");
 export const DEFAULT_SRC_DIR = path.join(os.homedir(), "src");
 
@@ -2439,7 +2439,7 @@ export async function auditCommit({
       auditRes,
     };
   }
-  const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || "");
+  const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || auditRes.rawText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
   const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
   const followUpTasks = Array.isArray(parsed.followUpTasks) ? parsed.followUpTasks : [];
@@ -2621,7 +2621,7 @@ export async function auditPr({
     wait,
     sessionId: trust.isUntrusted ? "" : undefined,
   });
-  const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || "");
+  const parsed = auditRes.parsed || parseCosAuditVerdict(auditRes.responseText || auditRes.rawText || "");
   const modelLabel = auditRes.modelLabel || formatCosModelLabel(auditRes.model || model, auditRes.effort || reasoningEffort);
   const appCfg = ghAppConfig === undefined ? loadGhAppConfig() : ghAppConfig;
 
