@@ -330,6 +330,11 @@ Examples of narration versus a result report:
   (`vibebox test`, `vibebox app ...`), or direct `node` / `cargo` commands instead.
 - When delegating to subagents, state this rule explicitly in every brief.
 
+## Never use Claude or auto-switch models
+
+- Never use Claude models (`claude-opus-*`, `claude-sonnet-*`). Use Gemini models only.
+- Never automatically switch models (including on low quota or inside `/swarm`).
+
 ## Swarm board discipline
 
 - In every swarm, never post `@all` to the board and never name a parked worker in an unrelated board post (naming a worker revives both `waiting` and `stopped` seats); send status updates to the specific worker via `send_message` or nowhere, and kill idle seats once their task ends.
