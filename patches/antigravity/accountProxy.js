@@ -3758,7 +3758,7 @@ function discoverClaudeDesktopProfiles() {
   return found;
 }
 
-const DISCOVER_PROFILES_CACHE_TTL_MS = 1500;
+const DISCOVER_PROFILES_CACHE_TTL_MS = 10_000;
 let _discoverProfilesCache = null;
 
 function invalidateDiscoverProfilesCache() {
@@ -3781,12 +3781,14 @@ function discoverProfiles(opts = {}) {
   const disabledEmailsKey =
     opts.disabledEmails instanceof Set ? Array.from(opts.disabledEmails).sort().join(",") : "";
   const activeProfileKey = typeof opts.activeProfile === "string" ? opts.activeProfile : "";
-  const cacheKey = `${home}|${snapRoot}|${disabledProfilesKey}|${disabledEmailsKey}|${activeProfileKey}`;
+  const skipClaudeDesktop = opts.skipClaudeDesktop === true;
+  const baseKey = `${home}|${snapRoot}|${disabledProfilesKey}|${disabledEmailsKey}|${activeProfileKey}`;
   const now = Date.now();
   if (
     !bypassCache &&
     _discoverProfilesCache &&
-    _discoverProfilesCache.key === cacheKey &&
+    _discoverProfilesCache.baseKey === baseKey &&
+    (skipClaudeDesktop || !_discoverProfilesCache.skipClaudeDesktop) &&
     now - _discoverProfilesCache.at < DISCOVER_PROFILES_CACHE_TTL_MS
   ) {
     return _discoverProfilesCache.value;
@@ -3920,11 +3922,13 @@ function discoverProfiles(opts = {}) {
     };
   });
 
-  const existingNames = new Set(rawProfiles.map((p) => p.name));
-  for (const cl of discoverClaudeDesktopProfiles()) {
-    if (!existingNames.has(cl.name)) {
-      rawProfiles.push(cl);
-      existingNames.add(cl.name);
+  if (!skipClaudeDesktop) {
+    const existingNames = new Set(rawProfiles.map((p) => p.name));
+    for (const cl of discoverClaudeDesktopProfiles()) {
+      if (!existingNames.has(cl.name)) {
+        rawProfiles.push(cl);
+        existingNames.add(cl.name);
+      }
     }
   }
 
@@ -3971,7 +3975,12 @@ function discoverProfiles(opts = {}) {
     profiles,
   };
   if (!bypassCache) {
-    _discoverProfilesCache = { key: cacheKey, at: now, value: result };
+    _discoverProfilesCache = {
+      baseKey,
+      skipClaudeDesktop,
+      at: now,
+      value: result,
+    };
   }
   return result;
 }
@@ -5100,6 +5109,7 @@ class AccountProxyManager {
     }
 
     this.saveProxyState();
+    invalidateDiscoverProfilesCache();
     this.quotaCache = null;
     this.quotaInFlight = null;
     this.quotaFetchSeq = (this.quotaFetchSeq || 0) + 1;
@@ -5166,6 +5176,7 @@ class AccountProxyManager {
     }
 
     this.saveProxyState();
+    invalidateDiscoverProfilesCache();
     this.quotaCache = null;
     this.invalidateAvailableModelsCache();
     return this.emitStateChange(true);
@@ -6199,6 +6210,7 @@ class AccountProxyManager {
     }
     this.activeProfileOverride = profileName;
     this.saveProxyState();
+    invalidateDiscoverProfilesCache();
     this.saveAgenticConfig({ accountMode: "local" });
     this.quotaCache = null;
     this.invalidateAvailableModelsCache();
@@ -7227,6 +7239,7 @@ class AccountProxyManager {
       disabledProfiles: this.disabledProfiles,
       disabledEmails: this.disabledEmails,
       activeProfile: this.activeProfileOverride,
+      skipClaudeDesktop: true,
     });
     const activeName = this.getActiveProfileName(disc);
     const available = disc.profiles.filter((p) => {
@@ -15307,7 +15320,9 @@ class AccountProxyManager {
     let discardedGenRetries = 0;
     let networkFailureCount = 0;
     let forceFreshNativeSocket = false;
-    const profileByName = new Map(this.discoverProfiles().profiles.map((x) => [x.name, x]));
+    const profileByName = new Map(
+      this.discoverProfiles({ skipClaudeDesktop: true }).profiles.map((x) => [x.name, x])
+    );
 
     for (let idx = 0; idx < candidates.length; idx++) {
       if (res.destroyed || res.writableEnded) return;
@@ -17758,6 +17773,8 @@ const CLAUDE_DESKTOP_COOKIE_NAMES = new Set([
 ]);
 const CLAUDE_COOKIES_DISCOVERY_CACHE = new Map();
 const CLAUDE_COOKIES_DISCOVERY_CACHE_MAX = 16;
+const CLAUDE_COOKIES_LAST_CHECK = new Map();
+const CLAUDE_COOKIES_MIN_RECHECK_MS = 30_000;
 
 function setClaudeCookiesDiscoveryCache(key, value) {
   if (CLAUDE_COOKIES_DISCOVERY_CACHE.has(key)) {
@@ -17883,18 +17900,34 @@ function discoverClaudeDesktopCookiesSession(opts = {}) {
     : getClaudeAccountStateDir();
   const destPath = path.join(claudeStateDir, "profiles", "desktop-auto", "session.json");
 
+  const throttleKey = `${configDir}|${destPath}`;
+  const nowMs = Date.now();
+  if (!opts.force && CLAUDE_COOKIES_LAST_CHECK.has(throttleKey)) {
+    const prevCheck = CLAUDE_COOKIES_LAST_CHECK.get(throttleKey);
+    if (prevCheck && nowMs - prevCheck.at < CLAUDE_COOKIES_MIN_RECHECK_MS) {
+      if (!prevCheck.value || fs.existsSync(destPath)) return prevCheck.value;
+    }
+  }
+
   const dbEntries = getClaudeDesktopCookieDbPaths(configDir);
-  if (dbEntries.length === 0) return null;
+  if (dbEntries.length === 0) {
+    CLAUDE_COOKIES_LAST_CHECK.set(throttleKey, { at: nowMs, value: null });
+    return null;
+  }
 
   const cacheKey = `${dbEntries.map((e) => `${e.dbPath}:${e.mtimeMs}`).join("|")}|${destPath}`;
   if (!opts.force && CLAUDE_COOKIES_DISCOVERY_CACHE.has(cacheKey)) {
     const cached = CLAUDE_COOKIES_DISCOVERY_CACHE.get(cacheKey);
-    if (!cached || fs.existsSync(destPath)) return cached;
+    if (!cached || fs.existsSync(destPath)) {
+      CLAUDE_COOKIES_LAST_CHECK.set(throttleKey, { at: nowMs, value: cached });
+      return cached;
+    }
   }
 
   const extracted = readClaudeDesktopCookies(configDir);
   if (!extracted || !extracted.sessionKey) {
     setClaudeCookiesDiscoveryCache(cacheKey, null);
+    CLAUDE_COOKIES_LAST_CHECK.set(throttleKey, { at: nowMs, value: null });
     return null;
   }
 
@@ -17961,6 +17994,7 @@ function discoverClaudeDesktopCookiesSession(opts = {}) {
     mtimeMs: extracted.mtimeMs,
   };
   setClaudeCookiesDiscoveryCache(cacheKey, result);
+  CLAUDE_COOKIES_LAST_CHECK.set(throttleKey, { at: Date.now(), value: result });
   return result;
 }
 
@@ -20587,6 +20621,7 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
     }
   }
 
+  invalidateDiscoverProfilesCache();
   return { syncedProfiles, syncedClaudeProfiles, filesWritten };
 }
 
