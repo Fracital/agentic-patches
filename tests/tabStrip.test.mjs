@@ -4238,6 +4238,16 @@ test("middle-click closes and unpins tabs, prevents autoscroll, and removes spli
   const tab1 = root.querySelector('[data-conv-id="mc-1"]');
   assert.ok(tab1);
 
+  let pdPrevented = false;
+  let pdStopped = false;
+  tab1.dispatch("pointerdown", {
+    button: 1,
+    preventDefault: () => { pdPrevented = true; },
+    stopPropagation: () => { pdStopped = true; },
+  });
+  assert.equal(pdPrevented, true);
+  assert.equal(pdStopped, true);
+
   let mdPrevented = false;
   let mdStopped = false;
   tab1.dispatch("mousedown", {
@@ -4247,6 +4257,26 @@ test("middle-click closes and unpins tabs, prevents autoscroll, and removes spli
   });
   assert.equal(mdPrevented, true);
   assert.equal(mdStopped, true);
+
+  let puPrevented = false;
+  let puStopped = false;
+  tab1.dispatch("pointerup", {
+    button: 1,
+    preventDefault: () => { puPrevented = true; },
+    stopPropagation: () => { puStopped = true; },
+  });
+  assert.equal(puPrevented, true);
+  assert.equal(puStopped, true);
+
+  let muPrevented = false;
+  let muStopped = false;
+  tab1.dispatch("mouseup", {
+    button: 1,
+    preventDefault: () => { muPrevented = true; },
+    stopPropagation: () => { muStopped = true; },
+  });
+  assert.equal(muPrevented, true);
+  assert.equal(muStopped, true);
 
   let auxPrevented = false;
   tab1.dispatch("auxclick", {

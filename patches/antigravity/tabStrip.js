@@ -653,6 +653,8 @@
     let inlineRenameConvId = "";
     let lastRenderedTabs = [];
     let listenersBound = false;
+    let middleClickPasteBlockUntil = 0;
+    const MIDDLE_CLICK_PASTE_GUARD_MS = 250;
     let observer = null;
     let refreshTimer = null;
     let immediateRenderHandle = null;
@@ -4760,17 +4762,21 @@
         tabEl.appendChild(closeBtn);
       }
 
-      tabEl.addEventListener("mousedown", (ev) => {
-        if (ev.button !== 1) return;
-        if (ev.target?.closest?.("input, textarea")) return;
+      const blockTabMiddleEvent = (ev) => {
+        if (ev.button !== 1) return false;
+        if (ev.target?.closest?.("input, textarea")) return false;
+        middleClickPasteBlockUntil = Date.now() + MIDDLE_CLICK_PASTE_GUARD_MS;
         ev.preventDefault();
         ev.stopPropagation();
-      });
+        return true;
+      };
+      tabEl.addEventListener("pointerdown", blockTabMiddleEvent);
+      tabEl.addEventListener("mousedown", blockTabMiddleEvent);
+      tabEl.addEventListener("pointerup", blockTabMiddleEvent);
+      tabEl.addEventListener("mouseup", blockTabMiddleEvent);
       tabEl.addEventListener("auxclick", (ev) => {
-        if (ev.button !== 1) return;
-        if (ev.target?.closest?.(".agy-tab-close, input, textarea")) return;
-        ev.preventDefault();
-        ev.stopPropagation();
+        if (!blockTabMiddleEvent(ev)) return;
+        if (ev.target?.closest?.(".agy-tab-close")) return;
         const curTab = tabRef.current;
         if (!curTab || !curTab.id) return;
         if (tabEl.dataset.splitPane === "1") {
@@ -6676,7 +6682,31 @@
       promoteSessionToFront(convId);
     }
 
+    function onDocumentMiddleClickGuard(ev) {
+      if (!ev || ev.button !== 1) return;
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (!target.closest(`#${ROOT_ID} .agy-tab`)) return;
+      if (target.closest("input, textarea")) return;
+      middleClickPasteBlockUntil = Date.now() + MIDDLE_CLICK_PASTE_GUARD_MS;
+      ev.preventDefault();
+    }
+
+    function onDocumentPaste(ev) {
+      if (Date.now() >= middleClickPasteBlockUntil) return;
+      if (ev?.target?.closest?.(".agy-tab-rename-input")) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+
     function onDocumentKeyDown(ev) {
+      if (
+        ev &&
+        (((ev.ctrlKey || ev.metaKey) && String(ev.key || "").toLowerCase() === "v") ||
+          (ev.shiftKey && ev.key === "Insert"))
+      ) {
+        middleClickPasteBlockUntil = 0;
+      }
       if (menuEl) {
         if (document.activeElement?.tagName === "INPUT") return;
         if (ev.key === "Escape") {
@@ -7260,6 +7290,11 @@
       document.addEventListener("mousedown", onDocumentPointerDown, true);
       document.addEventListener("wheel", onDocumentWheel, true);
       document.addEventListener("scroll", onDocumentScroll, true);
+      document.addEventListener("pointerdown", onDocumentMiddleClickGuard, true);
+      document.addEventListener("mousedown", onDocumentMiddleClickGuard, true);
+      document.addEventListener("pointerup", onDocumentMiddleClickGuard, true);
+      document.addEventListener("mouseup", onDocumentMiddleClickGuard, true);
+      document.addEventListener("paste", onDocumentPaste, true);
       document.addEventListener("keydown", onDocumentKeyDown, true);
       document.addEventListener("input", onDocumentComposerInput, true);
       document.addEventListener("dragover", onDocumentDragOver, true);
@@ -7321,6 +7356,11 @@
       document.removeEventListener("mousedown", onDocumentPointerDown, true);
       document.removeEventListener("wheel", onDocumentWheel, true);
       document.removeEventListener("scroll", onDocumentScroll, true);
+      document.removeEventListener("pointerdown", onDocumentMiddleClickGuard, true);
+      document.removeEventListener("mousedown", onDocumentMiddleClickGuard, true);
+      document.removeEventListener("pointerup", onDocumentMiddleClickGuard, true);
+      document.removeEventListener("mouseup", onDocumentMiddleClickGuard, true);
+      document.removeEventListener("paste", onDocumentPaste, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
       document.removeEventListener("input", onDocumentComposerInput, true);
       document.removeEventListener("dragover", onDocumentDragOver, true);

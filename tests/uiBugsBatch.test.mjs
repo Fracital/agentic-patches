@@ -1573,3 +1573,98 @@ test("Kali row hover cancels effort timer, closes open effort flyout, and openEf
   assert.match(openEffortHead, /if \(!allowPersonaEffort && isKaliBlocked\(rowEl, targetId, popEl\)\)/);
   assert.match(openEffortHead, /clearEffortFlyoutCloseTimer\(\);\s*closeActiveEffortFlyout\(\);/);
 });
+
+test("tabStrip middle-click prevents primary-selection paste across pointerdown, mousedown, pointerup, mouseup, auxclick, and paste", () => {
+  const tabStripSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "patches/antigravity/tabStrip.js"),
+    "utf8"
+  );
+  assert.match(tabStripSrc, /tabEl\.addEventListener\("pointerdown",\s*blockTabMiddleEvent\)/);
+  assert.match(tabStripSrc, /tabEl\.addEventListener\("mousedown",\s*blockTabMiddleEvent\)/);
+  assert.match(tabStripSrc, /tabEl\.addEventListener\("pointerup",\s*blockTabMiddleEvent\)/);
+  assert.match(tabStripSrc, /tabEl\.addEventListener\("mouseup",\s*blockTabMiddleEvent\)/);
+  assert.match(tabStripSrc, /document\.addEventListener\("pointerdown",\s*onDocumentMiddleClickGuard,\s*true\)/);
+  assert.match(tabStripSrc, /document\.addEventListener\("mousedown",\s*onDocumentMiddleClickGuard,\s*true\)/);
+  assert.match(tabStripSrc, /document\.addEventListener\("pointerup",\s*onDocumentMiddleClickGuard,\s*true\)/);
+  assert.match(tabStripSrc, /document\.addEventListener\("mouseup",\s*onDocumentMiddleClickGuard,\s*true\)/);
+  assert.match(tabStripSrc, /document\.addEventListener\("paste",\s*onDocumentPaste,\s*true\)/);
+  assert.match(tabStripSrc, /document\.removeEventListener\("paste",\s*onDocumentPaste,\s*true\)/);
+
+  const guardFn = extractFunctionSource(tabStripSrc, "onDocumentMiddleClickGuard");
+  const pasteFn = extractFunctionSource(tabStripSrc, "onDocumentPaste");
+  const keyFn = extractFunctionSource(tabStripSrc, "onDocumentKeyDown");
+  const ctx = vm.createContext({
+    Date,
+    String,
+    Array,
+    ROOT_ID: "agy-browser-tabstrip",
+    MIDDLE_CLICK_PASTE_GUARD_MS: 250,
+    middleClickPasteBlockUntil: 0,
+    menuEl: null,
+    document: { activeElement: null },
+  });
+  const api = vm.runInContext(
+    `(() => {
+      ${guardFn}
+      ${pasteFn}
+      ${keyFn}
+      return {
+        onDocumentMiddleClickGuard,
+        onDocumentPaste,
+        onDocumentKeyDown,
+      };
+    })()`,
+    ctx
+  );
+
+  // Middle-click on a tab blocks paste on subsequent paste event into the chat composer.
+  const tabTarget = {
+    closest: (sel) => (sel === "#agy-browser-tabstrip .agy-tab" ? {} : null),
+  };
+  let mdPrevented = false;
+  api.onDocumentMiddleClickGuard({
+    button: 1,
+    target: tabTarget,
+    preventDefault: () => { mdPrevented = true; },
+  });
+  assert.equal(mdPrevented, true);
+
+  let pastePrevented = false;
+  let pasteStopped = false;
+  const composerTarget = { closest: () => null };
+  api.onDocumentPaste({
+    target: composerTarget,
+    preventDefault: () => { pastePrevented = true; },
+    stopPropagation: () => { pasteStopped = true; },
+  });
+  assert.equal(pastePrevented, true);
+  assert.equal(pasteStopped, true);
+
+  // Rename input paste inside tab stays allowed.
+  let renamePastePrevented = false;
+  api.onDocumentPaste({
+    target: { closest: (sel) => (sel === ".agy-tab-rename-input" ? {} : null) },
+    preventDefault: () => { renamePastePrevented = true; },
+    stopPropagation: () => {},
+  });
+  assert.equal(renamePastePrevented, false);
+
+  // Explicit Ctrl+V clears the paste guard so intentional paste works immediately.
+  api.onDocumentKeyDown({ ctrlKey: true, metaKey: false, shiftKey: false, key: "v" });
+  let ctrlVPastePrevented = false;
+  api.onDocumentPaste({
+    target: composerTarget,
+    preventDefault: () => { ctrlVPastePrevented = true; },
+    stopPropagation: () => {},
+  });
+  assert.equal(ctrlVPastePrevented, false);
+
+  // Left-click does not trigger the guard.
+  let leftPrevented = false;
+  api.onDocumentMiddleClickGuard({
+    button: 0,
+    target: tabTarget,
+    preventDefault: () => { leftPrevented = true; },
+  });
+  assert.equal(leftPrevented, false);
+});
