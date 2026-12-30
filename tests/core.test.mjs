@@ -1376,9 +1376,21 @@ test("live proxy switchProfile skips ~/.gemini token rewrite and RemoteSyncClien
 test("mainLive.js hot-reloads tray menu and toggles open/closed cleanly", () => {
   const mainLive = require("../patches/antigravity/mainLive.js");
   let closed = false;
+  let hidden = false;
+  let visible = true;
+  let shownCount = 0;
+  let focusedWin = 0;
   let reopenedPort = null;
   let focused = false;
-  let openWins = [{ isDestroyed: () => false, close: () => { closed = true; openWins = []; } }];
+  let openWins = [{
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => false,
+    hide: () => { hidden = true; visible = false; },
+    show: () => { shownCount += 1; visible = true; },
+    focus: () => { focusedWin += 1; },
+    close: () => { closed = true; openWins = []; },
+  }];
   let createdActions = null;
   const ctx = {
     app: { getName: () => "Antigravity", focus: () => { focused = true; }, quit: () => {} },
@@ -1393,11 +1405,21 @@ test("mainLive.js hot-reloads tray menu and toggles open/closed cleanly", () => 
   };
   assert.equal(mainLive.rebuildTray(ctx), true);
   assert.ok(createdActions.some((a) => a.label === "Toggle Antigravity"));
+  // Toggling a visible window hides it without closing or destroying it.
   mainLive.toggleTray(ctx);
-  assert.equal(closed, true);
+  assert.equal(closed, false);
+  assert.equal(hidden, true);
+  assert.equal(reopenedPort, null);
+  // Toggling again shows and focuses the existing window without recreating it.
+  mainLive.toggleTray(ctx);
+  assert.equal(shownCount, 1);
+  assert.equal(focusedWin, 1);
+  assert.equal(reopenedPort, null);
+  assert.equal(focused, true);
+  // Only when zero live windows remain does toggle fall back to showOrCreateWindow.
+  openWins = [];
   mainLive.toggleTray(ctx);
   assert.equal(reopenedPort, 45678);
-  assert.equal(focused, true);
   assert.equal(mainLive.extractSafeHubPath("http://127.0.0.1:45678/c/abc?project=1#t=secret"), "/c/abc?project=1");
   assert.equal(mainLive.extractSafeHubPath("http://127.0.0.1:45678/onboarding"), null);
 });

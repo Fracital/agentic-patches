@@ -943,3 +943,84 @@ test("findMostRecentBookConvId caches result for 15000ms", () => {
     fs.rmSync(appData, { recursive: true, force: true });
   }
 });
+
+test("filterHotboxSwarmBoard keeps only allowed hotbox seat messages and returns empty for empty seats", () => {
+  const mainPath = path.join(ROOT, "plugins", "john-book", "sidecars", "john_book", "main.mjs");
+  const src = fs.readFileSync(mainPath, "utf8");
+
+  const extractFn = (name) => {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `Could not find function ${name} in main.mjs`);
+    let depth = 0;
+    const bodyStart = src.indexOf("{", start);
+    assert.ok(bodyStart >= 0, `Could not find body for ${name}`);
+    for (let i = bodyStart; i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}") {
+        depth -= 1;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function ${name}`);
+  };
+
+  const sandbox = {};
+  vm.runInNewContext(
+    [
+      extractFn("buildAllowedHotboxSeats"),
+      extractFn("filterHotboxSwarmBoard"),
+      "this.buildAllowedHotboxSeats = buildAllowedHotboxSeats;",
+      "this.filterHotboxSwarmBoard = filterHotboxSwarmBoard;",
+    ].join("\n\n"),
+    sandbox
+  );
+
+  const board = [
+    { seq: 1, agent: "Diogenes", text: "Trim the fluff." },
+    { seq: 2, agent: " c11-coreutils-builtin ", text: "COREUTILS_TESTS_OK" },
+    { seq: 3, agent: "ui-shell-fix", text: "Updated CSS" },
+    { seq: 4, agent: "adversarial-sec-1", text: "Sec probe done" },
+    { seq: 5, agent: "policer-5", text: "Threshold check" },
+    { seq: 6, agent: "coordinator", text: "@c11-dusk-vfs build the VFS" },
+    { seq: 7, agent: "socrates", text: "Why is this layer duplicated?" },
+    { seq: 8, sender: "DRE", text: "Logged john-1." },
+  ];
+
+  const bookWithSeats = {
+    seats: [
+      { name: "diogenes" },
+      { name: " Socrates " },
+      { name: "dre" },
+    ],
+  };
+
+  const filtered = sandbox.filterHotboxSwarmBoard(board, bookWithSeats);
+  assert.deepEqual(
+    filtered.map((m) => m.seq),
+    [1, 7, 8]
+  );
+
+  // Even if coordinator is explicitly listed as a seat, briefs addressed to non-hotbox workers are excluded.
+  const bookWithCoord = {
+    seats: [{ name: "diogenes" }, { name: "coordinator" }],
+  };
+  const filteredCoord = sandbox.filterHotboxSwarmBoard(
+    [
+      { seq: 10, agent: "coordinator", text: "@c11-firejail-xplat patch seccomp" },
+      { seq: 11, agent: "coordinator", text: "@diogenes your turn" },
+    ],
+    bookWithCoord
+  );
+  assert.deepEqual(
+    filteredCoord.map((m) => m.seq),
+    [11]
+  );
+
+  // Empty seats must yield 0 messages (never fall back to dumping the whole swarm board).
+  assert.deepEqual(Array.from(sandbox.filterHotboxSwarmBoard(board, { seats: [] })), []);
+  assert.deepEqual(Array.from(sandbox.filterHotboxSwarmBoard(board, {})), []);
+
+  // readBook preserves explicitEmptySeats when john-book.json explicitly sets seats: []
+  assert.match(src, /const explicitEmptySeats = Boolean\(raw && typeof raw === 'object' && Array\.isArray\(raw\.seats\) && raw\.seats\.length === 0\);/);
+  assert.match(src, /const swarmBoard = bookInfo\.explicitEmptySeats\s*\?\s*\[\]\s*:\s*filterHotboxSwarmBoard\(rawSwarmBoard, book\);/);
+});

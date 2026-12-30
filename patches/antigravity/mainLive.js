@@ -1291,18 +1291,41 @@ function toggleTray(ctx) {
   const app = ctx?.app;
   if (!utilsMod || !lsMod) return;
   const rawWins = utilsMod.getHubWindows?.();
-  let closedAny = false;
+  const liveWins = [];
   if (Array.isArray(rawWins)) {
     for (let i = 0; i < rawWins.length; i += 1) {
       const w = rawWins[i];
       if (!w || w.isDestroyed?.()) continue;
-      closedAny = true;
-      try {
-        w.close();
-      } catch {}
+      liveWins.push(w);
     }
   }
-  if (closedAny) return;
+  if (liveWins.length > 0) {
+    const anyVisible = liveWins.some((w) =>
+      typeof w.isVisible === "function" ? Boolean(w.isVisible()) && !w.isMinimized?.() : true
+    );
+    if (anyVisible) {
+      for (let i = 0; i < liveWins.length; i += 1) {
+        const w = liveWins[i];
+        try {
+          if (typeof w.hide === "function") w.hide();
+          else w.close?.();
+        } catch {}
+      }
+      return;
+    }
+    for (let i = 0; i < liveWins.length; i += 1) {
+      const w = liveWins[i];
+      try {
+        if (w.isMinimized?.()) w.restore?.();
+        w.show?.();
+        w.focus?.();
+      } catch {}
+    }
+    try {
+      app?.focus?.({ steal: true });
+    } catch {}
+    return;
+  }
   const port = typeof lsMod.getLsPort === "function" ? lsMod.getLsPort() : 0;
   utilsMod.showOrCreateWindow?.(port);
   try {

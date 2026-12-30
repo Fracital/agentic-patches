@@ -1248,11 +1248,41 @@
     return pill;
   }
 
+  function buildAllowedHotboxSeats(book) {
+    const allowed = new Set();
+    const seats = book && Array.isArray(book.seats) ? book.seats : [];
+    for (const s of seats) {
+      const name = String(s && typeof s === 'object' ? s.name : s || '')
+        .trim()
+        .toLowerCase();
+      if (name) allowed.add(name);
+    }
+    return allowed;
+  }
+
+  function filterHotboxSwarmBoard(swarmBoard, book) {
+    if (!Array.isArray(swarmBoard) || !swarmBoard.length) return [];
+    const allowed = buildAllowedHotboxSeats(book);
+    if (!allowed.size) return [];
+    return swarmBoard.filter((m) => {
+      const author = String(m?.agent || m?.sender || m?.author || '')
+        .trim()
+        .toLowerCase();
+      if (!author || !allowed.has(author)) return false;
+      if (author === 'coordinator') {
+        const text = String(m?.text || '').trim();
+        const mention = /^@([a-z0-9][a-z0-9_-]*)/i.exec(text);
+        if (mention && !allowed.has(mention[1].toLowerCase())) return false;
+      }
+      return true;
+    });
+  }
+
   // ---------- rendering ----------
   function renderHeader(book, tele) {
     const barStatus = book.targetBar?.status || 'grinding';
     const notesTotal = countNotesTabItems(book);
-    const swarmBoardCount = Array.isArray(state.swarmBoard) ? state.swarmBoard.length : 0;
+    const swarmBoardCount = filterHotboxSwarmBoard(state.swarmBoard, book).length;
     const latestMs = computeLatestUpdateMs(book);
     const sig = JSON.stringify({
       status: barStatus,
@@ -1902,7 +1932,7 @@
 
   function renderFeed(book) {
     const entries = book.entries || [];
-    const swarmBoard = Array.isArray(state.swarmBoard) ? state.swarmBoard : [];
+    const swarmBoard = filterHotboxSwarmBoard(state.swarmBoard, book);
     const hasEntries = entries.length > 0;
     const usingSwarmFallback = !hasEntries && swarmBoard.length > 0;
     const filtered = hasEntries

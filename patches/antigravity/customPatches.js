@@ -2062,11 +2062,28 @@ function toggleTray() {
   if (!utilsMod || !lsMod) return;
   const wins = (utilsMod.getHubWindows?.() || []).filter((w) => w && !w.isDestroyed?.());
   if (wins.length > 0) {
+    const anyVisible = wins.some((w) =>
+      typeof w.isVisible === "function" ? Boolean(w.isVisible()) && !w.isMinimized?.() : true
+    );
+    if (anyVisible) {
+      for (const w of wins) {
+        try {
+          if (typeof w.hide === "function") w.hide();
+          else w.close?.();
+        } catch {}
+      }
+      return;
+    }
     for (const w of wins) {
       try {
-        w.close();
+        if (w.isMinimized?.()) w.restore?.();
+        w.show?.();
+        w.focus?.();
       } catch {}
     }
+    try {
+      app?.focus?.({ steal: true });
+    } catch {}
   } else {
     utilsMod.showOrCreateWindow?.(lsMod.getLsPort?.() || 0);
     try {

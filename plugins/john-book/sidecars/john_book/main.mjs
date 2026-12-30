@@ -324,15 +324,48 @@ function readBook(appData, convId) {
   try {
     const st = statSync(bookPath);
     const raw = JSON.parse(readFileSync(bookPath, 'utf-8'));
+    const explicitEmptySeats = Boolean(raw && typeof raw === 'object' && Array.isArray(raw.seats) && raw.seats.length === 0);
     return {
       exists: true,
       data: normalizeBook(raw, convId),
+      explicitEmptySeats,
       fileMtimeMs: st.mtimeMs || 0,
       fileBirthtimeMs: st.birthtimeMs || st.ctimeMs || st.mtimeMs || 0,
     };
   } catch {
-    return { exists: false, data: defaultBook(convId), fileMtimeMs: 0, fileBirthtimeMs: 0 };
+    return { exists: false, data: defaultBook(convId), explicitEmptySeats: false, fileMtimeMs: 0, fileBirthtimeMs: 0 };
   }
+}
+
+function buildAllowedHotboxSeats(book) {
+  const allowed = new Set();
+  const seats = book && Array.isArray(book.seats) ? book.seats : [];
+  for (const s of seats) {
+    const name = String(s && typeof s === 'object' ? s.name : s || '')
+      .trim()
+      .toLowerCase();
+    if (name) allowed.add(name);
+  }
+  return allowed;
+}
+
+function filterHotboxSwarmBoard(swarmBoard, book) {
+  if (!Array.isArray(swarmBoard) || !swarmBoard.length) return [];
+  const allowed = buildAllowedHotboxSeats(book);
+  if (!allowed.size) return [];
+  return swarmBoard.filter((m) => {
+    const author = String(m?.agent || m?.sender || m?.author || '')
+      .trim()
+      .toLowerCase();
+    if (!author || !allowed.has(author)) return false;
+    // Exclude coordinator briefs addressed to a non-hotbox worker even if coordinator is seated.
+    if (author === 'coordinator') {
+      const text = String(m?.text || '').trim();
+      const mention = /^@([a-z0-9][a-z0-9_-]*)/i.exec(text);
+      if (mention && !allowed.has(mention[1].toLowerCase())) return false;
+    }
+    return true;
+  });
 }
 
 function readSwarmMeta(appData, convId) {
@@ -1030,11 +1063,14 @@ function buildBookPayload(appData, convId, precomputed) {
     swarmMembers,
     allSwarmMembers,
     swarmHead,
-    swarmBoard,
+    swarmBoard: rawSwarmBoard,
     seqTimes,
     boardMtimeMs,
     boardLatestMs,
   } = readSwarmMeta(appData, convId);
+  const swarmBoard = bookInfo.explicitEmptySeats
+    ? []
+    : filterHotboxSwarmBoard(rawSwarmBoard, book);
   if (book && Array.isArray(book.entries) && book.entries.length > 0) {
     let hydrated = false;
     const nextEntries = book.entries.map((entry) => {

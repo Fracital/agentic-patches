@@ -60,10 +60,24 @@ test("mainLive.extractSafeHubPath fast-path and memoization handle hot nav burst
 
 test("mainLive.toggleTray avoids unnecessary allocations and toggles cleanly", () => {
   let closedCount = 0;
+  let hiddenCount = 0;
+  let shownCount = 0;
+  let restoredCount = 0;
+  let visible = true;
+  let minimized = false;
   let shownPort = 0;
   const openWins = [
     { isDestroyed: () => true, close: () => { throw new Error("should not close destroyed"); } },
-    { isDestroyed: () => false, close: () => { closedCount += 1; openWins.length = 0; } },
+    {
+      isDestroyed: () => false,
+      isVisible: () => visible,
+      isMinimized: () => minimized,
+      hide: () => { hiddenCount += 1; visible = false; },
+      show: () => { shownCount += 1; visible = true; },
+      restore: () => { restoredCount += 1; minimized = false; },
+      focus: () => {},
+      close: () => { closedCount += 1; openWins.length = 0; },
+    },
   ];
   const ctx = {
     app: { getName: () => "Antigravity", focus: () => {}, quit: () => {} },
@@ -74,8 +88,15 @@ test("mainLive.toggleTray avoids unnecessary allocations and toggles cleanly", (
     },
   };
   mainLive.toggleTray(ctx);
-  assert.equal(closedCount, 1);
+  assert.equal(closedCount, 0);
+  assert.equal(hiddenCount, 1);
   assert.equal(shownPort, 0);
+  minimized = true;
+  mainLive.toggleTray(ctx);
+  assert.equal(restoredCount, 1);
+  assert.equal(shownCount, 1);
+  assert.equal(shownPort, 0);
+  openWins.length = 0;
   mainLive.toggleTray(ctx);
   assert.equal(shownPort, 51234);
 });
