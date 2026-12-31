@@ -45,6 +45,8 @@ const RUNTIME_ASSETS = [
   "accountProxy.js",
   "planBudgetRuntime.js",
   "systemPromptPreamble.js",
+  "noSpawnGuard.js",
+  "learningLoop.js",
   "toolCompat.js",
   "chatgptCos.js",
   "personaMod.js",
@@ -179,6 +181,43 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     const dst = path.join(patchDir, fname);
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
+      // Strip any stale embedded tabStrip.js or askUserQuestion.js blocks from source live.js
+      // before prepending so rebuilds always ship exactly one current copy of each module.
+      const countOcc = (haystack, needle) => {
+        let c = 0, p = 0;
+        while ((p = haystack.indexOf(needle, p)) !== -1) { c += 1; p += needle.length; }
+        return c;
+      };
+      const stripEmbeddedBlock = (srcText, finder) => {
+        let out = srcText;
+        while (true) {
+          const range = finder(out);
+          if (!range) break;
+          out = out.slice(0, range.start) + out.slice(range.end);
+        }
+        return out;
+      };
+      let liveBody = srcBuf.toString("utf8");
+      liveBody = stripEmbeddedBlock(liveBody, (text) => {
+        const marker = 'const STORAGE_KEY = "agy.tabStrip.v1";';
+        const idx = text.indexOf(marker);
+        if (idx === -1) return null;
+        const start = text.lastIndexOf("(() => {", idx);
+        const tailIdx = text.indexOf("window.__agyTabStrip = createBrowserController();", idx);
+        if (start === -1 || tailIdx === -1) return null;
+        const endRaw = text.indexOf("})();", tailIdx);
+        if (endRaw === -1) return null;
+        return { start, end: endRaw + "})();".length };
+      });
+      liveBody = stripEmbeddedBlock(liveBody, (text) => {
+        const startMarker = "(function initAskUserQuestionModule(rootFactory) {";
+        const tailMarker = "    stopAskUserPolling,\n  };\n});";
+        const start = text.indexOf(startMarker);
+        if (start === -1) return null;
+        const tailIdx = text.indexOf(tailMarker, start);
+        if (tailIdx === -1) return null;
+        return { start, end: tailIdx + tailMarker.length };
+      });
       const parts = [];
       for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js", "cosUi.js", "voiceAgentUi.js", "askUserQuestion.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
@@ -187,8 +226,17 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
         }
       }
       if (parts.length > 0) {
-        parts.push(srcBuf);
+        parts.push(Buffer.from(liveBody, "utf8"));
         srcBuf = Buffer.concat(parts);
+      }
+      const bundledText = srcBuf.toString("utf8");
+      const tabCount = countOcc(bundledText, 'const STORAGE_KEY = "agy.tabStrip.v1";');
+      if (tabCount !== 1) {
+        throw new Error(`live.js dedup guard failed: expected 1 tabStrip.js copy, got ${tabCount}`);
+      }
+      const askCount = countOcc(bundledText, "window.__agyAskUserQuestion =");
+      if (askCount !== 1) {
+        throw new Error(`live.js dedup guard failed: expected 1 askUserQuestion.js copy, got ${askCount}`);
       }
     }
     let same = false;

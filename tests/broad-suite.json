@@ -28,5 +28,7 @@
   "tests/pinnedConversations.test.mjs",
   "tests/noExternalProcessSpawns.test.mjs",
   "tests/learningFeedbackLoop.test.mjs",
-  "tests/defenderCleanSpawns.test.mjs"
+  "tests/defenderCleanSpawns.test.mjs",
+  "tests/liveJsDurableRebuild.test.mjs",
+  "tests/deployedStateCanary.test.mjs"
 ]
