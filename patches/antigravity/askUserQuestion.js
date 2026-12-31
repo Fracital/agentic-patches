@@ -458,13 +458,28 @@
     return inserted;
   }
 
-  const ASK_USER_DIAG_LOG_PATH = "C:\\Users\\nar\\AppData\\Local\\antigravity-patch-antigravity-ref\\ask-user-diagnostics.log";
+  function resolveAskUserDiagLogPath() {
+    try {
+      if (typeof process === "undefined" || typeof require !== "function") return "";
+      if (process.env && process.env.AGY_ASK_USER_DIAG_LOG) return String(process.env.AGY_ASK_USER_DIAG_LOG);
+      const pathMod = require("path");
+      const osMod = require("os");
+      const base = process.env && process.env.APPDATA
+        ? process.env.APPDATA
+        : pathMod.join(osMod.homedir(), ".config");
+      return pathMod.join(base, "agentic-patches", "logs", "ask-user-diagnostics.log");
+    } catch {
+      return "";
+    }
+  }
+  const ASK_USER_DIAG_LOG_PATH = resolveAskUserDiagLogPath();
   const ASK_USER_DIAG_MAX_BYTES = 1024 * 1024;
 
   function appendAskUserDiagnostic(event, meta) {
     try {
       if (typeof process === "undefined" || typeof require !== "function") return;
       if (process.env?.AGY_ASK_USER_DIAG === "0") return;
+      if (!ASK_USER_DIAG_LOG_PATH) return;
       const fsMod = require("fs");
       const pathMod = require("path");
       try { fsMod.mkdirSync(pathMod.dirname(ASK_USER_DIAG_LOG_PATH), { recursive: true }); } catch {}
