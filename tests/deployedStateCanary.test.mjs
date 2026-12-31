@@ -42,6 +42,9 @@ test("selfHealLiveJs repairs hostile overwrite stripping markers and skips clean
     assert.ok(repaired.includes("ANSWER_ENTRY_KIND"));
     assert.equal(repaired.includes("completedQuestionIds.clear()"), false);
 
+    // Port stamp must be preserved byte-identically across self-heal.
+    assert.ok(repaired.includes("window.__agyDiscoveredProxyPort = 54004;"), "self-heal must preserve proxy port stamp");
+
     // Non-corrupted file must NOT be rewritten
     const beforeMtime = fs.statSync(livePath).mtimeMs;
     const heal2 = selfHealLiveJs(tmpDir);
@@ -51,6 +54,31 @@ test("selfHealLiveJs repairs hostile overwrite stripping markers and skips clean
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("selfHealLiveJs refuses stale standalone sources and preserves live.js", () => {
+  const { selfHealLiveJs } = require(path.join(REPO_ROOT, "patches/antigravity/liveJsSelfHeal.js"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-stale-guard-test-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "tabStrip.js"), '(() => { const STORAGE_KEY = "agy.tabStrip.v1"; })();\n', "utf8");
+    fs.writeFileSync(path.join(tmpDir, "askUserQuestion.js"), "window.__agyAskUserQuestion = {};\n", "utf8");
+    const livePath = path.join(tmpDir, "live.js");
+    const orig = "/* agy-model-switcher-fix-v1 */\nwindow.__agyDiscoveredProxyPort = 65432;\n";
+    fs.writeFileSync(livePath, orig, "utf8");
+
+    const res = selfHealLiveJs(tmpDir);
+    assert.equal(res.ok, true);
+    assert.equal(res.repaired, false);
+    assert.deepEqual([...res.skippedStaleSources].sort(), ["askUserQuestion.js", "tabStrip.js"]);
+    assert.equal(fs.readFileSync(livePath, "utf8"), orig);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("liveJsSelfHeal.js is registered in index.mjs RUNTIME_ASSETS", () => {
+  const idx = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/index.mjs"), "utf8");
+  assert.ok(idx.includes('"liveJsSelfHeal.js"'), "liveJsSelfHeal.js must be in RUNTIME_ASSETS");
 });
 
 test("deployed MAIN and REF live.js bundles retain both tabStrip and ask_user fixes without stale duplicates", () => {
