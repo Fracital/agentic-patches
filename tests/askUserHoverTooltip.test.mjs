@@ -294,3 +294,23 @@ test("standalone askUserQuestion.js contains all 5 UI/state features (tooltip, f
   assert.ok(src.includes("Submit answer"), "missing dynamic submit button label");
   assert.ok(src.includes("ANSWER_ENTRY_KIND"), "missing persisted-answer lookup");
 });
+
+test("runtime renderer path (deployed live.js when present) contains all 5 ask_user UI features", () => {
+  const indexSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/index.mjs"), "utf8");
+  assert.ok(indexSrc.includes('"askUserQuestion.js"'), "index.mjs must prepend askUserQuestion.js into live.js");
+
+  const deployedPaths = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch", "live.js"),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch-antigravity-ref", "live.js"),
+  ].filter((p) => p && fs.existsSync(p));
+
+  for (const livePath of deployedPaths) {
+    const liveSrc = fs.readFileSync(livePath, "utf8");
+    assert.ok(liveSrc.includes("agy-clarify-question-tooltip"), `${livePath} missing agy-clarify-question-tooltip`);
+    assert.ok(liveSrc.includes("fullQuestion"), `${livePath} missing fullQuestion`);
+    assert.ok(liveSrc.includes("customInput.value"), `${livePath} missing customInput.value guard`);
+    assert.ok(liveSrc.includes("Submit answer"), `${livePath} missing dynamic Submit answer label`);
+    assert.ok(liveSrc.includes("ANSWER_ENTRY_KIND"), `${livePath} missing persisted ANSWER_ENTRY_KIND lookup`);
+    assert.equal(liveSrc.includes("completedQuestionIds.clear()"), false, `${livePath} must not call completedQuestionIds.clear()`);
+  }
+});
