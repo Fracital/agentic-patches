@@ -24501,11 +24501,16 @@ html.agy-custom-theme-active .agy-btn-primary {
       return true;
     }
 
-    function hasVisibleModalDialog(container) {
+    function hasVisibleModalDialog(container, excludeNode = null) {
       if (!(container instanceof HTMLElement)) return false;
       const dialogs = container.querySelectorAll('[data-modal-shell], [role="dialog"], [role="alertdialog"]');
       for (const dlg of dialogs) {
+        if (dlg === excludeNode) continue;
         if (isOwnPatchElement(dlg)) continue;
+        const tid = dlg.getAttribute?.("data-testid") || "";
+        if (tid === "modal-backdrop" || tid === "mobile-layer-jump-backdrop") continue;
+        if (dlg.getAttribute?.("data-agy-hidden-auth-backdrop") === "1") continue;
+        if (dlg.hasAttribute?.("data-closed") || dlg.hasAttribute?.("data-ending-style")) continue;
         if (isElementVisibleForModal(dlg)) return true;
       }
       return false;
@@ -24544,7 +24549,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     for (const hiddenBd of document.querySelectorAll('[data-agy-hidden-auth-backdrop="1"]')) {
       if (!(hiddenBd instanceof HTMLElement)) continue;
-      if (!shouldSuppressAuthOverlay || hasVisibleModalDialog(hiddenBd.parentElement)) {
+      if (!shouldSuppressAuthOverlay || hasVisibleModalDialog(hiddenBd.parentElement, hiddenBd)) {
         hiddenBd.style.removeProperty("display");
         hiddenBd.removeAttribute("data-agy-hidden-auth-backdrop");
       }
@@ -24618,11 +24623,14 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
     }
-    for (const modalBackdrop of document.querySelectorAll('[data-testid="modal-backdrop"]')) {
+    for (const modalBackdrop of document.querySelectorAll('[data-testid="modal-backdrop"], [data-slot$="-backdrop"], [data-slot$="-overlay"]')) {
       if (!(modalBackdrop instanceof HTMLElement) || isOwnPatchElement(modalBackdrop)) continue;
+      if (modalBackdrop.classList?.contains("settings-modal-backdrop")) continue;
+      if (modalBackdrop.querySelector?.(PROTECTED_UI_SEL)) continue;
       if (modalBackdrop.getAttribute("data-agy-hidden-auth-backdrop") === "1") continue;
       if (!isElementVisibleForModal(modalBackdrop)) continue;
-      if (!hasVisibleModalDialog(modalBackdrop.parentElement)) {
+      if (modalBackdrop.getAttribute("data-testid") !== "modal-backdrop" && !isBlurModalBackdrop(modalBackdrop)) continue;
+      if (!hasVisibleModalDialog(modalBackdrop.parentElement, modalBackdrop)) {
         hideAuthBackdrop(modalBackdrop);
       }
     }
@@ -24654,13 +24662,19 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (bd.getAttribute("data-agy-hidden-auth-backdrop") === "1") continue;
         const parentHasOtherDialog = Array.from(
           bd.parentElement?.querySelectorAll?.('[data-modal-shell], [role="dialog"], [role="alertdialog"]') || []
-        ).some((d) => d instanceof HTMLElement && d !== settingsDialog && !isOwnPatchElement(d) && isElementVisibleForModal(d));
+        ).some((d) => {
+          if (!(d instanceof HTMLElement) || d === bd || d === settingsDialog || isOwnPatchElement(d)) return false;
+          const tid = d.getAttribute?.("data-testid") || "";
+          if (tid === "modal-backdrop" || tid === "mobile-layer-jump-backdrop") return false;
+          if (d.hasAttribute?.("data-closed") || d.hasAttribute?.("data-ending-style")) return false;
+          return isElementVisibleForModal(d);
+        });
         if (!parentHasOtherDialog && isBlurModalBackdrop(bd)) {
           hideAuthBackdrop(bd);
         }
       }
     }
-    if (shouldSuppressAuthOverlay && !document.querySelector('[role="dialog"]:not([hidden]):not([data-agy-hidden-auth-overlay="1"]):not(#agy-setup-modal), [role="alertdialog"]:not([hidden]):not([data-agy-hidden-auth-overlay="1"])')) {
+    if (shouldSuppressAuthOverlay && !hasVisibleModalDialog(document.body)) {
       for (const locked of document.querySelectorAll('[inert], [data-base-ui-inert]')) {
         if (!(locked instanceof HTMLElement) || isOwnPatchElement(locked)) continue;
         if (locked.querySelector?.(PROTECTED_UI_SEL) || locked.matches?.(PROTECTED_UI_SEL)) {

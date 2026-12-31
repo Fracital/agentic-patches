@@ -958,6 +958,21 @@ test("account toggle in Settings runs suppressIntrusivePopups and clears stale b
   assert.match(LIVE_CSS, /\[role="dialog"\]:has\(#agy-settings-accounts-view\)[\s\S]*?filter:\s*none\s*!important/);
 });
 
+test("hasVisibleModalDialog excludes modal-backdrop self-matches and live.css hides wrapped post-onboarding backdrops", () => {
+  const suppressSrc = extractFunctionSource(LIVE_SRC, "suppressIntrusivePopups");
+  assert.match(suppressSrc, /function hasVisibleModalDialog\(container,\s*excludeNode\s*=\s*null\)/);
+  assert.match(suppressSrc, /if \(dlg === excludeNode\) continue;/);
+  assert.match(suppressSrc, /tid === "modal-backdrop" \|\| tid === "mobile-layer-jump-backdrop"/);
+  assert.match(suppressSrc, /dlg\.hasAttribute\?\.\("data-closed"\)/);
+  assert.match(suppressSrc, /hasVisibleModalDialog\(modalBackdrop\.parentElement,\s*modalBackdrop\)/);
+  assert.match(suppressSrc, /hasVisibleModalDialog\(hiddenBd\.parentElement,\s*hiddenBd\)/);
+  assert.match(suppressSrc, /if \(shouldSuppressAuthOverlay && !hasVisibleModalDialog\(document\.body\)\)/);
+
+  assert.ok(LIVE_CSS.includes('[data-testid="modal-backdrop"]:has(~ * [data-testid="post-onboarding-terms-body"])'));
+  assert.ok(LIVE_CSS.includes('[data-testid="modal-backdrop"]:has(~ * [data-testid="post-onboarding-welcome-modal"])'));
+  assert.ok(LIVE_CSS.includes('[data-testid="modal-backdrop"]:has(~ * [data-testid="nux-card"])'));
+});
+
 test("no invisible flyout bridge overlay, no native models in Kali picker, unified Gemini names, flyout mutual exclusion, AI Studio tool sanitization & Kali precedence", async () => {
   // Verify the broken invisible bridge overlay and corridor guard are gone.
   assert.equal(LIVE_CSS.includes('[data-agy-flyout-bridge="1"]'), false, "live.css must not define [data-agy-flyout-bridge]");
