@@ -492,6 +492,10 @@ test("loadKnownPinnedTabs repairs poisoned pinnedCache.v1 entries without droppi
     initialStorage: { [PINNED_CACHE_KEY]: JSON.stringify(poisoned) },
   });
 
+  // Verify direct write-back on load, even BEFORE init() / discoverTabsFromDom() runs.
+  const repairedOnLoad = JSON.parse(env.localStorage.getItem(PINNED_CACHE_KEY) || "[]");
+  assert.deepEqual(repairedOnLoad.map((c) => c.id), ["real-pin-pinned", "real-pin-proj", "real-pin-empty"]);
+
   env.api.init({
     initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
   });

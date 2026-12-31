@@ -844,6 +844,7 @@
 
     function loadKnownPinnedTabs() {
       const map = new Map();
+      let droppedStale = false;
       try {
         const raw = window.localStorage?.getItem(PINNED_CACHE_KEY);
         if (!raw) return map;
@@ -858,7 +859,10 @@
           const title = String(item.title || "").replace(/\s+/g, " ").trim();
           const updatedAt = Number(item.updatedAt || 0);
           const folderPath = String(item.folderPath || "").trim();
-          if (isNonPinnedSectionLabel(folderPath)) continue;
+          if (isNonPinnedSectionLabel(folderPath)) {
+            droppedStale = true;
+            continue;
+          }
           map.set(id, {
             id,
             title: isRealTitle(title) ? title : "",
@@ -866,6 +870,18 @@
             folderPath,
             pinned: true,
           });
+        }
+        if (droppedStale) {
+          const entries = [];
+          for (const [id, item] of map.entries()) {
+            entries.push({
+              id,
+              title: isRealTitle(item?.title) ? String(item.title).replace(/\s+/g, " ").trim() : "",
+              updatedAt: Number(item?.updatedAt || 0) || 0,
+              folderPath: String(item?.folderPath || ""),
+            });
+          }
+          window.localStorage?.setItem(PINNED_CACHE_KEY, JSON.stringify(entries));
         }
       } catch (_err) {
         // Ignore storage read errors in restricted contexts.
