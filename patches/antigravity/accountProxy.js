@@ -9,6 +9,9 @@ const path = require("path");
 try {
   require("./noSpawnGuard.js").installRuntimeNoSpawnGuard({ scanDir: __dirname });
 } catch {}
+try {
+  require("./liveJsSelfHeal.js").selfHealLiveJs(__dirname);
+} catch {}
 const { execFile, spawn, spawnSync } = require("child_process");
 const { URL } = require("url");
 const { StringDecoder } = require("string_decoder");

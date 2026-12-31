@@ -47,6 +47,7 @@ const RUNTIME_ASSETS = [
   "systemPromptPreamble.js",
   "noSpawnGuard.js",
   "learningLoop.js",
+  "liveJsSelfHeal.js",
   "toolCompat.js",
   "chatgptCos.js",
   "personaMod.js",
