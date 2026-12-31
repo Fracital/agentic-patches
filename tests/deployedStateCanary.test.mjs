@@ -137,3 +137,17 @@ test("deployed MAIN and REF live.js bundles retain both tabStrip and ask_user fi
     assert.equal(live.includes("completedQuestionIds.clear()"), false, `${livePath} must not call completedQuestionIds.clear()`);
   }
 });
+
+test("deployed MAIN and REF patch directories contain no leftover .bak backup files", () => {
+  const dirs = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch"),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch-antigravity-ref"),
+  ].filter((p) => p && fs.existsSync(p));
+
+  if (dirs.length === 0) return;
+
+  for (const dir of dirs) {
+    const backups = fs.readdirSync(dir).filter((name) => name.endsWith(".bak") || name.includes(".bak-"));
+    assert.deepEqual(backups, [], `${dir} contains leftover backup files: ${backups.join(", ")}`);
+  }
+});
