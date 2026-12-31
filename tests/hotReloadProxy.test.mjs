@@ -526,7 +526,7 @@ async function waitForProxyJson(proxyFile, pid, timeoutMs = 6000) {
   throw new Error(`Timed out waiting for ${proxyFile} for pid ${pid}`);
 }
 
-test("agy-account proxy daemon drains and exits 0 on SIGHUP and on watched JS file change", async () => {
+test("agy-account proxy daemon reloads in-place on SIGHUP and exits 0 on watched JS file change", async () => {
   const env = makeIsolatedEnv(["acct-a"]);
   const watchedFile = path.join(env.tmpDir, "watched-runtime.js");
   fs.writeFileSync(watchedFile, "// baseline\n", "utf8");
@@ -549,17 +549,40 @@ test("agy-account proxy daemon drains and exits 0 on SIGHUP and on watched JS fi
     });
 
   try {
-    // Case 1: SIGHUP triggers graceful drain and exit 0.
+    // Case 1: SIGHUP reloads state in-place without exiting; SIGTERM shuts down cleanly with exit 0.
     const child1 = spawnDaemon();
     const exit1 = new Promise((resolve) => child1.once("exit", (code, signal) => resolve({ code, signal })));
+    let child1Stderr = "";
+    let resolveReloadLog;
+    const reloadLogSeen = new Promise((resolve) => {
+      resolveReloadLog = resolve;
+    });
+    child1.stderr.on("data", (chunk) => {
+      child1Stderr += chunk.toString("utf8");
+      if (child1Stderr.includes("[agy-account] reloaded account state and config in-place (SIGHUP)")) {
+        resolveReloadLog();
+      }
+    });
     try {
       await waitForProxyJson(proxyJsonPath, child1.pid);
       process.kill(child1.pid, "SIGHUP");
+      await Promise.race([
+        reloadLogSeen,
+        exit1.then((r) => {
+          throw new Error(`daemon exited prematurely on SIGHUP (code=${r.code}, signal=${r.signal})`);
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("SIGHUP in-place reload log timeout")), 5000)),
+      ]);
+      assert.equal(child1.exitCode, null, "daemon must stay alive after SIGHUP");
+      assert.equal(child1.signalCode, null, "daemon must not be terminated by SIGHUP");
+      assert.doesNotThrow(() => process.kill(child1.pid, 0), "daemon pid must remain live after SIGHUP");
+
+      process.kill(child1.pid, "SIGTERM");
       const res1 = await Promise.race([
         exit1,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("SIGHUP exit timeout")), 5000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("SIGTERM exit timeout")), 5000)),
       ]);
-      assert.equal(res1.code, 0, "daemon must exit 0 on SIGHUP");
+      assert.equal(res1.code, 0, "daemon must exit 0 on SIGTERM");
       assert.equal(res1.signal, null);
     } finally {
       try {
