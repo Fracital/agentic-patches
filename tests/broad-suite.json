@@ -24,5 +24,6 @@
   "tests/askUserHoverTooltip.test.mjs",
   "tests/askUserCustomAnswer.test.mjs",
   "tests/askUserNoReask.test.mjs",
-  "tests/askUserCustomAnswerSubmit.test.mjs"
+  "tests/askUserCustomAnswerSubmit.test.mjs",
+  "tests/pinnedConversations.test.mjs"
 ]
