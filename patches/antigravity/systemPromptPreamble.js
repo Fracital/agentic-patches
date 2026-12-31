@@ -165,6 +165,17 @@ function injectAgenticSystemPromptPreamble(systemText, opts = {}) {
       next = upsertLearnedRulesBlock(next, learnedBlock);
     }
   }
+  if (opts?.includeAutoLessons !== false) {
+    try {
+      const learningLoop = require("./learningLoop.js");
+      const autoBlock = learningLoop.formatLessonsForPreamble(opts);
+      if (autoBlock) {
+        next = learningLoop.upsertAutoLessonsBlock(next, autoBlock);
+      }
+    } catch {
+      // Auto lessons are best-effort and must never break prompt injection.
+    }
+  }
   return next;
 }
 

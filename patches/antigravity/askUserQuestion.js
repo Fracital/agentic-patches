@@ -1131,7 +1131,16 @@
         if (!resumeStarted && !resumeEnded) {
           endRealOnce();
         }
-      } catch {
+      } catch (err) {
+        try {
+          require("./learningLoop.js").recordFailureLesson({
+            signal: "ask_user_sse_resume_error",
+            toolName: ASK_USER_QUESTION_TOOL_NAME,
+            errorClass: err?.name || "Error",
+            message: err?.message || "SSE resume failed",
+            filePath: "patches/antigravity/askUserQuestion.js",
+          });
+        } catch {}
         endRealOnce();
       } finally {
         resumeAbortController = null;

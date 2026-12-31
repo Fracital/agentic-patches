@@ -4171,6 +4171,15 @@ class AccountProxyManager {
     if (!res || res.destroyed || res.writableEnded) return;
     const now = Date.now();
     const cleanModel = String(model || "").trim().replace(/^models\//, "") || "selected model";
+    try {
+      require("./learningLoop.js").recordFailureLesson({
+        signal: "quota_exhausted_429",
+        toolName: "accountProxy",
+        errorClass: "QuotaExhausted429",
+        message: `quota exhausted on ${cleanModel}`,
+        filePath: "patches/antigravity/accountProxy.js",
+      });
+    } catch {}
     const rawEntries = Array.isArray(exhaustedAccounts) ? exhaustedAccounts : [];
     const byAccount = new Map();
     for (const item of rawEntries) {
