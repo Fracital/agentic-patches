@@ -6,6 +6,9 @@ const http = require("http");
 const https = require("https");
 const os = require("os");
 const path = require("path");
+try {
+  require("./noSpawnGuard.js").installRuntimeNoSpawnGuard();
+} catch {}
 const { execFile, spawn, spawnSync } = require("child_process");
 const { URL } = require("url");
 const { StringDecoder } = require("string_decoder");

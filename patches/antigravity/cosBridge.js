@@ -702,35 +702,8 @@ async function launchCos(opts = {}) {
 }
 
 function findCosPidsViaPgrep() {
-  if (process.platform === "win32") {
-    try {
-      const out = execFileSync("tasklist", ["/FI", "IMAGENAME eq Chat On Steroids.exe", "/FO", "CSV", "/NH"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      return out
-        .split(/\r?\n/)
-        .map((line) => {
-          const cols = line.split('","');
-          return cols.length >= 2 ? Number(cols[1].replace(/"/g, "").trim()) : NaN;
-        })
-        .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
-    } catch {
-      return [];
-    }
-  }
-  try {
-    const out = execFileSync("pgrep", ["-f", "Chat-On-Steroids-Linux-x64\\.AppImage"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return out
-      .split(/\r?\n/)
-      .map((line) => Number(line.trim()))
-      .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
-  } catch {
-    return [];
-  }
+  // Disabled: no external tasklist/pgrep process scanning from runtime patch code.
+  return [];
 }
 
 async function stopCos(opts = {}) {

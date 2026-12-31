@@ -1,7 +1,6 @@
 "use strict";
 
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
 
 const CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT = [
   "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -1026,19 +1025,8 @@ function applyIdeToolConventions(tools, profile = "minimax-code") {
 let _cachedClaudeCliVersion = null;
 function detectClaudeCliVersion() {
   if (_cachedClaudeCliVersion) return _cachedClaudeCliVersion;
-  try {
-    const out = execFileSync("claude", ["--version"], {
-      encoding: "utf8",
-      timeout: 2000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const m = String(out || "").match(/(\d+\.\d+\.\d+)/);
-    if (m && m[1]) {
-      _cachedClaudeCliVersion = m[1];
-      return _cachedClaudeCliVersion;
-    }
-  } catch {}
-  _cachedClaudeCliVersion = "2.1.76";
+  // In-process capability default (no external child process spawn).
+  _cachedClaudeCliVersion = process.env.AGY_CLAUDE_CLI_VERSION || "2.1.76";
   return _cachedClaudeCliVersion;
 }
 

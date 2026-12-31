@@ -129,3 +129,25 @@ test("learningLoop tracks effectiveness before vs after injection and demotes in
     fs.rmSync(cfgDir, { recursive: true, force: true });
   }
 });
+
+test("learningLoop recovers cleanly from a corrupted lessons.json store without crashing", () => {
+  const loop = require(LOOP_PATH);
+  const cfgDir = makeTempConfigDir();
+  try {
+    const storePath = loop.resolveLessonsStorePath({ configDir: cfgDir });
+    fs.mkdirSync(path.dirname(storePath), { recursive: true });
+    fs.writeFileSync(storePath, "{corrupt json!!!", "utf8");
+
+    const loaded = loop.loadLessonsStore({ configDir: cfgDir });
+    assert.deepEqual(loaded.lessons, []);
+
+    const rec = loop.recordFailureLesson(
+      { signal: "tool_error", toolName: "recovery_tool", errorClass: "Err", message: "recovered" },
+      { configDir: cfgDir }
+    );
+    assert.equal(rec.ok, true);
+    assert.equal(loop.loadLessonsStore({ configDir: cfgDir }).lessons.length, 1);
+  } finally {
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});

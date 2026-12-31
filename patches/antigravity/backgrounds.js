@@ -3193,17 +3193,10 @@
 
     let blobUrl = null;
     let wkr = null;
-    try {
-      blobUrl = URL.createObjectURL(new Blob([WORKER_SRC], { type: "application/javascript" }));
-      wkr = new Worker(blobUrl);
-    } catch {
-      workerBlocked = true;
-      if (blobUrl) {
-        try { URL.revokeObjectURL(blobUrl); } catch {}
-      }
-      canvas.remove();
-      return false;
-    }
+    // Web Worker spawning is disabled so the patch plane spawns no worker threads.
+    workerBlocked = true;
+    canvas.remove();
+    return false;
 
     let offscreen = null;
     try {

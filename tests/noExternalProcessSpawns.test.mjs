@@ -14,6 +14,8 @@ const ZERO_SPAWN_MODULES = [
   "patches/antigravity/learningLoop.js",
   "patches/antigravity/systemPromptPreamble.js",
   "patches/antigravity/tabStrip.js",
+  "patches/antigravity/toolCompat.js",
+  "patches/antigravity/backgrounds.js",
 ];
 
 test("noSpawnGuard exports scanner and runtime self-check hook", () => {
@@ -63,4 +65,15 @@ test("core zero-spawn runtime modules contain zero forbidden process-spawning AP
     for (const h of hits) allViolations.push(`${h.file}:${h.line} [${h.kind}] ${h.snippet}`);
   }
   assert.deepEqual(allViolations, [], `Forbidden spawn APIs found:\n${allViolations.join("\n")}`);
+});
+
+test("noSpawnGuard and learningLoop are actively wired into runtime entrypoints", () => {
+  const accountProxySrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
+  const askUserSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/askUserQuestion.js"), "utf8");
+  const preambleSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/systemPromptPreamble.js"), "utf8");
+
+  assert.ok(accountProxySrc.includes('require("./noSpawnGuard.js").installRuntimeNoSpawnGuard()'));
+  assert.ok(accountProxySrc.includes('require("./learningLoop.js").recordFailureLesson('));
+  assert.ok(askUserSrc.includes('require("./learningLoop.js").recordFailureLesson('));
+  assert.ok(preambleSrc.includes('require("./learningLoop.js")'));
 });
