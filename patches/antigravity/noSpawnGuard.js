@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 
-// Build patterns dynamically so this guard module never triggers its own static scanner.
+// Build patterns dynamically so this guard module never triggers its own static scanners.
 const FORBIDDEN_PATTERNS = [
   {
     kind: "child-process-module",
@@ -27,7 +27,7 @@ const FORBIDDEN_PATTERNS = [
   },
   {
     kind: "external-runtime-spawn",
-    re: new RegExp(`\\b(?:Deno\\.${"Command"}|Bun\\.${"spawn"}|WScript\\.${"Shell"}|${"Active" + "XObject"}|Shell${"Execute"}|Start-${"Process"}|Invoke-${"Expression"})\\b`),
+    re: new RegExp(`\\b(?:Deno\\.${"Command"}|Bun\\.${"spawn"}|W${"Script"}\\.${"Shell"}|${"Active" + "XObject"}|Shell${"Execute"}|Start-${"Process"}|Invoke-${"Expression"})\\b`),
   },
   {
     kind: "shell-binary",
@@ -35,14 +35,59 @@ const FORBIDDEN_PATTERNS = [
   },
 ];
 
+const DEFENDER_PATTERNS = [
+  {
+    kind: "ps-encoded-command",
+    re: new RegExp(`${"power" + "shell"}(?:\\.exe)?[^\\n]*-(?:enc|encoded${"command"})\\b`, "i"),
+  },
+  {
+    kind: "ps-hidden-window",
+    re: new RegExp(`${"power" + "shell"}(?:\\.exe)?[^\\n]*(?:-w\\s+hidden|-window${"style"}["']?\\s*,?\\s*["']?hidden)`, "i"),
+  },
+  {
+    kind: "ps-exec-policy-bypass",
+    re: new RegExp(`${"power" + "shell"}(?:\\.exe)?[^\\n]*-execution${"policy"}["']?\\s*,?\\s*["']?bypass`, "i"),
+  },
+  {
+    kind: "script-host",
+    re: new RegExp(`\\b(?:W${"Script"}\\.${"Shell"}|Shell${"Execute"}|${"c" + "script"}(?:\\.exe)?|${"w" + "script"}(?:\\.exe)?)\\b`, "i"),
+  },
+  {
+    kind: "lolbin",
+    re: new RegExp(`\\b(?:ms${"hta"}|rundll${"32"}|regsvr${"32"}|cert${"util"}|bits${"admin"})(?:\\.exe)?\\b`, "i"),
+  },
+  {
+    kind: "iex-call",
+    re: new RegExp(`\\b(?:Invoke-${"Expression"}|${"I" + "EX"}\\s*\\()`, "i"),
+  },
+  {
+    kind: "cmd-slash-c",
+    re: new RegExp(`["']\\/${"c"}["']`, "i"),
+  },
+  {
+    kind: "scheduled-task-persistence",
+    re: new RegExp(`\\bsch${"tasks"}(?:\\.exe)?\\b`, "i"),
+  },
+  {
+    kind: "defender-tamper",
+    re: new RegExp(`\\b(?:Add-Mp${"Preference"}|Set-Mp${"Preference"}|DisableRealtime${"Monitoring"}|Mp${"Preference"})\\b`, "i"),
+  },
+  {
+    kind: "elevated-start-process",
+    re: new RegExp(`Start-${"Process"}[^\\n]*(?:-Verb\\s+Run${"As"}|-Window${"Style"}\\s+Hidden)`, "i"),
+  },
+];
+
 let runtimeGuardState = {
   active: false,
   installedAt: null,
   violations: 0,
+  defenderViolations: 0,
+  scanDir: null,
   events: [],
 };
 
-function scanSourceForForbiddenSpawns(source, filename = "<memory>") {
+function scanLinesWithRules(source, filename, rules) {
   const src = String(source || "");
   if (!src) return [];
   const lines = src.split(/\r?\n/);
@@ -51,7 +96,7 @@ function scanSourceForForbiddenSpawns(source, filename = "<memory>") {
     const line = lines[i];
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
-    for (const rule of FORBIDDEN_PATTERNS) {
+    for (const rule of rules) {
       if (rule.re.test(line)) {
         hits.push({
           file: filename,
@@ -66,7 +111,7 @@ function scanSourceForForbiddenSpawns(source, filename = "<memory>") {
   return hits;
 }
 
-function scanDirectoryForForbiddenSpawns(dir, opts = {}) {
+function scanDirectoryWithRules(dir, rules, opts = {}) {
   const targetDir = path.resolve(String(dir || ""));
   if (!targetDir || !fs.existsSync(targetDir)) return [];
   const exts = Array.isArray(opts.extensions) ? opts.extensions : [".js", ".mjs", ".cjs"];
@@ -85,7 +130,7 @@ function scanDirectoryForForbiddenSpawns(dir, opts = {}) {
         if (!exts.includes(ext)) continue;
         try {
           const text = fs.readFileSync(full, "utf8");
-          const fileHits = scanSourceForForbiddenSpawns(text, full);
+          const fileHits = scanLinesWithRules(text, full, rules);
           for (const h of fileHits) hits.push(h);
         } catch {
           // Ignore unreadable files in best-effort scan.
@@ -98,22 +143,48 @@ function scanDirectoryForForbiddenSpawns(dir, opts = {}) {
   return hits;
 }
 
+function scanSourceForForbiddenSpawns(source, filename = "<memory>") {
+  return scanLinesWithRules(source, filename, FORBIDDEN_PATTERNS);
+}
+
+function scanDirectoryForForbiddenSpawns(dir, opts = {}) {
+  return scanDirectoryWithRules(dir, FORBIDDEN_PATTERNS, opts);
+}
+
+function scanSourceForDefenderPatterns(source, filename = "<memory>") {
+  return scanLinesWithRules(source, filename, DEFENDER_PATTERNS);
+}
+
+function scanDirectoryForDefenderPatterns(dir, opts = {}) {
+  return scanDirectoryWithRules(dir, DEFENDER_PATTERNS, opts);
+}
+
 function installRuntimeNoSpawnGuard(opts = {}) {
-  if (!runtimeGuardState.active) {
+  const scanDir = opts.scanDir ? path.resolve(String(opts.scanDir)) : null;
+  let defenderHits = [];
+  if (scanDir && !opts.dryRun) {
+    try {
+      defenderHits = scanDirectoryForDefenderPatterns(scanDir);
+    } catch {
+      defenderHits = [];
+    }
+  }
+  if (!runtimeGuardState.active || scanDir) {
     runtimeGuardState = {
       active: true,
-      installedAt: new Date().toISOString(),
-      violations: 0,
-      events: [],
+      installedAt: runtimeGuardState.installedAt || new Date().toISOString(),
+      violations: runtimeGuardState.violations || 0,
+      defenderViolations: defenderHits.length,
+      scanDir: scanDir || runtimeGuardState.scanDir,
+      events: defenderHits.slice(0, 20),
     };
-  }
-  if (!opts.dryRun && typeof opts.onViolation === "function") {
-    runtimeGuardState.onViolation = opts.onViolation;
   }
   return {
     active: runtimeGuardState.active,
     installedAt: runtimeGuardState.installedAt,
     violations: runtimeGuardState.violations,
+    defenderViolations: runtimeGuardState.defenderViolations,
+    scanDir: runtimeGuardState.scanDir,
     events: runtimeGuardState.events.slice(0, 20),
   };
 }
@@ -123,6 +194,8 @@ function getRuntimeNoSpawnGuardStatus() {
     active: runtimeGuardState.active,
     installedAt: runtimeGuardState.installedAt,
     violations: runtimeGuardState.violations,
+    defenderViolations: runtimeGuardState.defenderViolations,
+    scanDir: runtimeGuardState.scanDir,
     events: runtimeGuardState.events.slice(0, 20),
   };
 }
@@ -130,6 +203,8 @@ function getRuntimeNoSpawnGuardStatus() {
 module.exports = {
   scanSourceForForbiddenSpawns,
   scanDirectoryForForbiddenSpawns,
+  scanSourceForDefenderPatterns,
+  scanDirectoryForDefenderPatterns,
   installRuntimeNoSpawnGuard,
   getRuntimeNoSpawnGuardStatus,
 };

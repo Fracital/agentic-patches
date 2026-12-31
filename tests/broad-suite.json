@@ -27,5 +27,6 @@
   "tests/askUserCustomAnswerSubmit.test.mjs",
   "tests/pinnedConversations.test.mjs",
   "tests/noExternalProcessSpawns.test.mjs",
-  "tests/learningFeedbackLoop.test.mjs"
+  "tests/learningFeedbackLoop.test.mjs",
+  "tests/defenderCleanSpawns.test.mjs"
 ]

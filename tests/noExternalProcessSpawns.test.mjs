@@ -72,7 +72,7 @@ test("noSpawnGuard and learningLoop are actively wired into runtime entrypoints"
   const askUserSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/askUserQuestion.js"), "utf8");
   const preambleSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/systemPromptPreamble.js"), "utf8");
 
-  assert.ok(accountProxySrc.includes('require("./noSpawnGuard.js").installRuntimeNoSpawnGuard()'));
+  assert.ok(accountProxySrc.includes('require("./noSpawnGuard.js").installRuntimeNoSpawnGuard({ scanDir: __dirname })'));
   assert.ok(accountProxySrc.includes('require("./learningLoop.js").recordFailureLesson('));
   assert.ok(askUserSrc.includes('require("./learningLoop.js").recordFailureLesson('));
   assert.ok(preambleSrc.includes('require("./learningLoop.js")'));

@@ -102,6 +102,14 @@ function generalizeFailureSignal(input = {}) {
       generalized: true,
     };
   }
+  if (signal === "defender_risk_pattern") {
+    return {
+      title: "Keep runtime process launches Defender-clean",
+      trigger: `Defender-risk pattern detected${message ? `: ${message}` : ""}`,
+      prevention: "Use plain, unencoded arguments with no hidden windows, no scheduled tasks, and never modify Defender configuration.",
+      generalized: true,
+    };
+  }
   return {
     title: `Prevent recurring ${errorClass} in ${toolName || "runtime"}`,
     trigger: `${toolName || "runtime"} raised ${errorClass}${message ? `: ${message}` : ""}${filePath ? ` (${filePath})` : ""}`,

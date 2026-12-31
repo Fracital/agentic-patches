@@ -640,11 +640,12 @@ test("overseer: enforces corroboration, protects critical & mid-write agents, lo
     assert.equal(live2.terminatedOrReplaced[0].agentId, "single-1");
     assert.equal(live2.terminatedOrReplaced[0].corroborationReason, "sustained_across_checks");
 
-    // Windows Scheduled Task dry-run
+    // Windows Scheduled Task persistence is disabled to stay Defender-clean.
     const svc = installOverseerService({ configDir: cfgDir, platform: "win32", dryRun: true });
     assert.equal(svc.taskName, OVERSEER_TASK_NAME);
     assert.equal(svc.dryRun, true);
-    assert.ok(fs.existsSync(svc.launcherVbsPath), "must write hidden VBS launcher");
+    assert.equal(svc.installed, false);
+    assert.equal(svc.disabled, true);
     const unsvc = uninstallOverseerService({ configDir: cfgDir, platform: "win32", dryRun: true });
     assert.equal(unsvc.uninstalled, true);
   } finally {

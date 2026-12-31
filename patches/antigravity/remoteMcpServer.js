@@ -348,8 +348,13 @@ function execFilePromise(bin, args, opts = {}) {
       runBin = process.execPath;
       runArgs = [bin, ...runArgs];
     } else if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(String(bin || ""))) {
-      runBin = process.env.ComSpec || "cmd.exe";
-      runArgs = ["/d", "/s", "/c", bin, ...runArgs];
+      resolve({
+        ok: false,
+        exitCode: 1,
+        stdout: "",
+        stderr: "Direct execution required: cmd wrapper chaining is disabled to stay Defender-clean.",
+      });
+      return;
     }
     const child = execFile(
       runBin,

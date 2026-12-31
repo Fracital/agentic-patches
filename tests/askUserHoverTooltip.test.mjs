@@ -285,3 +285,12 @@ test("askUserQuestion hover tooltip: >500-char question shows full untruncated t
 
   ui.closeAskUserQuestionPicker();
 });
+
+test("standalone askUserQuestion.js contains all 5 UI/state features (tooltip, fullQuestion, custom guard, submit label, persisted lookup)", () => {
+  const src = fs.readFileSync(ASK_PATH, "utf8");
+  assert.ok(src.includes("showTooltip"), "missing hover tooltip handler");
+  assert.ok(src.includes("fullQuestion"), "missing fullQuestion preservation");
+  assert.ok(src.includes("customInput.value"), "missing preset-click custom text guard");
+  assert.ok(src.includes("Submit answer"), "missing dynamic submit button label");
+  assert.ok(src.includes("ANSWER_ENTRY_KIND"), "missing persisted-answer lookup");
+});
