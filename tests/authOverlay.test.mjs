@@ -96,8 +96,11 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
   const http = await import("node:http");
   const os = await import("node:os");
   const isolatedStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-auth-overlay-state-"));
+  const isolatedCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-auth-overlay-cfg-"));
   const prevStateDir = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
   process.env.AGY_ACCOUNT_STATE_DIR = isolatedStateDir;
+  process.env.AGENTIC_PATCHES_CONFIG_DIR = isolatedCfgDir;
   const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
   const mgr = new AccountProxyManager();
 
@@ -235,7 +238,10 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
   } finally {
     if (prevStateDir === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
     else process.env.AGY_ACCOUNT_STATE_DIR = prevStateDir;
+    if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
     fs.rmSync(isolatedStateDir, { recursive: true, force: true });
+    fs.rmSync(isolatedCfgDir, { recursive: true, force: true });
   }
 });
 
@@ -570,4 +576,83 @@ test("live.js prevents duplicate Darcy Reed rows on Settings search and exposes 
   assert.match(js, /Switch to local only/);
   assert.doesNotMatch(js, /if\s*\(isSetupModal\)\s*\{\s*container\.appendChild\(srcCard\);/);
   assert.match(cpSrc, /localMgr\.getAgenticConfig\?\.\(\)\?\.remoteSync\?\.pushLocal === true/);
+});
+
+test("getLsBinaryPath discovers ~/.antigravity-hub-server/bin/<version>/language_server", async () => {
+  const os = await import("node:os");
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ls-home-"));
+  const prevHome = process.env.HOME;
+  const prevLsBin = process.env.AGY_LS_BINARY;
+  delete process.env.AGY_LS_BINARY;
+  process.env.HOME = tmpHome;
+  try {
+    const oldDir = path.join(tmpHome, ".antigravity-hub-server", "bin", "2.40.0-x64");
+    const newDir = path.join(tmpHome, ".antigravity-hub-server", "bin", "2.43.1-x64");
+    fs.mkdirSync(oldDir, { recursive: true });
+    fs.mkdirSync(newDir, { recursive: true });
+    const binName = process.platform === "win32" ? "language_server.exe" : "language_server";
+    fs.writeFileSync(path.join(oldDir, binName), "old");
+    const expected = path.join(newDir, binName);
+    fs.writeFileSync(expected, "new");
+    const { getLsBinaryPath } = require(ACCOUNT_PROXY_PATH);
+    assert.equal(getLsBinaryPath(), expected);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevLsBin === undefined) delete process.env.AGY_LS_BINARY;
+    else process.env.AGY_LS_BINARY = prevLsBin;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("respondAccountUnavailable returns Orchestrator fallback models when MiniMax is configured", async () => {
+  const os = await import("node:os");
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ext-fallback-cfg-"));
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpCfg;
+  try {
+    fs.writeFileSync(
+      path.join(tmpCfg, "minimax-auth.json"),
+      JSON.stringify({ accessToken: "mm-test-token" })
+    );
+    const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
+    const mgr = new AccountProxyManager();
+    mgr.getAgenticConfig = () => ({ mods: { neonModelLock: true } });
+    mgr.lastGoodAvailableModels = null;
+    let statusCode = 0;
+    let headers = {};
+    let bodyBuf = Buffer.alloc(0);
+    mgr.respondAccountUnavailable(
+      { url: "/v1internal:fetchAvailableModels" },
+      {
+        writeHead(code, hdrs = {}) {
+          statusCode = code;
+          headers = hdrs;
+        },
+        end(chunk) {
+          if (chunk) bodyBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+        },
+      }
+    );
+    assert.equal(statusCode, 200);
+    assert.equal(headers["X-Agy-Models-Cache"], "external-fallback");
+    const parsed = JSON.parse(bodyBuf.toString("utf8"));
+    assert.ok(parsed.models?.["gemini-pro-orchestrator-neon"], "Orchestrator (Neon) should be present");
+    assert.ok(parsed.models?.["gemini-4-neon-medium"], "Gemini Neon (Medium) should be present");
+    assert.equal(parsed.defaultAgentModelId, "gemini-4-neon-medium");
+  } finally {
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
+});
+
+test("live.js clears body/documentElement pointer-events locks, #root inert, empty overlays, and runs startup sweep", () => {
+  const js = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  assert.match(js, /document\.body\?\.style\?\.pointerEvents === "none"/);
+  assert.match(js, /document\.documentElement\?\.style\?\.pointerEvents === "none"/);
+  assert.match(js, /for \(const rootId of \["root", "app"\]\)/);
+  assert.match(js, /\[data-radix-dialog-overlay\], \[data-state="open"\]\[aria-hidden="true"\]/);
+  assert.match(js, /setTimeout\(\(\) => runDomPass\(true\), 200\)/);
+  assert.match(js, /setTimeout\(\(\) => runDomPass\(true\), 1000\)/);
 });

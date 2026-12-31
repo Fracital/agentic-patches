@@ -24747,6 +24747,27 @@ html.agy-custom-theme-active .agy-btn-primary {
         hideAuthBackdrop(blurEl);
       }
     }
+    if (shouldSuppressAuthOverlay && !hasVisibleModalDialog(document.body)) {
+      for (const emptyOverlay of document.querySelectorAll('[data-radix-dialog-overlay], [data-state="open"][aria-hidden="true"], [data-slot$="-overlay"], [data-slot$="-backdrop"]')) {
+        if (!(emptyOverlay instanceof HTMLElement) || isOwnPatchElement(emptyOverlay)) continue;
+        if (emptyOverlay.getAttribute("data-agy-hidden-auth-backdrop") === "1") continue;
+        if (emptyOverlay.classList?.contains("settings-modal-backdrop")) continue;
+        if (emptyOverlay.querySelector?.(PROTECTED_UI_SEL)) continue;
+        if (!isElementVisibleForModal(emptyOverlay)) continue;
+        if ((emptyOverlay.textContent || "").trim() !== "") continue;
+        try {
+          const cs = window.getComputedStyle(emptyOverlay);
+          if (!cs || (cs.position !== "fixed" && cs.position !== "absolute")) continue;
+          const rect = emptyOverlay.getBoundingClientRect();
+          if (!rect || rect.width < (window.innerWidth || 0) * 0.8 || rect.height < (window.innerHeight || 0) * 0.8) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        hideAuthBackdrop(emptyOverlay);
+      }
+    }
 
     // 6. Clear stale inert / aria-hidden / pointer-events locks on the Settings modal and main workspace
     // when no blocking auth dialog is open (prevents blurry/frozen Settings when disabling an account).
@@ -24788,10 +24809,28 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     }
     if (shouldSuppressAuthOverlay && !hasVisibleModalDialog(document.body)) {
+      if (document.body?.style?.pointerEvents === "none") {
+        document.body.style.removeProperty("pointer-events");
+      }
+      if (document.documentElement?.style?.pointerEvents === "none") {
+        document.documentElement.style.removeProperty("pointer-events");
+      }
+      for (const rootId of ["root", "app"]) {
+        const rootEl = document.getElementById(rootId);
+        if (rootEl instanceof HTMLElement) clearStaleInertLock(rootEl);
+      }
+      for (const mainEl of document.querySelectorAll("main")) {
+        if (mainEl instanceof HTMLElement) clearStaleInertLock(mainEl);
+      }
       for (const locked of document.querySelectorAll('[inert], [data-base-ui-inert]')) {
         if (!(locked instanceof HTMLElement) || isOwnPatchElement(locked)) continue;
-        if (locked.querySelector?.(PROTECTED_UI_SEL) || locked.matches?.(PROTECTED_UI_SEL)) {
-          clearStaleInertLock(locked);
+        clearStaleInertLock(locked);
+      }
+      for (const prot of document.querySelectorAll(PROTECTED_UI_SEL)) {
+        let cur = prot;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          clearStaleInertLock(cur);
+          cur = cur.parentElement;
         }
       }
     }
@@ -28343,6 +28382,8 @@ html.agy-custom-theme-active .agy-btn-primary {
   ensureOnboardingStorageAccepted(null);
   runDomPass(true);
   initMultiMonitorAndTabStrip();
+  setTimeout(() => runDomPass(true), 200);
+  setTimeout(() => runDomPass(true), 1000);
   let tabAutocompleteHandle = null;
   if (window.__agyTabAutocomplete && typeof window.__agyTabAutocomplete.createTabAutocomplete === "function") {
     try {

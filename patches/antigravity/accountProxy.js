@@ -2480,6 +2480,20 @@ function getLsBinaryPath() {
     candidates.push(path.join(path.dirname(process.execPath), "resources", "bin", binName));
   } catch {}
   const home = getHome();
+  const pushHubServerCandidates = () => {
+    const hubBinRoot = path.join(home, ".antigravity-hub-server", "bin");
+    candidates.push(path.join(hubBinRoot, binName));
+    try {
+      const entries = fs
+        .readdirSync(hubBinRoot, { withFileTypes: true })
+        .filter((ent) => ent.isDirectory())
+        .map((ent) => ent.name)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" }));
+      for (const name of entries) {
+        candidates.push(path.join(hubBinRoot, name, binName));
+      }
+    } catch {}
+  };
   if (process.platform === "linux") {
     for (const root of [path.join(home, "Applications"), path.join(home, ".local", "share"), "/opt", "/usr/share", "/usr/lib"]) {
       try {
@@ -2490,6 +2504,7 @@ function getLsBinaryPath() {
         }
       } catch {}
     }
+    pushHubServerCandidates();
   } else if (process.platform === "darwin") {
     for (const root of ["/Applications", path.join(home, "Applications")]) {
       try {
@@ -2500,6 +2515,7 @@ function getLsBinaryPath() {
         }
       } catch {}
     }
+    pushHubServerCandidates();
   } else if (process.platform === "win32") {
     const localApp = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
     for (const root of [path.join(localApp, "Programs"), process.env.ProgramFiles || "C:\\Program Files"]) {
@@ -2511,6 +2527,7 @@ function getLsBinaryPath() {
         }
       } catch {}
     }
+    pushHubServerCandidates();
   }
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -7611,6 +7628,101 @@ class AccountProxyManager {
     return true;
   }
 
+  hasConfiguredExternalProvider() {
+    try {
+      const cfgDir = getAgenticConfigDir();
+      const nonEmptyData = (data) => {
+        if (!data || typeof data !== "object") return false;
+        if (Array.isArray(data)) return data.length > 0;
+        if (Array.isArray(data.accounts)) return data.accounts.length > 0;
+        if (Array.isArray(data.providers)) return data.providers.length > 0;
+        if (data.accounts && typeof data.accounts === "object") return Object.keys(data.accounts).length > 0;
+        if (data.tokens && typeof data.tokens === "object") return Object.keys(data.tokens).length > 0;
+        if (typeof data.accessToken === "string" && data.accessToken.trim()) return true;
+        if (typeof data.access_token === "string" && data.access_token.trim()) return true;
+        if (typeof data.refreshToken === "string" && data.refreshToken.trim()) return true;
+        if (typeof data.refresh_token === "string" && data.refresh_token.trim()) return true;
+        if (typeof data.apiKey === "string" && data.apiKey.trim()) return true;
+        if (typeof data.token === "string" && data.token.trim()) return true;
+        if (data.token && typeof data.token === "object" && Object.keys(data.token).length > 0) return true;
+        return false;
+      };
+      const files = [
+        "minimax-auth.json",
+        "minimax-accounts.json",
+        "opencode-accounts.json",
+        "aistudio-accounts.json",
+        "chatgpt-accounts.json",
+        "claude-providers.json",
+        "freebuff-accounts.json",
+        "tokenmaxxing-accounts.json",
+      ];
+      for (const fname of files) {
+        const fpath = path.join(cfgDir, fname);
+        if (!fs.existsSync(fpath)) continue;
+        const data = readJsonSafe(fpath, null);
+        if (nonEmptyData(data)) return true;
+      }
+      if (this.minimaxLoginManager) {
+        try {
+          const st = this.minimaxLoginManager.getStatus?.();
+          if (st?.authenticated || (Array.isArray(st?.accounts) && st.accounts.length > 0)) return true;
+        } catch {}
+      }
+      const pm = this.getAgenticConfig?.()?.personaMod;
+      if (pm && typeof pm === "object") {
+        if (pm.activeVariantId && String(pm.activeVariantId).trim()) return true;
+        if (pm.orchestratorVariantId && String(pm.orchestratorVariantId).trim()) return true;
+        if (pm.activeProvider && String(pm.activeProvider).trim()) return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  buildExternalFallbackAvailableModelsPayload(lockEnabled = true) {
+    const refModel = {
+      displayName: "Gemini Neon (Medium)",
+      supportsImages: true,
+      supportsThinking: true,
+      recommended: true,
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+      quotaInfo: { remainingFraction: 1 },
+      model: "MODEL_PLACEHOLDER_M533",
+      apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
+      modelProvider: "MODEL_PROVIDER_GOOGLE",
+    };
+    const orchBase = {
+      displayName: "Orchestrator (Neon)",
+      supportsImages: true,
+      supportsThinking: true,
+      recommended: true,
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+      quotaInfo: { remainingFraction: 1 },
+      apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
+      modelProvider: "MODEL_PROVIDER_GOOGLE",
+      supportsVideo: true,
+    };
+    let payload = {
+      models: {
+        "gemini-4-neon-medium": refModel,
+        "gemini-pro-orchestrator-neon": applyOrchestratorIconMetadata(orchBase, refModel),
+      },
+      defaultAgentModelId: "gemini-4-neon-medium",
+      agentModelSorts: [
+        {
+          displayName: "Recommended",
+          groups: [{ modelIds: ["gemini-4-neon-medium", "gemini-pro-orchestrator-neon"] }],
+        },
+      ],
+    };
+    if (lockEnabled) {
+      payload = applyNeonModelLockToAvailableModels(payload);
+    }
+    return payload;
+  }
+
   respondAccountUnavailable(req, res, debugMeta = null) {
     let pathname = "";
     try {
@@ -7657,6 +7769,18 @@ class AccountProxyManager {
           "Content-Length": String(buf.length),
           "X-Agy-Combined-Quota": "1",
           "X-Agy-Models-Cache": "fallback",
+        });
+        res.end(buf);
+        return;
+      }
+      if (this.hasConfiguredExternalProvider()) {
+        const fallbackPayload = this.buildExternalFallbackAvailableModelsPayload(lockEnabled);
+        const buf = Buffer.from(JSON.stringify(fallbackPayload), "utf8");
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "X-Agy-Combined-Quota": "1",
+          "X-Agy-Models-Cache": "external-fallback",
         });
         res.end(buf);
         return;
@@ -15561,6 +15685,25 @@ class AccountProxyManager {
             res.end(fallbackModels.payloadBuf);
             return;
           }
+          if (this.hasConfiguredExternalProvider()) {
+            const fallbackPayload = this.buildExternalFallbackAvailableModelsPayload(lockEnabled);
+            const fallbackBuf = Buffer.from(JSON.stringify(fallbackPayload), "utf8");
+            const timingHeader = formatAgyTimingHeader({
+              cache: "external-fallback",
+              total: Date.now() - availStartMs,
+              quota: freshResult?.timing?.quota,
+              hedge: freshResult?.timing?.hedge,
+            });
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(fallbackBuf.length),
+              "X-Agy-Combined-Quota": "1",
+              "X-Agy-Models-Cache": "external-fallback",
+              ...(timingHeader ? { "X-Agy-Timing": timingHeader } : {}),
+            });
+            res.end(fallbackBuf);
+            return;
+          }
         } catch {}
       }
     }
@@ -21010,6 +21153,7 @@ module.exports = {
   getClaudeDesktopQuotaSnapshot,
   getClaudeDesktopConfigDir,
   getClaudeAccountStateDir,
+  getLsBinaryPath,
   readClaudeDesktopConfigOAuth,
   readClaudeDesktopCookies,
   discoverClaudeDesktopCookiesSession,
