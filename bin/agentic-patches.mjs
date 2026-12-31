@@ -192,6 +192,18 @@ function signalRunningProxyReload() {
   if (!Number.isInteger(pid) || pid <= 1) {
     return { signaled: false, reason: "invalid_pid", proxyFile };
   }
+  if (meta?.daemon !== true) {
+    // Embedded non-daemon proxy runs inside Electron; SIGHUP kills the app.
+    return { signaled: false, reason: "embedded_non_daemon", pid, proxyFile };
+  }
+  if (process.platform === "linux") {
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      if (cmdline && !cmdline.includes("agy-account.mjs") && !cmdline.includes("agentic-patches")) {
+        return { signaled: false, reason: "not_proxy_daemon", pid, proxyFile };
+      }
+    } catch {}
+  }
   let alive = false;
   try {
     process.kill(pid, 0);

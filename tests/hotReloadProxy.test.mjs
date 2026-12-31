@@ -595,6 +595,8 @@ test("bin/agentic-patches.mjs apply --live-only wires plugin sync and SIGHUP pro
   const src = fs.readFileSync(CLI_PATH, "utf8");
   assert.ok(src.includes("sync-plugins.sh"), "apply must sync scripts/sync-plugins.sh when present");
   assert.ok(src.includes("proxy.json"), "apply must read agy-account proxy.json");
+  assert.ok(src.includes("meta?.daemon !== true"), "apply must not SIGHUP non-daemon embedded Electron proxy");
+  assert.ok(src.includes("embedded_non_daemon"), "apply must report embedded_non_daemon skip reason");
   assert.ok(src.includes('process.kill(pid, "SIGHUP")'), "apply must send non-fatal SIGHUP to live proxy PID");
 });
 

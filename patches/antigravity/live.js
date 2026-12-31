@@ -24634,6 +24634,32 @@ html.agy-custom-theme-active .agy-btn-primary {
         hideAuthBackdrop(modalBackdrop);
       }
     }
+    for (const blurEl of document.querySelectorAll('[class*="backdrop-blur"]')) {
+      if (!(blurEl instanceof HTMLElement) || isOwnPatchElement(blurEl)) continue;
+      if (blurEl.getAttribute("data-agy-hidden-auth-backdrop") === "1") continue;
+      if (blurEl.classList?.contains("settings-modal-backdrop")) continue;
+      if (blurEl.querySelector?.(PROTECTED_UI_SEL)) continue;
+      if (!isElementVisibleForModal(blurEl)) continue;
+      try {
+        const cs = window.getComputedStyle(blurEl);
+        if (!cs || (cs.position !== "fixed" && cs.position !== "absolute")) continue;
+        const bf = String(cs.backdropFilter || cs.webkitBackdropFilter || "");
+        if (!bf || bf === "none") continue;
+        const rect = blurEl.getBoundingClientRect();
+        if (!rect || rect.width < (window.innerWidth || 0) * 0.8 || rect.height < (window.innerHeight || 0) * 0.8) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (
+        (blurEl.textContent || "").trim() === "" &&
+        !hasVisibleModalDialog(blurEl, blurEl) &&
+        !hasVisibleModalDialog(blurEl.parentElement, blurEl)
+      ) {
+        hideAuthBackdrop(blurEl);
+      }
+    }
 
     // 6. Clear stale inert / aria-hidden / pointer-events locks on the Settings modal and main workspace
     // when no blocking auth dialog is open (prevents blurry/frozen Settings when disabling an account).

@@ -2085,6 +2085,18 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   -webkit-backdrop-filter: none !important;
 }
 
+[data-agy-hidden-auth-backdrop="1"],
+[data-testid="modal-backdrop"]:has(~ [data-modal-shell] [data-testid="post-onboarding-terms-body"]),
+[data-testid="modal-backdrop"]:has(~ * [data-testid="post-onboarding-terms-body"]),
+[data-testid="modal-backdrop"]:has(~ [data-modal-shell] [data-testid="post-onboarding-welcome-modal"]),
+[data-testid="modal-backdrop"]:has(~ * [data-testid="post-onboarding-welcome-modal"]),
+[data-testid="modal-backdrop"]:has(~ [data-modal-shell] [data-testid="nux-card"]),
+[data-testid="modal-backdrop"]:has(~ * [data-testid="nux-card"]),
+[data-testid="modal-backdrop"]:has(~ [data-agy-hidden-auth-overlay="1"]),
+[data-testid="modal-backdrop"]:has(~ * [data-agy-hidden-auth-overlay="1"]) {
+  display: none !important;
+}
+
 /* Never allow Settings modal or Accounts tab to become blurred or pointer-locked */
 [role="dialog"]:has(#agy-settings-accounts-view),
 [role="dialog"]:has(#agy-settings-tab-accounts) {
@@ -2570,8 +2582,8 @@ html.agy-bg-active.light [role="dialog"] .bg-background {
 }
 
 /* Frosted glass for outer modals, settings dialogs, and popups matching the left sidebar */
-html.agy-bg-active.agy-bg-glass [role="dialog"],
-html.agy-bg-active.agy-bg-glass [role="alertdialog"] {
+html.agy-bg-active.agy-bg-glass [role="dialog"]:not([data-agy-hidden-auth-overlay="1"]):not([data-closed]),
+html.agy-bg-active.agy-bg-glass [role="alertdialog"]:not([data-agy-hidden-auth-overlay="1"]):not([data-closed]) {
   background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 74%, transparent) !important;
   backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
   -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;

@@ -971,6 +971,8 @@ test("hasVisibleModalDialog excludes modal-backdrop self-matches and live.css hi
   assert.ok(LIVE_CSS.includes('[data-testid="modal-backdrop"]:has(~ * [data-testid="post-onboarding-terms-body"])'));
   assert.ok(LIVE_CSS.includes('[data-testid="modal-backdrop"]:has(~ * [data-testid="post-onboarding-welcome-modal"])'));
   assert.ok(LIVE_CSS.includes('[data-testid="modal-backdrop"]:has(~ * [data-testid="nux-card"])'));
+  assert.match(LIVE_CSS, /\[data-agy-hidden-auth-backdrop="1"\][\s\S]*?display:\s*none\s*!important/);
+  assert.match(suppressSrc, /\[class\*="backdrop-blur"\]/);
 });
 
 test("no invisible flyout bridge overlay, no native models in Kali picker, unified Gemini names, flyout mutual exclusion, AI Studio tool sanitization & Kali precedence", async () => {
