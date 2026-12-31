@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import dns from "node:dns";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Prefer IPv4 first across proxy outbound requests so IPv4-only tunnels avoid AAAA stalls.
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch {}
 
 const require = createRequire(import.meta.url);
 const { getManager, discoverProfiles } = require("./accountProxy.js");
@@ -246,16 +252,19 @@ async function runProxySubcommand(mgr, argv) {
   // Register signal handlers before ensureStarted() writes proxy.json so an early
   // SIGHUP or SIGTERM during hub startup never hits the default OS terminate action.
   let pendingShutdownOpts = null;
+  let pendingReload = false;
   let triggerShutdown = null;
+  let triggerReload = null;
   const onSig = () => {
     const opts = { gracefulDrainMs: 0, reason: "signal" };
     if (triggerShutdown) void triggerShutdown(opts);
     else pendingShutdownOpts = opts;
   };
+  // Reload account state and caches in-place on SIGHUP because the daemon runs
+  // unsupervised (detached and unref'd), so exiting on SIGHUP would leave it down.
   const onReloadSig = () => {
-    const opts = { gracefulDrainMs: drainTimeoutMs, reason: "SIGHUP" };
-    if (triggerShutdown) void triggerShutdown(opts);
-    else if (!pendingShutdownOpts) pendingShutdownOpts = opts;
+    if (triggerReload) triggerReload("SIGHUP");
+    else pendingReload = true;
   };
   process.on("SIGINT", onSig);
   process.on("SIGTERM", onSig);
@@ -289,6 +298,22 @@ async function runProxySubcommand(mgr, argv) {
   await new Promise((resolve) => {
     let shuttingDown = false;
     let watcher = null;
+    const reloadInPlace = (reason = "SIGHUP") => {
+      if (shuttingDown) return;
+      try {
+        mgr.loadProxyState?.();
+        mgr.invalidateResponseCaches?.();
+        mgr.invalidateAvailableModelsCache?.();
+        mgr.invalidateHolywispEnvsCache?.();
+        mgr.resetPersonaManagersIfReloaded?.();
+        mgr.emitStateChange?.(false);
+        console.error(`[agy-account] reloaded account state and config in-place (${reason})`);
+      } catch (err) {
+        try {
+          console.error(`[agy-account] in-place reload failed (${reason}): ${err?.message || err}`);
+        } catch {}
+      }
+    };
     const shutdown = async ({ gracefulDrainMs = 0, reason = "signal" } = {}) => {
       if (shuttingDown) return;
       shuttingDown = true;
@@ -313,9 +338,14 @@ async function runProxySubcommand(mgr, argv) {
       resolve();
     };
     triggerShutdown = shutdown;
+    triggerReload = reloadInPlace;
     if (pendingShutdownOpts) {
       void shutdown(pendingShutdownOpts);
       return;
+    }
+    if (pendingReload) {
+      pendingReload = false;
+      reloadInPlace("SIGHUP");
     }
     watcher = createHotReloadWatcher({
       files: resolveHotReloadWatchFiles(),

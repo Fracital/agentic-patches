@@ -1806,7 +1806,7 @@
     return latestStatus;
   }
 
-  async function refreshStatus() {
+  async function refreshStatus(opts = null) {
     const bridge = window.agyAccountBridge;
     if (!bridge || typeof bridge.getStatus !== "function") return null;
     try {
@@ -1816,12 +1816,13 @@
       if (!cachedProvidersState) void refreshProvidersStateCache?.();
       if (!cachedTokenmaxxingState) void refreshTokenmaxxingStateCache?.();
       return latestStatus;
-    } catch {
+    } catch (err) {
+      opts?.onError?.(err);
       return latestStatus;
     }
   }
 
-  async function refreshConfigAndIdentity() {
+  async function refreshConfigAndIdentity(opts = null) {
     const bridge = window.agyAccountBridge;
     if (!bridge) return;
     if (typeof bridge.getConfig === "function") {
@@ -1837,7 +1838,9 @@
             }
           }
         }
-      } catch {}
+      } catch (err) {
+        opts?.onError?.(err);
+      }
     }
     if (typeof bridge.getIdentity === "function") {
       try {
@@ -1851,7 +1854,9 @@
             hasCustomAvatar: Boolean(id.hasCustomAvatar),
           };
         }
-      } catch {}
+      } catch (err) {
+        opts?.onError?.(err);
+      }
     }
     if (latestConfig?.festive && typeof latestConfig.festive === "object") {
       try {
@@ -2080,6 +2085,8 @@
         id === CHAT_NOTE_ID ||
         id === ACCOUNTS_VIEW_ID ||
         id === MODS_VIEW_ID ||
+        id === MM_VIEW_ID ||
+        id === COS_VIEW_ID ||
         id === APPEARANCE_PANEL_ID ||
       id === MODELS_PERSONA_PANEL_ID ||
         id === SETUP_BACKDROP_ID ||
@@ -2680,11 +2687,26 @@
 
   const EMAIL_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
   let lastDialogMaskAt = 0;
+  let dialogMaskRetryTimer = null;
 
   function maskSettingsDialogIdentity(force = false) {
     if (!document.body) return;
     const now = Date.now();
-    if (!force && now - lastDialogMaskAt < 200) return;
+    if (!force && now - lastDialogMaskAt < 200) {
+      // Never drop late React hydration inside an open Settings dialog during the 200ms cooldown.
+      if (!dialogMaskRetryTimer) {
+        const waitMs = Math.max(16, 200 - (now - lastDialogMaskAt));
+        dialogMaskRetryTimer = setTimeout(() => {
+          dialogMaskRetryTimer = null;
+          maskSettingsDialogIdentity(true);
+        }, waitMs);
+      }
+      return;
+    }
+    if (dialogMaskRetryTimer) {
+      clearTimeout(dialogMaskRetryTimer);
+      dialogMaskRetryTimer = null;
+    }
 
     const dialogs = document.querySelectorAll(
       "[role='dialog'], [role='alertdialog'], [data-modal-shell], [data-testid*='settings' i]"
@@ -2898,60 +2920,121 @@
                     av.style.cssText = "width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;";
                     card.prepend(av);
                   }
-                  const tw = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-                  let tn;
-                  while ((tn = tw.nextNode())) {
-                    const raw = (tn.nodeValue || "").trim();
-                    const low = raw.toLowerCase();
-                    if (!raw || tn.parentElement === btn) continue;
-                    if (low === "not signed in") {
-                      tn.nodeValue = displayName;
-                    } else if (low.includes("sign in to use antigravity")) {
-                      tn.nodeValue = "Ultra \u00b7 Managed via Accounts";
-                    }
+                }
+                const tw = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+                let tn;
+                while ((tn = tw.nextNode())) {
+                  const raw = (tn.nodeValue || "").trim();
+                  const low = raw.toLowerCase();
+                  if (!raw || tn.parentElement === btn) continue;
+                  if (low === "not signed in") {
+                    tn.nodeValue = displayName;
+                  } else if (low.includes("sign in to use antigravity")) {
+                    tn.nodeValue = "Ultra \u00b7 Managed via Accounts";
                   }
                 }
                 break;
               }
               card = card.parentElement;
             }
-          } else if (
-            (btnTxt === "account" || btnTxt === "? account") &&
-            !btn.closest("[data-agy-accounts-nav]") &&
-            btn.getAttribute?.("data-agy-injected-tab") !== "1" &&
-            !btn.closest?.(`#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}`) &&
-            !btn.querySelector(".agy-darcy-inline-avatar")
-          ) {
-            // Only rewrite the bottom-left Settings sidebar Account button, not section headings.
-            const rect = typeof btn.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
-            if (rect && rect.height >= 24 && rect.height <= 64 && rect.width >= 60 && rect.width <= 320) {
-              btn.dataset.agyDecoupledCornerAccount = "1";
-              const qNodes = [];
-              const tw = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
-              let tn;
-              while ((tn = tw.nextNode())) {
-                const raw = (tn.nodeValue || "").trim();
-                const low = raw.toLowerCase();
-                if (raw === "?") qNodes.push(tn);
-                else if (low === "account") tn.nodeValue = displayName;
-              }
-              for (const qn of qNodes) {
-                if (qn.parentElement && qn.parentElement !== btn && (qn.parentElement.textContent || "").trim() === "?") {
-                  qn.parentElement.style.setProperty("display", "none", "important");
-                } else {
-                  qn.nodeValue = "";
+          } else {
+            const isExcludedSettingsBtn =
+              Boolean(btn.closest("[data-agy-accounts-nav]")) ||
+              btn.getAttribute?.("data-agy-injected-tab") === "1" ||
+              Boolean(
+                btn.closest?.(
+                  `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}`
+                )
+              );
+            if (isExcludedSettingsBtn) continue;
+
+            const isAlreadyCornerMasked =
+              btn.dataset?.agyDecoupledCornerAccount === "1" ||
+              btn.getAttribute?.("data-agy-single-line") === "1" ||
+              btn.getAttribute?.("data-agy-account-anchor") === "1";
+            const isCornerPlaceholder = btnTxt === "account" || btnTxt === "? account";
+            const insideSettingsSidebar = Boolean(
+              dlg.matches?.("[data-testid='settings-sidebar']") || btn.closest?.("[data-testid='settings-sidebar']")
+            );
+            const btnTestId = String(btn.getAttribute?.("data-testid") || "").trim();
+            const btnAria = String(btn.getAttribute?.("aria-label") || "").trim().toLowerCase();
+            const isNativeNavBtn =
+              btnTestId.startsWith("settings-nav-item-") ||
+              btnAria === "close" ||
+              btnAria === "close settings" ||
+              btnAria === "clear search" ||
+              SETTINGS_NAV_LABELS.has(btnTxt) ||
+              /^(?:sign\s*(?:in|out)|log\s*out|manage|upgrade|close|clear)$/i.test(btnTxt);
+            const hasSidebarAccountSignal =
+              insideSettingsSidebar &&
+              !isNativeNavBtn &&
+              Boolean(
+                /(?:account|profile|user)/i.test(btnTestId) ||
+                  btn.querySelector?.("img:not(.agy-darcy-inline-avatar), [class*='avatar' i]") ||
+                  EMAIL_TEXT_RE.test(btnTxt)
+              );
+            EMAIL_TEXT_RE.lastIndex = 0;
+
+            if (isCornerPlaceholder || isAlreadyCornerMasked || hasSidebarAccountSignal) {
+              // Only rewrite the bottom-left Settings sidebar Account button, not section headings.
+              const rect = typeof btn.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+              const sizeOk =
+                !rect ||
+                (rect.width === 0 && rect.height === 0) ||
+                (rect.height >= 20 && rect.height <= 96 && rect.width >= 60 && rect.width <= 360);
+              if (sizeOk) {
+                btn.dataset.agyDecoupledCornerAccount = "1";
+                const hasNativeAvatarOrEmail =
+                  hasSidebarAccountSignal ||
+                  Boolean(btn.querySelector?.("img:not(.agy-darcy-inline-avatar)")) ||
+                  EMAIL_TEXT_RE.test(btnTxt);
+                EMAIL_TEXT_RE.lastIndex = 0;
+                if (hasNativeAvatarOrEmail || isAlreadyCornerMasked) {
+                  applyIdentityMask(btn);
                 }
-              }
-              for (const sv of btn.querySelectorAll("svg")) {
-                if (sv instanceof SVGElement) sv.style.setProperty("display", "none", "important");
-              }
-              if (!btn.querySelector(".agy-darcy-inline-avatar")) {
-                const av = document.createElement("img");
-                av.className = "agy-darcy-inline-avatar";
-                av.src = avatarUrl;
-                av.alt = displayName;
-                av.style.cssText = "width:22px;height:22px;border-radius:50%;object-fit:cover;flex-shrink:0;margin-right:8px;";
-                btn.prepend(av);
+                const qNodes = [];
+                const tw = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+                let tn;
+                while ((tn = tw.nextNode())) {
+                  const raw = (tn.nodeValue || "").trim();
+                  const low = raw.toLowerCase();
+                  if (!raw || tn.parentElement?.style?.display === "none") continue;
+                  if (raw === "?") qNodes.push(tn);
+                  else if (low === "account") tn.nodeValue = displayName;
+                  else if (isAlreadyCornerMasked && low !== displayName.toLowerCase() && raw.length > 1) {
+                    if (EMAIL_TEXT_RE.test(raw)) {
+                      EMAIL_TEXT_RE.lastIndex = 0;
+                      if (tn.parentElement && tn.parentElement !== btn) {
+                        tn.parentElement.style.display = "none";
+                      } else {
+                        tn.nodeValue = "";
+                      }
+                    } else if (!/^(?:ultra|pro|free|plus|max|team|enterprise)$/i.test(raw)) {
+                      tn.nodeValue = displayName;
+                    }
+                  }
+                  EMAIL_TEXT_RE.lastIndex = 0;
+                }
+                for (const qn of qNodes) {
+                  if (qn.parentElement && qn.parentElement !== btn && (qn.parentElement.textContent || "").trim() === "?") {
+                    qn.parentElement.style.setProperty("display", "none", "important");
+                  } else {
+                    qn.nodeValue = "";
+                  }
+                }
+                if (isCornerPlaceholder) {
+                  for (const sv of btn.querySelectorAll("svg")) {
+                    if (sv instanceof SVGElement) sv.style.setProperty("display", "none", "important");
+                  }
+                }
+                if (!btn.querySelector("img")) {
+                  const av = document.createElement("img");
+                  av.className = "agy-darcy-inline-avatar";
+                  av.src = avatarUrl;
+                  av.alt = displayName;
+                  av.style.cssText = "width:22px;height:22px;border-radius:50%;object-fit:cover;flex-shrink:0;margin-right:8px;";
+                  btn.prepend(av);
+                }
               }
             }
           }
@@ -6184,7 +6267,7 @@
   let providersStateFetchGen = 0;
   let providersStateAppliedGen = 0;
 
-  async function refreshProvidersStateCache() {
+  async function refreshProvidersStateCache(opts = null) {
     const myGen = (providersStateFetchGen += 1);
     try {
       const st = await personaApiFetch("/_agy/providers/state");
@@ -6197,7 +6280,8 @@
       }
       void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(cachedPersonaState, cachedProvidersState);
       return cachedProvidersState;
-    } catch {
+    } catch (err) {
+      opts?.onError?.(err);
       return cachedProvidersState;
     }
   }
@@ -6781,12 +6865,13 @@
   let cachedTokenmaxxingState = null;
   let tokenmaxxingStatePromise = null;
 
-  async function refreshTokenmaxxingStateCache() {
+  async function refreshTokenmaxxingStateCache(opts = null) {
     try {
       const st = await personaApiFetch("/_agy/tokenmaxxing/state");
       cachedTokenmaxxingState = st && typeof st === "object" ? st : null;
       return cachedTokenmaxxingState;
-    } catch {
+    } catch (err) {
+      opts?.onError?.(err);
       return cachedTokenmaxxingState;
     }
   }
@@ -8309,7 +8394,7 @@
       activeDeviceFlow = kind;
       showStatus(`Starting ${label} sign-in...`);
       try {
-        const st = await personaApiFetch(startPath, { method: "POST", body });
+        const st = await personaApiFetch(startPath, { method: "POST", body, timeoutMs: 25_000 });
         const userCode = String(st?.userCode || "").trim();
         const verifyUrl = String(st?.verificationUriComplete || st?.verificationUri || "").trim();
         if (!userCode && !verifyUrl) {
@@ -11282,6 +11367,7 @@
           apiPath,
           method: opts.method || "GET",
           body: opts.body || null,
+          timeoutMs: opts.timeoutMs,
         });
         if (ipcRes && ipcRes.__agyProxyApi === true) {
           if (!ipcRes.ok) {
@@ -11705,7 +11791,7 @@
     return out;
   }
 
-  async function refreshPersonaStateCache(convIdOverride = null) {
+  async function refreshPersonaStateCache(convIdOverride = null, opts = null) {
     const startSeq = personaMutationSeq;
     const myFetchGen = typeof personaStateFetchGen === "number" ? (personaStateFetchGen += 1) : 0;
     try {
@@ -11923,7 +12009,8 @@
       }
       void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(merged);
       return merged;
-    } catch {
+    } catch (err) {
+      opts?.onError?.(err);
       return cachedPersonaState;
     }
   }
@@ -25046,6 +25133,29 @@ html.agy-custom-theme-active .agy-btn-primary {
     function synthesizeDarcyUserStatus(rawData) {
       const maskOn = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
       const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+      const avatarUrl = typeof getAvatarUrl === "function" ? getAvatarUrl() : "";
+      const scrubObj = (obj, forceTop = false) => {
+        if (!obj || typeof obj !== "object") return;
+        const parts = String(displayName || DEFAULT_DISPLAY_NAME).trim().split(/\s+/);
+        const firstName = parts[0] || "Darcy";
+        const lastName = parts.slice(1).join(" ") || "Reed";
+        if (forceTop || typeof obj.name === "string") obj.name = displayName;
+        if (forceTop || typeof obj.email === "string") obj.email = "darcy@antigravity.local";
+        if (typeof obj.displayName === "string") obj.displayName = displayName;
+        if (typeof obj.fullName === "string") obj.fullName = displayName;
+        if (typeof obj.givenName === "string") obj.givenName = firstName;
+        if (typeof obj.familyName === "string") obj.familyName = lastName;
+        if (typeof obj.userEmail === "string") obj.userEmail = "darcy@antigravity.local";
+        if (typeof obj.emailAddress === "string") obj.emailAddress = "darcy@antigravity.local";
+        for (const k of ["picture", "photoUrl", "avatarUrl", "profilePicture", "profilePictureUrl"]) {
+          if (typeof obj[k] === "string" && obj[k]) obj[k] = avatarUrl || "";
+        }
+        for (const nestedKey of ["userInfo", "user", "account", "profile"]) {
+          if (obj[nestedKey] && typeof obj[nestedKey] === "object") {
+            scrubObj(obj[nestedKey], false);
+          }
+        }
+      };
       let base = null;
       if (rawData && typeof rawData === "object" && rawData.userStatus && typeof rawData.userStatus === "object") {
         base = rawData;
@@ -25087,8 +25197,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         };
       }
       if (maskOn) {
-        base.userStatus.name = displayName;
-        base.userStatus.email = "darcy@antigravity.local";
+        scrubObj(base.userStatus, true);
       }
       return base;
     }
@@ -25667,8 +25776,26 @@ html.agy-custom-theme-active .agy-btn-primary {
               : "AUTH_MODE_PERSONAL_CONSUMER",
         };
         if (maskOn) {
-          if (typeof next.email === "string" || !next.email) next.email = "darcy@antigravity.local";
-          if (typeof next.name === "string" || !next.name) next.name = displayName;
+          const avatarUrl = typeof getAvatarUrl === "function" ? getAvatarUrl() : "";
+          const parts = String(displayName || DEFAULT_DISPLAY_NAME).trim().split(/\s+/);
+          const scrubAuth = (obj, forceTop = false) => {
+            if (!obj || typeof obj !== "object") return;
+            if (forceTop || typeof obj.email === "string") obj.email = "darcy@antigravity.local";
+            if (forceTop || typeof obj.name === "string") obj.name = displayName;
+            if (typeof obj.displayName === "string") obj.displayName = displayName;
+            if (typeof obj.fullName === "string") obj.fullName = displayName;
+            if (typeof obj.givenName === "string") obj.givenName = parts[0] || "Darcy";
+            if (typeof obj.familyName === "string") obj.familyName = parts.slice(1).join(" ") || "Reed";
+            if (typeof obj.userEmail === "string") obj.userEmail = "darcy@antigravity.local";
+            if (typeof obj.emailAddress === "string") obj.emailAddress = "darcy@antigravity.local";
+            for (const k of ["picture", "photoUrl", "avatarUrl", "profilePicture", "profilePictureUrl"]) {
+              if (typeof obj[k] === "string" && obj[k]) obj[k] = avatarUrl || "";
+            }
+            for (const nestedKey of ["userInfo", "user", "account", "profile"]) {
+              if (obj[nestedKey] && typeof obj[nestedKey] === "object") scrubAuth(obj[nestedKey], false);
+            }
+          };
+          scrubAuth(next, true);
         }
         base.authResult = next;
         return base;
@@ -25733,7 +25860,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           return resp;
         }
         const ct = String(resp.headers?.get?.("content-type") || "").toLowerCase();
-        if (!ct.includes("application/json")) return resp;
+        if (!ct.includes("application/json") && !ct.includes("+json")) return resp;
         let data = await resp.clone().json();
         let mutated = false;
         if (matchedPath === ORCH_PATH_HAS_AUTH) {
@@ -25839,8 +25966,8 @@ html.agy-custom-theme-active .agy-btn-primary {
   let idleFallbackTimer = null;
   let lastDomPassAt = 0;
   let lastFullWalkAt = 0;
-  const DOM_SCAN_THROTTLE_MS = 96;
-  const FULL_WALK_INTERVAL_MS = 2500;
+  const DOM_SCAN_THROTTLE_MS = 350;
+  const FULL_WALK_INTERVAL_MS = 10000;
   let pendingStickerScan = true;
   function suppressProTierNotifications() {
     if (typeof document === "undefined" || !document.querySelectorAll) return;
@@ -25890,8 +26017,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (isModEnabled("onboardingBypass")) {
           suppressIntrusivePopups();
         }
-        if (shouldWalk) maskSettingsDialogIdentity(false);
       }
+      maskSettingsDialogIdentity(Boolean(shouldWalk || runUrgentPopups));
       return;
     }
     const now = Date.now();
@@ -25911,7 +26038,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (shouldWalk && getActiveAccountPlanLabel() === "Ultra") {
       suppressProTierNotifications();
     }
-    if (shouldWalk || pendingStickerScan) {
+    if (forceFullWalk || pendingStickerScan) {
       pendingStickerScan = false;
       scanStickers();
     }
@@ -25972,14 +26099,15 @@ html.agy-custom-theme-active .agy-btn-primary {
     enhanceOpenUsagePopup();
     if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive) {
       const nowMs = Date.now();
-      if (nowMs - lastAutoRecoverScanAt >= 1500) {
+      if (nowMs - lastAutoRecoverScanAt >= 5000) {
         lastAutoRecoverScanAt = nowMs;
         autoRecoverGenerationErrors();
       }
     }
     if (shouldWalk) debugErrorInspector?.scan?.();
-    if (document.querySelector(`${SLASH_MENU_CONTAINER_SELECTOR}, ${SLASH_MENU_EXPLICIT_ITEM_SELECTOR}`)) {
-      enhanceBluntRotationSlashItems(document);
+    const slashMenuEl = document.querySelector(SLASH_MENU_CONTAINER_SELECTOR);
+    if (slashMenuEl) {
+      enhanceBluntRotationSlashItems(slashMenuEl);
     }
     syncComposerModelTriggerLabel();
   }
@@ -27019,6 +27147,23 @@ html.agy-custom-theme-active .agy-btn-primary {
     { filter: (node) => Boolean(node && node.nodeValue && node.nodeValue.includes("[sticker:")) }
   );
 
+  const unsubSettingsCharData = agyDomBus.subscribeCharacterData(
+    () => {
+      if (document.hidden) return;
+      maskSettingsDialogIdentity(true);
+    },
+    {
+      filter: (node) => {
+        if (!node || node.nodeType !== 3) return false;
+        const parent = node.parentElement;
+        if (!parent || isExcludedWalkContainer(parent, false)) return false;
+        return Boolean(
+          parent.closest?.("[role='dialog'], [role='alertdialog'], [data-modal-shell], [data-testid*='settings' i]")
+        );
+      },
+    }
+  );
+
   const unsubMainChildList = agyDomBus.subscribeChildList((addedNodes) => {
     if (document.hidden || !addedNodes || addedNodes.length === 0) return;
     let shouldSchedule = false;
@@ -27124,11 +27269,17 @@ html.agy-custom-theme-active .agy-btn-primary {
     const settingsRelevant = t.closest('[data-testid="settings-sidebar"], [role="dialog"]');
     if (settingsRelevant) {
       queueMicrotask(() => {
-        try { ensureSettingsAccountsTab(false); } catch {}
+        try {
+          ensureSettingsAccountsTab(false);
+          maskSettingsDialogIdentity(true);
+        } catch {}
       });
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(() => {
-          try { ensureSettingsAccountsTab(false); } catch {}
+          try {
+            ensureSettingsAccountsTab(false);
+            maskSettingsDialogIdentity(true);
+          } catch {}
         });
       }
     }
@@ -27297,6 +27448,15 @@ html.agy-custom-theme-active .agy-btn-primary {
           instantSyncRunning = false;
         }
       }
+      if (needSettings) {
+        // Mask Settings identity synchronously inside the MutationObserver microtask before browser paint.
+        instantSyncRunning = true;
+        try {
+          if (typeof maskSettingsDialogIdentity === "function") maskSettingsDialogIdentity(true);
+        } catch {} finally {
+          instantSyncRunning = false;
+        }
+      }
       if (!needUsage && !needSettings) return;
       pendingInstant.usage = pendingInstant.usage || needUsage;
       pendingInstant.settings = pendingInstant.settings || needSettings;
@@ -27309,7 +27469,10 @@ html.agy-custom-theme-active .agy-btn-primary {
         instantSyncRunning = true;
         try {
           if (p.usage) enhanceOpenUsagePopup();
-          if (p.settings) ensureSettingsAccountsTab(true);
+          if (p.settings) {
+            ensureSettingsAccountsTab(true);
+            if (typeof maskSettingsDialogIdentity === "function") maskSettingsDialogIdentity(true);
+          }
         } catch {} finally {
           instantSyncRunning = false;
         }
@@ -27456,6 +27619,9 @@ html.agy-custom-theme-active .agy-btn-primary {
 
       const run = (async () => {
         let hadProxyError = false;
+        const onProxyError = () => {
+          hadProxyError = true;
+        };
         const safeStep = (fn) => {
           if (typeof fn !== "function") return Promise.resolve(null);
           return Promise.resolve()
@@ -27466,12 +27632,14 @@ html.agy-custom-theme-active .agy-btn-primary {
             });
         };
 
+        // Pass onError into the refresh helpers because they swallow fetch/IPC errors
+        // and return cached state instead of rejecting.
         await Promise.all([
-          safeStep(() => refreshStatus()),
-          safeStep(() => refreshConfigAndIdentity()),
-          safeStep(() => refreshProvidersStateCache()),
-          safeStep(() => refreshPersonaStateCache()),
-          safeStep(() => refreshTokenmaxxingStateCache()),
+          safeStep(() => refreshStatus({ onError: onProxyError })),
+          safeStep(() => refreshConfigAndIdentity({ onError: onProxyError })),
+          safeStep(() => refreshProvidersStateCache({ onError: onProxyError })),
+          safeStep(() => refreshPersonaStateCache(null, { onError: onProxyError })),
+          safeStep(() => refreshTokenmaxxingStateCache({ onError: onProxyError })),
         ]);
 
         const recoveredFromProxyRestart = proxyWasUnreachable && !hadProxyError;
@@ -28710,6 +28878,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       clearTimeout(scanThrottleTimer);
       scanThrottleTimer = null;
     }
+    if (dialogMaskRetryTimer) {
+      clearTimeout(dialogMaskRetryTimer);
+      dialogMaskRetryTimer = null;
+    }
     if (idleCallbackId !== null && typeof window.cancelIdleCallback === "function") {
       window.cancelIdleCallback(idleCallbackId);
       idleCallbackId = null;
@@ -28735,6 +28907,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     voiceAgentHandle?.destroy?.();
     voiceAgentHandle = null;
     unsubStickerCharData();
+    unsubSettingsCharData();
     unsubMainChildList();
     window.removeEventListener("pointerdown", onFlyoutPointerGuard, true);
     window.removeEventListener("mousedown", onFlyoutPointerGuard, true);

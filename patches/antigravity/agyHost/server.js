@@ -177,6 +177,7 @@ function proxyToDaemon(req, res, daemon, options) {
     }
   );
   upstream.on("error", (err) => {
+    if (options?.onError) options.onError(err);
     if (res.headersSent) {
       res.destroy();
       return;
@@ -184,7 +185,6 @@ function proxyToDaemon(req, res, daemon, options) {
     sendJson(res, 502, { error: "upstream_unreachable", detail: String(err?.message || err) });
   });
   req.pipe(upstream);
-  if (options?.onError) options.onError(err);
 }
 
 /**
