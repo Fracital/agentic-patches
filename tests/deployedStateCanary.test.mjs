@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -149,5 +150,37 @@ test("deployed MAIN and REF patch directories contain no leftover .bak backup fi
   for (const dir of dirs) {
     const backups = fs.readdirSync(dir).filter((name) => name.endsWith(".bak") || name.includes(".bak-"));
     assert.deepEqual(backups, [], `${dir} contains leftover backup files: ${backups.join(", ")}`);
+  }
+});
+
+test("deployed MAIN and REF shared owned runtime files match repo HEAD byte-for-byte", () => {
+  const dirs = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch"),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch-antigravity-ref"),
+  ].filter((p) => p && fs.existsSync(p));
+
+  if (dirs.length === 0) return;
+
+  const ownedFiles = [
+    "tabStrip.js",
+    "askUserQuestion.js",
+    "liveJsSelfHeal.js",
+    "noSpawnGuard.js",
+    "learningLoop.js",
+    "systemPromptPreamble.js",
+  ];
+
+  const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex").toUpperCase();
+
+  for (const dir of dirs) {
+    for (const name of ownedFiles) {
+      const repoFile = path.join(REPO_ROOT, "patches/antigravity", name);
+      const deployedFile = path.join(dir, name);
+      assert.ok(fs.existsSync(deployedFile), `missing deployed owned file: ${deployedFile}`);
+      assert.equal(sha256(deployedFile), sha256(repoFile), `SHA-256 drift for ${deployedFile} vs ${repoFile}`);
+    }
+    const live = fs.readFileSync(path.join(dir, "live.js"), "utf8");
+    assert.equal(countStr(live, 'const STORAGE_KEY = "agy.tabStrip.v1";'), 1, `${dir}/live.js must contain exactly 1 tabStrip copy`);
+    assert.equal(countStr(live, "window.__agyAskUserQuestion ="), 1, `${dir}/live.js must contain exactly 1 askUserQuestion copy`);
   }
 });
