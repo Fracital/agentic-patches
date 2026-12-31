@@ -166,35 +166,74 @@ function selfHealLiveJs(patchDir) {
   }
 }
 
-let boundedTimerHandle = null;
+let activeWatcher = null;
+let activeDebounceTimer = null;
+const WATCH_TARGETS = new Set(["live.js", "tabstrip.js", "askuserquestion.js"]);
 
-// Strategy (c): bounded in-process re-check timer so a late startup port-stamp writer cannot leave live.js reverted.
-function startBoundedSelfHealTimer(patchDir, opts = {}) {
-  const intervalMs = Number(opts.intervalMs) > 0 ? Number(opts.intervalMs) : 5000;
-  const maxChecks = Number(opts.maxChecks) > 0 ? Number(opts.maxChecks) : 6;
-  if (boundedTimerHandle) {
-    clearInterval(boundedTimerHandle);
-    boundedTimerHandle = null;
+function stopSessionSelfHealWatcher() {
+  if (activeDebounceTimer) {
+    clearTimeout(activeDebounceTimer);
+    activeDebounceTimer = null;
   }
-  let checks = 0;
-  boundedTimerHandle = setInterval(() => {
-    checks += 1;
+  if (activeWatcher) {
     try {
-      selfHealLiveJs(patchDir);
+      activeWatcher.close();
     } catch {}
-    if (checks >= maxChecks && boundedTimerHandle) {
-      clearInterval(boundedTimerHandle);
-      boundedTimerHandle = null;
-    }
-  }, intervalMs);
-  if (typeof boundedTimerHandle.unref === "function") {
-    boundedTimerHandle.unref();
+    activeWatcher = null;
   }
-  return { started: true, intervalMs, maxChecks };
+}
+
+// Session-long debounced fs.watch repair so late rebuilds are corrected automatically
+// without spawning external processes or rewriting clean files.
+function startSessionSelfHealWatcher(patchDir, opts = {}) {
+  const dir = path.resolve(String(patchDir || __dirname));
+  const debounceMs = Number(opts.debounceMs) > 0 ? Number(opts.debounceMs) : 150;
+  const maxRepairsPerBurst = Number(opts.maxRepairsPerBurst) > 0 ? Number(opts.maxRepairsPerBurst) : 3;
+  stopSessionSelfHealWatcher();
+  if (!fs.existsSync(dir)) return { started: false, reason: "dir-missing", mode: "none" };
+
+  let burstRepairs = 0;
+  let burstResetTimer = null;
+  const trigger = () => {
+    if (activeDebounceTimer) clearTimeout(activeDebounceTimer);
+    activeDebounceTimer = setTimeout(() => {
+      activeDebounceTimer = null;
+      if (burstRepairs >= maxRepairsPerBurst) return;
+      const res = selfHealLiveJs(dir);
+      if (res && res.repaired) {
+        burstRepairs += 1;
+        if (typeof opts.onRepair === "function") {
+          try { opts.onRepair(res); } catch {}
+        }
+      }
+      if (burstResetTimer) clearTimeout(burstResetTimer);
+      burstResetTimer = setTimeout(() => { burstRepairs = 0; }, Math.max(1000, debounceMs * 10));
+      if (typeof burstResetTimer.unref === "function") burstResetTimer.unref();
+    }, debounceMs);
+    if (typeof activeDebounceTimer.unref === "function") activeDebounceTimer.unref();
+  };
+
+  try {
+    activeWatcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
+      const name = String(filename || "").toLowerCase();
+      if (!name || WATCH_TARGETS.has(name)) trigger();
+    });
+    if (typeof activeWatcher.unref === "function") activeWatcher.unref();
+    return { started: true, mode: "fs.watch", debounceMs, maxRepairsPerBurst, close: stopSessionSelfHealWatcher };
+  } catch (err) {
+    return { started: false, mode: "error", error: err?.message || String(err) };
+  }
+}
+
+// Legacy alias kept for compatibility.
+function startBoundedSelfHealTimer(patchDir, opts = {}) {
+  return startSessionSelfHealWatcher(patchDir, opts);
 }
 
 module.exports = {
   selfHealLiveJs,
+  startSessionSelfHealWatcher,
+  stopSessionSelfHealWatcher,
   startBoundedSelfHealTimer,
   hasValidTabStripMarkers,
   hasValidAskUserMarkers,

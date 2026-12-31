@@ -81,6 +81,37 @@ test("liveJsSelfHeal.js is registered in index.mjs RUNTIME_ASSETS", () => {
   assert.ok(idx.includes('"liveJsSelfHeal.js"'), "liveJsSelfHeal.js must be in RUNTIME_ASSETS");
 });
 
+test("startSessionSelfHealWatcher repairs a late stale overwrite and preserves the port stamp", async () => {
+  const { startSessionSelfHealWatcher, stopSessionSelfHealWatcher } = require(path.join(REPO_ROOT, "patches/antigravity/liveJsSelfHeal.js"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-watch-heal-test-"));
+  try {
+    fs.copyFileSync(path.join(REPO_ROOT, "patches/antigravity/tabStrip.js"), path.join(tmpDir, "tabStrip.js"));
+    fs.copyFileSync(path.join(REPO_ROOT, "patches/antigravity/askUserQuestion.js"), path.join(tmpDir, "askUserQuestion.js"));
+    const livePath = path.join(tmpDir, "live.js");
+    // Start with a clean file so watcher startup is a no-op.
+    fs.writeFileSync(livePath, fs.readFileSync(path.join(tmpDir, "tabStrip.js"), "utf8") + "\n;\n" + fs.readFileSync(path.join(tmpDir, "askUserQuestion.js"), "utf8"), "utf8");
+
+    const started = startSessionSelfHealWatcher(tmpDir, { debounceMs: 40 });
+    assert.equal(started.started, true);
+    assert.equal(started.mode, "fs.watch");
+
+    // Simulate a late parallel-lane rebuild overwriting live.js with a stale bundle + new port.
+    fs.writeFileSync(livePath, "/* agy-model-switcher-fix-v1 */\nwindow.__agyDiscoveredProxyPort = 58888;\n", "utf8");
+    await new Promise((r) => setTimeout(r, 250));
+
+    const repaired = fs.readFileSync(livePath, "utf8");
+    assert.equal(countStr(repaired, 'const STORAGE_KEY = "agy.tabStrip.v1";'), 1);
+    assert.ok(repaired.includes("NON_PINNED_SECTION_HEADINGS"));
+    assert.equal(countStr(repaired, "window.__agyAskUserQuestion ="), 1);
+    assert.ok(repaired.includes("fullQuestion"));
+    assert.ok(repaired.includes("Submit answer"));
+    assert.ok(repaired.includes("window.__agyDiscoveredProxyPort = 58888;"));
+  } finally {
+    stopSessionSelfHealWatcher();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("deployed MAIN and REF live.js bundles retain both tabStrip and ask_user fixes without stale duplicates", () => {
   const targets = [
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "antigravity-patch", "live.js"),
