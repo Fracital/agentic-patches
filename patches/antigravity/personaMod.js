@@ -2,6 +2,8 @@
 
 const crypto = require("crypto");
 const fs = require("fs");
+const http = require("http");
+const https = require("https");
 const os = require("os");
 const path = require("path");
 const zlib = require("zlib");
@@ -3155,21 +3157,113 @@ function parseOAuthTokenGrant(body, previousRefreshToken, nowMs = Date.now()) {
   };
 }
 
+const MINIMAX_OAUTH_TIMEOUT_MS = 20_000;
+
+function postOAuthFormNative(endpoint, encodedBody, timeoutMs = MINIMAX_OAUTH_TIMEOUT_MS, family = 4) {
+  return new Promise((resolve, reject) => {
+    let urlObj;
+    try {
+      urlObj = new URL(endpoint);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const isHttps = urlObj.protocol === "https:";
+    const transport = isHttps ? https : http;
+    const payload = Buffer.from(encodedBody, "utf8");
+    const reqOpts = {
+      protocol: urlObj.protocol,
+      hostname: urlObj.hostname,
+      port: urlObj.port ? Number(urlObj.port) : isHttps ? 443 : 80,
+      path: `${urlObj.pathname}${urlObj.search}`,
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Content-Length": String(payload.length),
+      },
+      timeout: timeoutMs,
+      autoSelectFamily: false,
+    };
+    if (family === 4 || family === 6) {
+      reqOpts.family = family;
+    }
+
+    let settled = false;
+    const finish = (err, res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      if (err) reject(err);
+      else resolve(res);
+    };
+
+    const req = transport.request(reqOpts, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        const status = Number(res.statusCode || 0);
+        finish(null, {
+          ok: status >= 200 && status < 300,
+          status,
+          async json() {
+            return JSON.parse(text);
+          },
+        });
+      });
+      res.on("error", (err) => finish(err));
+    });
+
+    const deadlineTimer = setTimeout(() => {
+      const err = new Error(`The operation was aborted due to timeout (${timeoutMs}ms)`);
+      err.name = "TimeoutError";
+      req.destroy(err);
+      finish(err);
+    }, timeoutMs);
+    if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
+
+    req.on("timeout", () => {
+      const err = new Error(`The operation was aborted due to timeout (${timeoutMs}ms)`);
+      err.name = "TimeoutError";
+      req.destroy(err);
+      finish(err);
+    });
+    req.on("error", (err) => finish(err));
+    req.end(payload);
+  });
+}
+
 async function postOAuthForm(endpoint, params, fetchImpl = fetch) {
-  const fetchOpts = {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams(params).toString(),
-  };
-  if (typeof AbortSignal?.timeout === "function") {
-    fetchOpts.signal = AbortSignal.timeout(8_000);
-  }
+  const encodedBody = new URLSearchParams(params).toString();
   let resp;
   try {
-    resp = await fetchImpl(endpoint, fetchOpts);
+    if (fetchImpl === fetch) {
+      try {
+        // Force IPv4 first so IPv4-only WireGuard exits skip AAAA lookup and Happy Eyeballs stalls.
+        resp = await postOAuthFormNative(endpoint, encodedBody, MINIMAX_OAUTH_TIMEOUT_MS, 4);
+      } catch (ipv4Err) {
+        const code = String(ipv4Err?.code || "");
+        if (code === "ENOTFOUND" || code === "EAI_NONAME" || code === "ENETUNREACH") {
+          resp = await postOAuthFormNative(endpoint, encodedBody, MINIMAX_OAUTH_TIMEOUT_MS, 0);
+        } else {
+          throw ipv4Err;
+        }
+      }
+    } else {
+      const fetchOpts = {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: encodedBody,
+      };
+      if (typeof AbortSignal?.timeout === "function") {
+        fetchOpts.signal = AbortSignal.timeout(MINIMAX_OAUTH_TIMEOUT_MS);
+      }
+      resp = await fetchImpl(endpoint, fetchOpts);
+    }
   } catch (err) {
     if (err?.name === "TimeoutError" || err?.name === "AbortError") {
       const timeoutErr = new Error(`MiniMax OAuth request timed out (${endpoint}).`);
@@ -13536,6 +13630,8 @@ module.exports = {
   parseVariantId,
   sanitizePersonaSummary,
   createPkcePair,
+  MINIMAX_OAUTH_TIMEOUT_MS,
+  postOAuthFormNative,
   startMinimaxDeviceAuth,
   pollMinimaxDeviceTokenOnce,
   refreshMinimaxOAuthToken,

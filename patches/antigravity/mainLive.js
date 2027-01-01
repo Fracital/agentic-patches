@@ -1395,6 +1395,10 @@ function forwardProxyApiHttp(port, opts = {}) {
       settled = true;
       resolve(out);
     };
+    const timeoutMs =
+      typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? Math.min(60_000, Math.max(1_000, Math.round(opts.timeoutMs)))
+        : 15000;
     const req = http.request(
       {
         hostname: "127.0.0.1",
@@ -1402,7 +1406,7 @@ function forwardProxyApiHttp(port, opts = {}) {
         path: apiPath,
         method,
         headers,
-        timeout: 15000,
+        timeout: timeoutMs,
       },
       (res) => {
         const chunks = [];

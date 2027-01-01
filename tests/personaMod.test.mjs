@@ -2418,6 +2418,48 @@ test("startMinimaxDeviceAuth fails fast with 504 on OAuth timeout", async () => 
   );
 });
 
+test("postOAuthFormNative sends IPv4 form POST and enforces deadline timeout", async (t) => {
+  const http = await import("node:http");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/slow") {
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        }
+      }, 400).unref();
+      return;
+    }
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ received: Buffer.concat(chunks).toString("utf8") }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const port = server.address().port;
+  assert.ok(personaMod.MINIMAX_OAUTH_TIMEOUT_MS >= 20_000);
+
+  const okResp = await personaMod.postOAuthFormNative(
+    `http://127.0.0.1:${port}/oauth2/device/code`,
+    "client_id=mcode-public",
+    5_000,
+    4
+  );
+  assert.equal(okResp.ok, true);
+  assert.equal(okResp.status, 200);
+  const parsed = await okResp.json();
+  assert.equal(parsed.received, "client_id=mcode-public");
+
+  await assert.rejects(
+    () => personaMod.postOAuthFormNative(`http://127.0.0.1:${port}/slow`, "client_id=mcode-public", 100, 4),
+    (err) => err && err.name === "TimeoutError"
+  );
+});
+
 test("DeepSeek-Flash and adaptive-thinking edge cases: canonicalization, off-only persona fallback, and effort mapping", () => {
   assert.equal(personaMod.normalizeMinimaxModelId("deepseek-flash"), "DeepSeek-Flash");
   assert.equal(personaMod.normalizeMinimaxModelId("minimax-m4-highspeed"), "MiniMax-M4");

@@ -83,9 +83,9 @@
   ];
 
   const TIERS = {
-    quality: { label: "Quality", scale: 1.0, dpr: 2.0, maxFps: 60 },
-    balanced: { label: "Balanced", scale: 1.0, dpr: 1.5, maxFps: 60 },
-    saver: { label: "Saver", scale: 0.75, dpr: 1.0, maxFps: 30 },
+    quality: { label: "Quality", scale: 0.75, dpr: 1.0, maxFps: 24 },
+    balanced: { label: "Balanced", scale: 0.5, dpr: 1.0, maxFps: 15 },
+    saver: { label: "Saver", scale: 0.4, dpr: 1.0, maxFps: 10 },
   };
 
   const POINTER_MODES = ["off", "subtle", "normal", "reactive"];
