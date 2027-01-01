@@ -3,19 +3,23 @@
 const fs = require("fs");
 const path = require("path");
 
-let AGENT_MISTAKES_LEDGER_FILENAME = "AGENT_MISTAKES.md";
-try {
-  const preambleMod = require("./systemPromptPreamble.js");
-  if (preambleMod && typeof preambleMod.AGENT_MISTAKES_LEDGER_FILENAME === "string") {
-    AGENT_MISTAKES_LEDGER_FILENAME = preambleMod.AGENT_MISTAKES_LEDGER_FILENAME;
-  }
-} catch {}
+const winLedger = require("./winAgentMistakesLedger.js");
+const {
+  AGENT_MISTAKES_LEDGER_FILENAME,
+  PREVENTION_RULES_OPEN_TAG,
+  PREVENTION_RULES_CLOSE_TAG,
+  formatMistakeLedgerEntry,
+  appendMistakeToLedger,
+  parseMistakesLedger,
+  readMistakesLedger,
+  selectRelevantPreventionRules,
+  buildPreventionRulesBlock,
+  injectPreventionRulesIntoBrief,
+} = winLedger;
 
 const POLICER_ROLE = "Policer";
 const POLICER_SWARM_NAME = "policer";
 const POLICER_DEFAULT_MODEL = "Gemini Helium (Medium)";
-const PREVENTION_RULES_OPEN_TAG = "<prevention_rules>";
-const PREVENTION_RULES_CLOSE_TAG = "</prevention_rules>";
 const MAX_INHERITED_CONTEXT_CHARS = 1200;
 
 // Concrete defaults chosen from real Antigravity worker turnaround times so
@@ -606,208 +610,6 @@ function buildMistakeEntryFromCut(worker, evaluation, opts = {}) {
     prevention: cleanSingleLine(opts.prevention || guide.prevention, 220),
     taskType,
   };
-}
-
-function formatMistakeLedgerEntry(entry) {
-  const e = entry && typeof entry === "object" ? entry : {};
-  const date = cleanSingleLine(e.date || new Date().toISOString().slice(0, 10), 20);
-  const title = cleanSingleLine(e.title || e.whatWentWrong || "Worker efficiency failure", 120);
-  const lines = [
-    `## ${date} | ${title}`,
-    `- Date: ${date}`,
-    `- What went wrong: ${cleanSingleLine(e.whatWentWrong || title, 260)}`,
-    `- Symptom: ${cleanSingleLine(e.symptom || "Tripped policer threshold.", 220)}`,
-    `- Root cause: ${cleanSingleLine(e.rootCause || "Unrecorded root cause.", 220)}`,
-    `- Fix or rule: ${cleanSingleLine(e.fixOrRule || "Follow bounded execution rules.", 220)}`,
-    `- Prevention: ${cleanSingleLine(e.prevention || e.fixOrRule || "Avoid repeating this failure mode.", 220)}`,
-  ];
-  if (e.taskType) {
-    lines.push(`- Task type: ${cleanSingleLine(e.taskType, 64)}`);
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-function appendMistakeToLedger(workspaceRoot, entry) {
-  const root = typeof workspaceRoot === "string" && workspaceRoot.trim() ? workspaceRoot.trim() : "";
-  if (!root) {
-    return {
-      ok: false,
-      ledgerPath: "",
-      appended: false,
-      warning: `Could not write ${AGENT_MISTAKES_LEDGER_FILENAME}: no workspace root provided; continuing without ledger write.`,
-    };
-  }
-  const ledgerPath = path.join(root, AGENT_MISTAKES_LEDGER_FILENAME);
-  const formatted = formatMistakeLedgerEntry(entry);
-
-  try {
-    let existing = "";
-    if (fs.existsSync(ledgerPath)) {
-      existing = fs.readFileSync(ledgerPath, "utf8");
-    }
-    const dedupeNeedle = `- What went wrong: ${cleanSingleLine(entry?.whatWentWrong || "", 260)}`;
-    const symptomNeedle = `- Symptom: ${cleanSingleLine(entry?.symptom || "", 220)}`;
-    if (existing && dedupeNeedle.length > 20 && existing.includes(dedupeNeedle) && existing.includes(symptomNeedle)) {
-      return { ok: true, ledgerPath, appended: false, duplicate: true, warning: "" };
-    }
-    const prefix = !existing
-      ? `# ${AGENT_MISTAKES_LEDGER_FILENAME}\n\n`
-      : existing.endsWith("\n\n")
-        ? ""
-        : existing.endsWith("\n")
-          ? "\n"
-          : "\n\n";
-    fs.appendFileSync(ledgerPath, `${prefix}${formatted}`, "utf8");
-    return { ok: true, ledgerPath, appended: true, duplicate: false, warning: "" };
-  } catch (err) {
-    const code = err && err.code ? err.code : "ERR";
-    const msg = cleanSingleLine(err?.message || String(err), 160);
-    return {
-      ok: false,
-      ledgerPath,
-      appended: false,
-      warning: `Could not write ${AGENT_MISTAKES_LEDGER_FILENAME} (${ledgerPath}, ${code}: ${msg}); continuing without ledger write.`,
-    };
-  }
-}
-
-function parseMistakesLedger(markdownText) {
-  const text = String(markdownText || "");
-  if (!text.trim()) return [];
-  const entries = [];
-  const sections = text.split(/\n(?=##\s+)/);
-  for (const rawSection of sections) {
-    const section = rawSection.trim();
-    if (!section.startsWith("## ")) continue;
-    const lines = section.split(/\r?\n/);
-    const heading = lines[0].replace(/^##\s+/, "").trim();
-    const parts = heading.split("|").map((s) => s.trim());
-    const entry = {
-      date: parts[0] && /^\d{4}-\d{2}-\d{2}$/.test(parts[0]) ? parts[0] : "",
-      title: parts.length > 1 ? parts.slice(1).join(" | ") : heading,
-      whatWentWrong: "",
-      symptom: "",
-      rootCause: "",
-      fixOrRule: "",
-      prevention: "",
-      taskType: "",
-    };
-    for (let i = 1; i < lines.length; i += 1) {
-      const m = lines[i].match(/^-\s+([^:]+):\s*(.+)$/);
-      if (!m) continue;
-      const key = m[1].trim().toLowerCase();
-      const val = m[2].trim();
-      if (key === "date") entry.date = val;
-      else if (key === "what went wrong") entry.whatWentWrong = val;
-      else if (key === "symptom") entry.symptom = val;
-      else if (key === "root cause") entry.rootCause = val;
-      else if (key === "fix or rule" || key === "fix" || key === "rule") entry.fixOrRule = val;
-      else if (key === "prevention") entry.prevention = val;
-      else if (key === "task type" || key === "task") entry.taskType = val;
-    }
-    if (entry.whatWentWrong || entry.prevention || entry.fixOrRule) {
-      entries.push(entry);
-    }
-  }
-  return entries;
-}
-
-function readMistakesLedger(workspaceRoot) {
-  if (typeof workspaceRoot !== "string" || !workspaceRoot.trim()) return [];
-  const ledgerPath = path.join(workspaceRoot.trim(), AGENT_MISTAKES_LEDGER_FILENAME);
-  try {
-    if (!fs.existsSync(ledgerPath)) return [];
-    const raw = fs.readFileSync(ledgerPath, "utf8");
-    return parseMistakesLedger(raw);
-  } catch {
-    return [];
-  }
-}
-
-function tokenizeForRelevance(text) {
-  return new Set(
-    String(text || "")
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 3)
-  );
-}
-
-function selectRelevantPreventionRules(entries, opts = {}) {
-  const list = Array.isArray(entries) ? entries : [];
-  if (list.length === 0) return [];
-  const limit = parsePositiveInt(opts.limit, 5, 1);
-  const targetTaskType = normalizeToken(opts.taskType || "");
-  const targetRole = normalizeToken(opts.role || "");
-  const queryTokens = tokenizeForRelevance(`${opts.taskType || ""} ${opts.role || ""} ${opts.briefText || ""}`);
-
-  const scored = list.map((entry, idx) => {
-    const ruleText = cleanSingleLine(entry.prevention || entry.fixOrRule || "", 220);
-    if (!ruleText) return null;
-    let score = 0;
-    const entryTaskType = normalizeToken(entry.taskType || "");
-    if (targetTaskType && entryTaskType && entryTaskType === targetTaskType) score += 10;
-    if (targetRole && entryTaskType && entryTaskType === targetRole) score += 6;
-    const entryTokens = tokenizeForRelevance(`${entry.taskType || ""} ${entry.title || ""} ${entry.whatWentWrong || ""} ${ruleText}`);
-    for (const tok of queryTokens) {
-      if (entryTokens.has(tok)) score += 1;
-    }
-    return { ruleText, score, idx };
-  }).filter(Boolean);
-
-  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.idx - a.idx));
-
-  const out = [];
-  const seen = new Set();
-  for (const item of scored) {
-    const key = item.ruleText.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(item.ruleText);
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-
-function buildPreventionRulesBlock(rules) {
-  const list = Array.isArray(rules) ? rules.map((r) => cleanSingleLine(r, 220)).filter(Boolean) : [];
-  if (list.length === 0) return "";
-  return [
-    PREVENTION_RULES_OPEN_TAG,
-    `## Prevention rules from ${AGENT_MISTAKES_LEDGER_FILENAME}`,
-    ...list.map((r) => `- ${r}`),
-    PREVENTION_RULES_CLOSE_TAG,
-  ].join("\n");
-}
-
-function injectPreventionRulesIntoBrief(briefText, opts = {}) {
-  const text = String(briefText == null ? "" : briefText).trim();
-  if (text.includes(PREVENTION_RULES_OPEN_TAG)) return text;
-
-  let entries = Array.isArray(opts.entries) ? opts.entries : null;
-  if (!entries) {
-    const roots = [];
-    if (typeof opts.workspaceRoot === "string" && opts.workspaceRoot.trim()) roots.push(opts.workspaceRoot.trim());
-    if (Array.isArray(opts.repos)) {
-      for (const r of opts.repos) {
-        if (typeof r === "string" && r.trim()) roots.push(r.trim());
-      }
-    }
-    entries = [];
-    for (const root of new Set(roots)) {
-      entries.push(...readMistakesLedger(root));
-    }
-  }
-
-  const rules = selectRelevantPreventionRules(entries, {
-    taskType: opts.taskType,
-    role: opts.role,
-    briefText: text,
-    limit: opts.limit,
-  });
-  if (rules.length === 0) return text;
-  const block = buildPreventionRulesBlock(rules);
-  return text ? `${block}\n\n${text}` : block;
 }
 
 function injectPreventionRulesIntoOutgoingSpawnParts(parts, opts = {}) {
