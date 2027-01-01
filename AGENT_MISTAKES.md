@@ -231,3 +231,11 @@
 - Root cause: Earlier `deployedStateCanary` and `askUserHoverTooltip` checks asserted marker presence (`agy-ask-user-picker`, `fullQuestion`, `Submit answer`, `hasPersistedAnswer`, `resolveAskUserDiagLogPath`) without asserting that `startAskUserPolling` is actually called in the deployed `live.js` bundle.
 - Fix or rule: Deployed the complete `REF live.js` bundle (`1994217 B`, `7E4E15C2AF79BED16E9795E4861C37432B3C140CAA9F91D6981B9FB92034080D`, `NODE_CHECK_EXIT=0`, contains `ensureAskUserQuestionUi()` and `mod.startAskUserPolling?.(` with zero hardcoded proxy port) into `MAIN` and added `tests/askUserPollingBootstrap.test.mjs` to both repos.
 - Prevention: Always verify both module definition AND runtime bootstrap/callsite wiring (`ensureAskUserQuestionUi()` and `mod.startAskUserPolling?.(`) in deployed `live.js` bundles, and forbid hardcoded `window.__agyDiscoveredProxyPort = <digits>` literals.
+
+## 2027-01-01 | Parallel-lane working-tree live.js lacks resolveAskUserDiagLogPath
+- Date: 2027-01-01
+- What went wrong: The parallel lane's unstaged `patches/antigravity/live.js` (`1995050 B`, `FAF3E8BB5E204475102E4CBAADF9C65D629C97856B096A554AB49ADE400DD667`) is missing the Round 12 `resolveAskUserDiagLogPath()` fix and still hardcodes `C:\Users\nar\AppData\Local\antigravity-patch-antigravity-ref\ask-user-diagnostics.log` at line 20544.
+- Symptom: Diffing deployed `REF` `live.js` against the working-tree `live.js` in Round 40 showed `resolveAskUserDiagLogPath` hit count `0` in working tree vs `2` in deployed `MAIN`/`REF`.
+- Root cause: The Round 12 derived-log-path fix was applied to `askUserQuestion.js` and both deployed `live.js` bundles, not yet ported into the parallel lane's working-tree `live.js`.
+- Fix or rule: Kept deployed `REF` `live.js` in `MAIN` (`1994217 B`, `7E4E15C2AF79BED16E9795E4861C37432B3C140CAA9F91D6981B9FB92034080D`) and added `tests/askUserDiagLogPathDeployed.test.mjs` guarding deployed `MAIN` and `REF` against hardcoded REF log paths and port `54004`.
+- Prevention: Port `resolveAskUserDiagLogPath()` into the parallel lane's `patches/antigravity/live.js` before committing or deploying that copy; keep `tests/askUserDiagLogPathDeployed.test.mjs` green on every deploy.
