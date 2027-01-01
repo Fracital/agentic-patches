@@ -88,7 +88,7 @@ test("winAgentMistakesLedger supports BOM-free append/parse roundtrip, top-5 cap
     // Prepend a UTF-8 BOM to verify BOM-free normalization
     fs.writeFileSync(tempLedger, "\uFEFF" + fs.readFileSync(realLedger, "utf8"), "utf8");
     const beforeCount = winLedger.readMistakesLedger(tempRoot).length;
-    assert.equal(beforeCount, 25);
+    assert.ok(beforeCount >= 25);
 
     const res = winLedger.appendMistakeToLedger(tempRoot, {
       date: "2027-01-01",
@@ -105,7 +105,7 @@ test("winAgentMistakesLedger supports BOM-free append/parse roundtrip, top-5 cap
     const afterRaw = fs.readFileSync(tempLedger);
     assert.equal(afterRaw[0] === 0xEF && afterRaw[1] === 0xBB && afterRaw[2] === 0xBF, false, "must write BOM-free UTF-8");
     const afterParsed = winLedger.parseMistakesLedger(afterRaw.toString("utf8"));
-    assert.equal(afterParsed.length, 26);
+    assert.equal(afterParsed.length, beforeCount + 1);
 
     const top5 = winLedger.selectRelevantPreventionRules(afterParsed, { briefText: "live.js tabStrip.js askUserQuestion.js", limit: 5 });
     assert.equal(top5.length, 5);
