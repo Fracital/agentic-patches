@@ -239,3 +239,11 @@
 - Root cause: The Round 12 derived-log-path fix was applied to `askUserQuestion.js` and both deployed `live.js` bundles, not yet ported into the parallel lane's working-tree `live.js`.
 - Fix or rule: Kept deployed `REF` `live.js` in `MAIN` (`1994217 B`, `7E4E15C2AF79BED16E9795E4861C37432B3C140CAA9F91D6981B9FB92034080D`) and added `tests/askUserDiagLogPathDeployed.test.mjs` guarding deployed `MAIN` and `REF` against hardcoded REF log paths and port `54004`.
 - Prevention: Port `resolveAskUserDiagLogPath()` into the parallel lane's `patches/antigravity/live.js` before committing or deploying that copy; keep `tests/askUserDiagLogPathDeployed.test.mjs` green on every deploy.
+
+## 2027-01-01 | Deployed MAIN customPatches.js lacked x-agy-ask-user-token IPC injection
+- Date: 2027-01-01
+- What went wrong: Deploying the fixed `live.js` alone in Round 39 was not sufficient because deployed `C:\Users\nar\AppData\Local\antigravity-patch\customPatches.js` (`129336 B`, `6A8B4E6F39018C82D615967DD211B4E2993A3A2B9DA4C5F5974F9E7C956FE39C`) did not inject `extraHeaders["x-agy-ask-user-token"] = mgr.askUserAuthToken` inside the `__agy_proxy_api__` IPC handler.
+- Symptom: After master restarted Antigravity at `20:08:55`, Gemini Neon called `ask_user_question` and the call timed out unacked again (`ask-user-diagnostics.log:862`, `2027-01-01T02:09:41.076Z`, `answerCount: 0`); live probes of `/_agy/ask-user/pending` on ports `29414`, `52727`, `52728`, `52729` all returned `HTTP 401 Unauthorized`.
+- Root cause: `accountProxy.js:11622-11632` enforces `x-agy-ask-user-token` via `crypto.timingSafeEqual`, while `REF customPatches.js` (`132998 B`) and the repo working-tree `customPatches.js` (`143805 B`) had the 15-line IPC header injection that deployed `MAIN customPatches.js` lacked.
+- Fix or rule: Surgically inserted the exact 15-line `x-agy-ask-user-token` header injection block into deployed `MAIN customPatches.js` (`130084 B`, `FC378F22B006CCF417C924D402B17FFFD886C00DE81AFE5A263EAA30CF4A2D7A`, `MAIN_CP_NODE_CHECK_EXIT=0`) and added `tests/askUserAuthTokenDeployed.test.mjs` to both repos.
+- Prevention: Never declare an ask_user fix done from static `live.js` marker counts alone; verify the full live IPC -> auth header -> `/_agy/ask-user/pending` path returns `200`, not `401`, on the deployed `MAIN` runtime.
