@@ -215,3 +215,11 @@
 - Root cause: Test asserted an absolute snapshot count on an append-only ledger instead of relative growth (`beforeCount + 1`).
 - Fix or rule: Changed the assertions in both repos to `assert.ok(beforeCount >= 25)` and `assert.equal(afterParsed.length, beforeCount + 1)` (PR #18).
 - Prevention: Ledger-derived tests must always assert relative deltas or invariants, never absolute current entry counts, byte sizes, or SHA-256 hashes.
+
+## 2027-01-01 | Handoff patch went stale before master ran it
+- Date: 2027-01-01
+- What went wrong: `systemprompt-asset-list-sync.patch` was handed to master without re-checking the current working-tree bytes of `patches/antigravity/customPatches.js` and `patches/antigravity/remoteSyncHub.js` right before execution.
+- Symptom: Master ran `git apply --check` and `git apply` as a multiline paste and `git apply` exited `1` with `error: patch failed: patches/antigravity/customPatches.js:74` and `error: patch failed: patches/antigravity/remoteSyncHub.js:198`.
+- Root cause: The parallel lane modified those working-tree files externally and applied the exact asset-list replacement (`winSystemPromptPreamble.js`, `winAgentMistakesLedger.js`, `orchestratorPolicer.js`), making the patch stale-context.
+- Fix or rule: Verified the failed `git apply` was an atomic no-op (zero bytes changed, zero `.rej`/`.orig` files, target lines already present) and updated `END_STATE.md` and `pr-body.md` to remove the patch command.
+- Prevention: Always re-verify handoff patches against the current working-tree bytes immediately before handing them to master, because parallel work can modify those files independently and turn a valid patch into a stale-context failure.
