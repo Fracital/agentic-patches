@@ -5521,21 +5521,28 @@ html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="legac
   }
 }
 
+html[data-agy-tabbar-enabled="1"] {
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+}
+
 [data-agy-right-cluster-clear="1"] {
   padding-right: var(--agy-right-cluster-w, 48px) !important;
   box-sizing: border-box !important;
 }
 
 html:has(#agy-sidebar-usage-toggle-btn) [data-agy-right-cluster-clear="1"] {
-  padding-right: max(var(--agy-right-cluster-w, 76px), 76px) !important;
+  padding-right: var(--agy-usage-cluster-clear-w, 72px) !important;
 }
 
 /* Race-free native clearance when #agy-sidebar-usage-toggle-btn widens the top-right cluster
-   from 1 button (44px) to 2 buttons (76px+), before tabStrip.js stamps data-agy-right-cluster-clear.
-   Targets the real [data-main-content-header] > ... > [data-testid="pane-titlebar-toolbar"] DOM
-   and skips docked aux-pane layouts where the toolbar sits left of the side panel. */
+   from 1 button (40px) to 2 buttons (72px = 8 right + 28 panel + 4 gap + 28 usage + 4 gap),
+   before tabStrip.js stamps data-agy-right-cluster-clear. Skips docked aux-pane layouts where
+   the toolbar sits left of the side panel. */
 html:has(#agy-sidebar-usage-toggle-btn) .agy-sheet:not([data-side-panel-docked]) [data-main-content-header] [data-testid="pane-titlebar-toolbar"] {
-  padding-right: 76px !important;
+  padding-right: var(--agy-usage-cluster-clear-w, 72px) !important;
 }
 
 /* Remove duplicate inner right padding when the outer row already clears the right cluster. */
@@ -6609,10 +6616,11 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
 }
 
 /* Keep the top-right cluster holding the Usage toggle and adjacent sidebar/Hotbox buttons
-   expanded and unclipped whether the right sidebar or panel is open or closed. */
+   expanded and unclipped with uniform 4px spacing whether the right sidebar or panel is open or closed. */
 [data-agy-usage-cluster="1"] {
   display: flex !important;
   align-items: center !important;
+  gap: 4px !important;
   flex-wrap: nowrap !important;
   width: auto !important;
   max-width: none !important;
@@ -11439,13 +11447,20 @@ html:not(.agy-theme-light):not(.light) .agy-spotlight-stage > div[aria-hidden="t
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] #agy-account-menu,
 html.agy-bg-active.agy-bg-glass #agy-account-menu,
 html:not(.agy-theme-light):not(.light) #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] .agy-overlay.surface-glass,
+html.agy-bg-active.agy-bg-glass .agy-overlay.surface-glass,
+html:not(.agy-theme-light):not(.light) .agy-overlay.surface-glass,
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] [role="menu"],
 html.agy-bg-active.agy-bg-glass [role="menu"],
 html:not(.agy-theme-light):not(.light) [role="menu"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] [role="listbox"],
 html.agy-bg-active.agy-bg-glass [role="listbox"],
 html:not(.agy-theme-light):not(.light) [role="listbox"] {
-  background-color: #120c16 !important;
+  background-color: rgba(18, 12, 22, 0.78) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.35) !important;
+  backdrop-filter: blur(14px) saturate(1.35) !important;
+  border-color: rgba(232, 72, 152, 0.18) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
   opacity: 1 !important;
 }
 
@@ -11455,6 +11470,12 @@ html.agy-bg-active.agy-bg-glass.agy-theme-light #agy-account-menu,
 html.agy-bg-active.agy-bg-glass.light #agy-account-menu,
 html.agy-theme-light #agy-account-menu,
 html.light #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] .agy-overlay.surface-glass,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] .agy-overlay.surface-glass,
+html.agy-bg-active.agy-bg-glass.agy-theme-light .agy-overlay.surface-glass,
+html.agy-bg-active.agy-bg-glass.light .agy-overlay.surface-glass,
+html.agy-theme-light .agy-overlay.surface-glass,
+html.light .agy-overlay.surface-glass,
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] [role="menu"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] [role="menu"],
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="menu"],
@@ -11467,8 +11488,157 @@ html.agy-bg-active.agy-bg-glass.agy-theme-light [role="listbox"],
 html.agy-bg-active.agy-bg-glass.light [role="listbox"],
 html.agy-theme-light [role="listbox"],
 html.light [role="listbox"] {
-  background-color: #ffffff !important;
+  background-color: rgba(255, 255, 255, 0.84) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.25) !important;
+  backdrop-filter: blur(14px) saturate(1.25) !important;
   opacity: 1 !important;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  #agy-account-menu,
+  .agy-overlay.surface-glass,
+  [role="menu"],
+  [role="listbox"],
+  #agy-jail-picker-popover {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: #120c16 !important;
+  }
+
+  html.agy-theme-light #agy-account-menu,
+  html.light #agy-account-menu,
+  html.agy-theme-light .agy-overlay.surface-glass,
+  html.light .agy-overlay.surface-glass,
+  html.agy-theme-light [role="menu"],
+  html.light [role="menu"],
+  html.agy-theme-light [role="listbox"],
+  html.light [role="listbox"],
+  html.agy-theme-light #agy-jail-picker-popover,
+  html.light #agy-jail-picker-popover {
+    background-color: #ffffff !important;
+  }
+}
+
+/* Replace upstream A-arch empty-state SVG watermark with Darkmatter logo on first paint (zero flash). */
+svg.home-greeting-mark {
+  width: 80px !important;
+  height: 80px !important;
+  background: url("/brand/svg/darkmatter-logo.svg") center / contain no-repeat !important;
+  opacity: 0.42 !important;
+  filter: drop-shadow(0 8px 24px rgba(232, 72, 152, 0.24)) !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+svg.home-greeting-mark > * {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+html.agy-theme-light svg.home-greeting-mark,
+html.light svg.home-greeting-mark {
+  opacity: 0.5 !important;
+}
+
+@media (max-height: 720px) and (min-height: 561px) {
+  svg.home-greeting-mark {
+    width: 72px !important;
+    height: 72px !important;
+  }
+}
+
+@media (max-height: 560px) {
+  svg.home-greeting-mark {
+    display: none !important;
+  }
+}
+
+/* Smooth spring open/close transitions and mobile width clamping for Jail picker popover. */
+@keyframes agy-jail-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+#agy-jail-picker-popover {
+  width: min(320px, calc(100vw - 16px)) !important;
+  max-width: min(360px, calc(100vw - 16px)) !important;
+  box-sizing: border-box !important;
+  background-color: rgba(18, 12, 22, 0.82) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(1.35) !important;
+  backdrop-filter: blur(16px) saturate(1.35) !important;
+  border: 1px solid rgba(232, 72, 152, 0.2) !important;
+  transform-origin: bottom left;
+  animation: agy-jail-popover-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+#agy-jail-picker-popover.is-closing {
+  opacity: 0 !important;
+  transform: translateY(6px) scale(0.97) !important;
+  pointer-events: none !important;
+}
+
+html.agy-theme-light #agy-jail-picker-popover,
+html.light #agy-jail-picker-popover {
+  background-color: rgba(255, 255, 255, 0.88) !important;
+  border-color: rgba(0, 0, 0, 0.12) !important;
+}
+
+/* Subtle exit/enter transition support for Darkmatter menus and modals. */
+@keyframes agy-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.settings-modal-container,
+[role="dialog"].agy-overlay {
+  animation: agy-dialog-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+#agy-account-menu.is-closing,
+#agy-sidebar-usage-modal.is-closing,
+[role="dialog"].is-closing {
+  opacity: 0 !important;
+  transform: translateY(6px) scale(0.98) !important;
+  pointer-events: none !important;
+  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.4, 0, 1, 1) !important;
+}
+
+.agy-menu-signout-btn {
+  color: #f472b6;
+}
+
+.agy-menu-signout-btn:hover {
+  background: rgba(244, 114, 182, 0.14) !important;
+  color: #fbcfe8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #agy-jail-picker-popover,
+  .settings-modal-container,
+  [role="dialog"].agy-overlay {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  #agy-jail-picker-popover.is-closing,
+  #agy-account-menu.is-closing,
+  #agy-sidebar-usage-modal.is-closing,
+  [role="dialog"].is-closing {
+    transition: none !important;
+  }
 }
 
 #agy-account-menu .agy-m3-divider,

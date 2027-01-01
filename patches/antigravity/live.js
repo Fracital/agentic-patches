@@ -359,8 +359,8 @@
   const MOD_DEFINITIONS = [
     {
       id: "accountSwitcher",
-      title: "Antigravity Account Switcher",
-      description: "Work & personal Antigravity account pool with automatic cooldown rotation.",
+      title: "Darkmatter Account Switcher",
+      description: "Work & personal account pool with automatic cooldown rotation.",
     },
     {
       id: "neonModelLock",
@@ -385,7 +385,7 @@
     {
       id: "onboardingBypass",
       title: "Onboarding & Popup Bypass",
-      description: "Skip Antigravity welcome/auth loops and auto-accept safe workspace prompts.",
+      description: "Skip Darkmatter welcome/auth loops and auto-accept safe workspace prompts.",
     },
     {
       id: "instantSettings",
@@ -425,7 +425,7 @@
     {
       id: "tokenmaxxing",
       title: "Tokenmaxxing Usage Sync",
-      description: "Report Antigravity, MiniMax, and Kali underlying model token usage to tokenmaxxing.sh.",
+      description: "Report Darkmatter, MiniMax, and Kali underlying model token usage to tokenmaxxing.sh.",
     },
     {
       id: "voiceAgent",
@@ -4815,8 +4815,24 @@
     return row;
   }
 
+  function isNativeLocationRowActive(rowEl) {
+    if (!rowEl) return false;
+    if (
+      rowEl.getAttribute?.("aria-checked") === "true" ||
+      rowEl.getAttribute?.("aria-selected") === "true" ||
+      rowEl.getAttribute?.("data-state") === "checked" ||
+      rowEl.getAttribute?.("data-active") === "true"
+    ) {
+      return true;
+    }
+    const svgs = rowEl.querySelectorAll?.("svg");
+    if (svgs && svgs.length >= 2) return true;
+    return Boolean(rowEl.querySelector?.('[data-testid*="check" i], .lucide-check'));
+  }
+
   function buildFirejailEnvSections(containerEl) {
     const sshState = getSshUiState();
+    const fjState = getFirejailUiState();
     if (!sshState.loaded && !sshState.loading) {
       void fetchSshUiState(false);
     }
@@ -4824,8 +4840,16 @@
     const sshIcon =
       '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.25L6.75 8L4.5 9.75"/><path d="M8.5 9.75H11.5"/></svg>';
 
-    const sshActive = Boolean(sshState.currentHost);
-    const sshSub = sshActive ? sshState.currentHost : "Connect to a remote host";
+    const menuRoot =
+      containerEl.closest?.('[role="menu"], [role="listbox"], .agy-overlay') ||
+      containerEl.parentElement;
+    const localRow = menuRoot?.querySelector?.('[data-testid="location-local"], [data-testid="location-machine"]');
+    const localActive = isNativeLocationRowActive(localRow);
+    const activeMode = String(fjState?.activeMode || "").toLowerCase();
+    const explicitSshMode = activeMode === "ssh" || activeMode === "remote" || activeMode === "firejail-ssh";
+    // Avoid double checkmarks when "This Computer" is active while a default SSH host is configured.
+    const sshActive = Boolean(sshState.currentHost) && (explicitSshMode || !localActive);
+    const sshSub = sshState.currentHost ? sshState.currentHost : "Connect to a remote host";
 
     containerEl.appendChild(
       makeNativeLocationRow({
@@ -4882,12 +4906,30 @@
   const JAIL_POPOVER_ID = "agy-jail-picker-popover";
   const JAIL_SHIELD_SVG =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.75L13 3.75V7.75C13 10.95 10.85 13.45 8 14.25C5.15 13.45 3 10.95 3 7.75V3.75L8 1.75Z"/></svg>';
+  let jailPopoverCloseTimer = null;
 
-  function closeJailPopover() {
+  function closeJailPopover(immediate = false) {
     const fjState = getFirejailUiState();
     fjState.popoverOpen = false;
+    if (jailPopoverCloseTimer) {
+      clearTimeout(jailPopoverCloseTimer);
+      jailPopoverCloseTimer = null;
+    }
     const pop = document.getElementById(JAIL_POPOVER_ID);
-    if (pop) pop.remove();
+    if (pop) {
+      if (immediate) {
+        pop.remove();
+      } else {
+        pop.classList?.add("is-closing");
+        jailPopoverCloseTimer = setTimeout(() => {
+          jailPopoverCloseTimer = null;
+          if (!getFirejailUiState().popoverOpen) {
+            const cur = document.getElementById(JAIL_POPOVER_ID);
+            if (cur && cur.classList?.contains("is-closing")) cur.remove();
+          }
+        }, 160);
+      }
+    }
     const trig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
     if (trig) trig.setAttribute("aria-expanded", "false");
   }
@@ -4897,22 +4939,29 @@
     const trig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
     if (!trig) return;
     const fjState = getFirejailUiState();
+    if (jailPopoverCloseTimer) {
+      clearTimeout(jailPopoverCloseTimer);
+      jailPopoverCloseTimer = null;
+    }
     let pop = document.getElementById(JAIL_POPOVER_ID);
     if (!pop) {
       pop = document.createElement("div");
       pop.id = JAIL_POPOVER_ID;
       pop.setAttribute("role", "menu");
       pop.setAttribute("data-agy-own", "1");
-      pop.className = "agy-overlay bg-popover text-popover-foreground rounded-xl shadow-xl p-1.5 flex flex-col gap-0.5";
+      pop.className = "agy-overlay surface-glass bg-popover text-popover-foreground rounded-xl shadow-xl p-1.5 flex flex-col gap-0.5";
       pop.style.cssText =
-        "position:fixed;z-index:2147483000;min-width:260px;max-width:320px;background:var(--popover,var(--agy-theme-card,#0f0011));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:0 12px 32px rgba(0,0,0,0.45);";
+        "position:fixed;z-index:2147483000;min-width:min(260px,calc(100vw - 16px));max-width:min(360px,calc(100vw - 16px));box-shadow:0 12px 32px rgba(0,0,0,0.45);";
       pop.addEventListener("pointerdown", (ev) => ev.stopPropagation());
       pop.addEventListener("click", (ev) => ev.stopPropagation());
       document.body.appendChild(pop);
+    } else {
+      pop.classList?.remove("is-closing");
     }
     const r = trig.getBoundingClientRect();
+    const popW = Math.min(320, Math.max(200, window.innerWidth - 16));
     const popTop = Math.max(8, r.top - 8);
-    pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 328, r.left))}px`;
+    pop.style.left = `${Math.max(8, Math.min(window.innerWidth - popW - 8, r.left))}px`;
     pop.style.bottom = `${Math.max(8, window.innerHeight - popTop)}px`;
     pop.style.top = "auto";
     pop.textContent = "";
@@ -5167,6 +5216,12 @@
         const pop = document.getElementById(JAIL_POPOVER_ID);
         if (pop && pop.contains(ev.target)) return;
         if (btn.contains(ev.target)) return;
+        closeJailPopover();
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Escape") return;
+        const st = getFirejailUiState();
+        if (!st.popoverOpen) return;
         closeJailPopover();
       });
     } else if (btn.parentElement !== locBtn.parentElement) {
@@ -9172,7 +9227,7 @@
           : "Opening visible browser window for ChatGPT Web (chatgpt.com)..."
       );
       let instructions =
-        "Sign in to ChatGPT at chatgpt.com in the browser window. Antigravity will capture your session automatically.";
+        "Sign in to ChatGPT at chatgpt.com in the browser window. Darkmatter will capture your session automatically.";
       let isBrowserSession = false;
       let cgState = "";
       let cgSessionId = "";
@@ -9486,7 +9541,7 @@
       showStatus("Opening Google sign-in for AI Studio...");
       let targetUrl = "";
       let instructions =
-        "Sign in to Google at aistudio.google.com in the opened browser window. Antigravity will capture your session automatically.";
+        "Sign in to Google at aistudio.google.com in the opened browser window. Darkmatter will capture your session automatically.";
       let isBrowserSession = false;
       let oauthState = "";
       let oauthSessionId = "";
@@ -9607,7 +9662,7 @@
           : "Opening visible browser window for Gemini Web (gemini.google.com)..."
       );
       let instructions =
-        "Sign in to Google at gemini.google.com in the browser window. Antigravity will capture your session automatically.";
+        "Sign in to Google at gemini.google.com in the browser window. Darkmatter will capture your session automatically.";
       let isBrowserSession = false;
       let gwState = "";
       let gwSessionId = "";
@@ -10164,6 +10219,19 @@
         },
       })
     );
+    if (shouldShowOwnerSignOut()) {
+      const signOutDiv = document.createElement("div");
+      signOutDiv.className = "agy-m3-divider";
+      footList.appendChild(signOutDiv);
+      const signOutBtn = mkItemBtn("Sign out", {
+        onClick: () => {
+          void handleOwnerSignOut();
+        },
+      });
+      signOutBtn.classList.add("agy-menu-signout-btn");
+      signOutBtn.setAttribute("data-testid", "agy-owner-sign-out");
+      footList.appendChild(signOutBtn);
+    }
     frag.appendChild(footList);
 
     if (menuError) {
@@ -10176,6 +10244,65 @@
     menu.replaceChildren(frag);
     positionMenu(menu, currentAnchor);
     if (menuOpen) enhanceOpenUsagePopup();
+  }
+
+  let ownerSignOutStatus = { checked: false, loading: false, authenticated: false };
+
+  function isKaliBestHost() {
+    try {
+      const host = String(window?.location?.hostname || "").toLowerCase();
+      return host === "kali.best" || host === "www.kali.best";
+    } catch {
+      return false;
+    }
+  }
+
+  function isLoopbackHost() {
+    try {
+      const host = String(window?.location?.hostname || "").toLowerCase();
+      return !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    } catch {
+      return true;
+    }
+  }
+
+  function shouldShowOwnerSignOut() {
+    if (isKaliBestHost()) return true;
+    if (isLoopbackHost()) return false;
+    if (ownerSignOutStatus.authenticated) return true;
+    if (!ownerSignOutStatus.checked && !ownerSignOutStatus.loading && typeof fetch === "function") {
+      ownerSignOutStatus.loading = true;
+      void fetch("/api/auth/owner-status", { method: "GET", credentials: "same-origin" })
+        .then((res) => (res && res.ok ? res.json() : null))
+        .then((data) => {
+          ownerSignOutStatus.checked = true;
+          ownerSignOutStatus.loading = false;
+          ownerSignOutStatus.authenticated = Boolean(data && data.authenticated === true);
+          if (ownerSignOutStatus.authenticated && menuOpen && currentAnchor) {
+            renderMenu(true);
+          }
+        })
+        .catch(() => {
+          ownerSignOutStatus.checked = true;
+          ownerSignOutStatus.loading = false;
+        });
+    }
+    return false;
+  }
+
+  async function handleOwnerSignOut() {
+    closeMenu();
+    try {
+      if (typeof fetch === "function") {
+        await fetch("/api/auth/owner-logout", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+      }
+    } catch {}
+    try {
+      window.location.href = "/";
+    } catch {}
   }
 
   function openMenu() {
@@ -10351,7 +10478,7 @@
       if (selectedMode === "remote") {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
-        desc.textContent = "Pull Antigravity account credentials and Claude rules over SSH without overwriting local chats.";
+        desc.textContent = "Pull Darkmatter account credentials and Claude rules over SSH without overwriting local chats.";
         bodyArea.appendChild(desc);
 
         const grid = document.createElement("div");
@@ -10429,7 +10556,7 @@
             return;
           }
           if (typeof window.agyAccountBridge?.saveConfig !== "function") {
-            statusLine.textContent = "Restart Antigravity once to switch sync server.";
+            statusLine.textContent = "Restart Darkmatter once to switch sync server.";
             return;
           }
           saveServerBtn.disabled = true;
@@ -10462,7 +10589,7 @@
         syncBtn.textContent = "Connect & Sync now";
         syncBtn.addEventListener("click", async () => {
           if (typeof window.agyAccountBridge?.syncRemote !== "function") {
-            statusLine.textContent = "Restart Antigravity once or run: agentic-patches accounts setup --remote " + (iHost.value.trim() || "devbox");
+            statusLine.textContent = "Restart Darkmatter once or run: agentic-patches accounts setup --remote " + (iHost.value.trim() || "devbox");
             return;
           }
           syncBtn.disabled = true;
@@ -10534,7 +10661,7 @@
         saveBtn.addEventListener("click", async () => {
           const profileLabel = iName.value.trim() || "default";
           if (typeof window.agyAccountBridge?.saveLocalProfile !== "function") {
-            statusLine.textContent = "Restart Antigravity once or run: agentic-patches accounts save " + profileLabel;
+            statusLine.textContent = "Restart Darkmatter once or run: agentic-patches accounts save " + profileLabel;
             return;
           }
           saveBtn.disabled = true;
@@ -11164,7 +11291,7 @@
     const sub = document.createElement("div");
     sub.className = "agy-card-sub";
     sub.style.margin = "0";
-    sub.textContent = "Toggle Antigravity patches and UI mods on the fly.";
+    sub.textContent = "Toggle Darkmatter patches and UI mods on the fly.";
 
     titleGroup.appendChild(hdrRow);
     titleGroup.appendChild(sub);
@@ -11199,7 +11326,7 @@
     resetBtn.type = "button";
     resetBtn.className = "agy-btn-secondary";
     resetBtn.textContent = "Reset";
-    resetBtn.title = "Restore default Antigravity mod states";
+    resetBtn.title = "Restore default Darkmatter mod states";
     resetBtn.addEventListener("click", () => {
       void applyModsState(DEFAULT_MODS);
     });
@@ -11951,7 +12078,7 @@
     [
       { name: "workspace", desc: "Read, list, search, and optionally edit files inside allowed roots." },
       { name: "get_project_instructions", desc: "Returns AGENTS.md / rules with a once-per-project cache." },
-      { name: "agy-agents", desc: "Discover and message active Antigravity threads across projects." },
+      { name: "agy-agents", desc: "Discover and message active Darkmatter threads across projects." },
       { name: "render_sticker", desc: "Resolve and return animated chat sticker metadata and URLs." },
     ].forEach((tool) => {
       const item = document.createElement("div");
@@ -17368,6 +17495,15 @@ const OPENCODE_LOGO_SVG =
         }
       } catch {}
       const docW = document.documentElement?.style?.getPropertyValue?.("--agy-right-cluster-w") || "";
+      const vwNow = Number(window.innerWidth || 0);
+      if (vwNow > 0 && document.documentElement?.style?.setProperty) {
+        const clearPx = Math.ceil(vwNow - oRect.left + 4);
+        if (clearPx >= 36 && clearPx <= 240) {
+          try {
+            document.documentElement.style.setProperty("--agy-usage-cluster-clear-w", `${clearPx}px`);
+          } catch {}
+        }
+      }
       sig = `${Math.round(oRect.left)}:${Math.round(oRect.width)}:${docW}:${uncoveredCollision ? 1 : 0}`;
     }
 
@@ -17421,33 +17557,62 @@ const OPENCODE_LOGO_SVG =
     const now = Date.now();
     const canScanMissing = allowScan || now - lastSidebarUsageScanAt >= SIDEBAR_USAGE_SCAN_INTERVAL_MS;
 
-    // 1. Header toggle button beside the top-right joint rotation / panel buttons.
+    // 1. Header toggle button beside the top-right right-panel toggle (consistent on home and chat).
     let btn = document.getElementById(SIDEBAR_USAGE_BTN_ID);
+    const findUsageAnchorBtn = () => {
+      const candidates = document.querySelectorAll("button");
+      let rightOverlayBtn = null;
+      let rightPanelBtn = null;
+      let bluntBtn = null;
+      let fallbackBtn = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const el = candidates[i];
+        if (el.id === SIDEBAR_USAGE_BTN_ID) continue;
+        // Cheap attribute check before getBoundingClientRect avoids forced layout on chat buttons.
+        const meta = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""} ${el.getAttribute("data-testid") || ""}`;
+        const isRightPanel = /right.*panel|side.*panel|toggle.*panel|inspector/i.test(meta);
+        const isBlunt = /blunt|joint|rotation/i.test(meta);
+        const isFallback = !isRightPanel && !isBlunt && /more options|overview/i.test(meta);
+        if (!isRightPanel && !isBlunt && !isFallback) continue;
+        if (el.closest?.('[role="dialog"], [role="menu"], [role="listbox"], #agy-account-menu, .prose, .markdown, article')) continue;
+        const rect = el.getBoundingClientRect?.();
+        if (!rect || rect.width === 0 || rect.height === 0) continue;
+        if (rect.top > 84 || rect.right < vw - 280) continue;
+        const inRightOverlay = Boolean(
+          el.closest?.('div.absolute.right-0, [class*="absolute"][class*="right-0"]')
+        );
+        if (isRightPanel && inRightOverlay) {
+          rightOverlayBtn = el;
+          break;
+        }
+        if (isRightPanel && !rightPanelBtn) rightPanelBtn = el;
+        else if (isBlunt && !bluntBtn) bluntBtn = el;
+        else if (isFallback && !fallbackBtn) fallbackBtn = el;
+      }
+      return rightOverlayBtn || rightPanelBtn || bluntBtn || fallbackBtn;
+    };
+
+    // Re-home the Usage button if it landed inside pane-titlebar-toolbar before the right-panel overlay mounted.
+    if (btn && btn.isConnected && canScanMissing && btn.closest?.('[data-testid="pane-titlebar-toolbar"]')) {
+      const betterTarget = findUsageAnchorBtn();
+      if (
+        betterTarget &&
+        betterTarget.parentElement &&
+        !betterTarget.closest?.('[data-testid="pane-titlebar-toolbar"]') &&
+        betterTarget.parentElement !== btn.parentElement
+      ) {
+        lastSidebarUsageScanAt = now;
+        betterTarget.parentElement.setAttribute("data-agy-usage-cluster", "1");
+        betterTarget.parentElement.insertBefore(btn, betterTarget);
+        lastRightClusterSyncSig = "";
+        syncUsageRightClusterClearance(true);
+      }
+    }
+
     if (!btn || !btn.isConnected) {
       if (canScanMissing) {
         lastSidebarUsageScanAt = now;
-        const candidates = document.querySelectorAll("button");
-        let anchorBtn = null;
-        let fallbackBtn = null;
-        for (let i = 0; i < candidates.length; i += 1) {
-          const el = candidates[i];
-          if (el.id === SIDEBAR_USAGE_BTN_ID) continue;
-          // Cheap attribute check before getBoundingClientRect avoids forced layout on chat buttons.
-          const meta = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""} ${el.getAttribute("data-testid") || ""}`;
-          const isBlunt = /blunt|joint|rotation/i.test(meta);
-          const isFallback = !isBlunt && !fallbackBtn && /inspector|right.*panel|toggle.*panel|more options|overview/i.test(meta);
-          if (!isBlunt && !isFallback) continue;
-          if (el.closest?.('[role="dialog"], [role="menu"], [role="listbox"], #agy-account-menu, .prose, .markdown, article')) continue;
-          const rect = el.getBoundingClientRect?.();
-          if (!rect || rect.width === 0 || rect.height === 0) continue;
-          if (rect.top > 84 || rect.right < vw - 280) continue;
-          if (isBlunt) {
-            anchorBtn = el;
-            break;
-          }
-          fallbackBtn = el;
-        }
-        const targetBtn = anchorBtn || fallbackBtn;
+        const targetBtn = findUsageAnchorBtn();
         if (targetBtn && targetBtn.parentElement) {
           btn = document.createElement("button");
           btn.id = SIDEBAR_USAGE_BTN_ID;
@@ -17577,9 +17742,30 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
-  function closeSidebarUsageModal() {
+  let sidebarUsageModalCloseTimer = null;
+
+  function closeSidebarUsageModal(immediate = false) {
     const bd = document.getElementById(SIDEBAR_USAGE_MODAL_BACKDROP_ID);
-    if (bd) bd.remove();
+    if (sidebarUsageModalCloseTimer) {
+      clearTimeout(sidebarUsageModalCloseTimer);
+      sidebarUsageModalCloseTimer = null;
+    }
+    if (!bd) return;
+    if (immediate) {
+      bd.remove();
+      return;
+    }
+    const modal = document.getElementById(SIDEBAR_USAGE_MODAL_ID);
+    if (modal && modal.classList) {
+      modal.classList.add("is-closing");
+      sidebarUsageModalCloseTimer = setTimeout(() => {
+        sidebarUsageModalCloseTimer = null;
+        const cur = document.getElementById(SIDEBAR_USAGE_MODAL_BACKDROP_ID);
+        if (cur) cur.remove();
+      }, 150);
+      return;
+    }
+    bd.remove();
   }
 
   function isSidebarViewUsageButton(el) {
@@ -17616,7 +17802,7 @@ const OPENCODE_LOGO_SVG =
   function openSidebarUsageModal() {
     if (typeof document === "undefined" || !document.body) return null;
     if (typeof syncThemeClass === "function") syncThemeClass();
-    closeSidebarUsageModal();
+    closeSidebarUsageModal(true);
 
     const bd = document.createElement("div");
     bd.id = SIDEBAR_USAGE_MODAL_BACKDROP_ID;
@@ -22028,7 +22214,7 @@ html.agy-custom-theme-active .agy-btn-primary {
             avatarDataUrl: patch.avatarDataUrl,
             hasCustomAvatar: true,
           };
-          panel.__agyIdentityNoticeMsg = "Restart Antigravity once so the updated backend persists custom PFPs.";
+          panel.__agyIdentityNoticeMsg = "Restart Darkmatter once so the updated backend persists custom PFPs.";
         } else {
           panel.__agyIdentityNoticeMsg = "";
         }
@@ -26744,6 +26930,45 @@ html.agy-custom-theme-active .agy-btn-primary {
           }
         }
       }
+      const isDeleteAgentMessage =
+        method === "POST" && /\/DeleteAgentMessage$/i.test(pathname);
+      if (isDeleteAgentMessage) {
+        const ac = typeof AbortController === "function" ? new AbortController() : null;
+        const upstreamSignal = init?.signal || (input && typeof input === "object" ? input.signal : null);
+        let timedOut = false;
+        let onUpstreamAbort = null;
+        if (ac && upstreamSignal) {
+          if (upstreamSignal.aborted) {
+            ac.abort(upstreamSignal.reason);
+          } else if (typeof upstreamSignal.addEventListener === "function") {
+            onUpstreamAbort = () => ac.abort(upstreamSignal.reason);
+            upstreamSignal.addEventListener("abort", onUpstreamAbort, { once: true });
+          }
+        }
+        const timer = ac
+          ? setTimeout(() => {
+              timedOut = true;
+              try {
+                ac.abort(new Error("DeleteAgentMessage timed out after 8000ms"));
+              } catch {}
+            }, 8000)
+          : null;
+        try {
+          const nextInit = ac ? { ...(init || {}), signal: ac.signal } : init;
+          return await origFetch.call(this, input, nextInit);
+        } catch (err) {
+          if (timedOut) {
+            throw new Error("Removing queued message timed out after 8s");
+          }
+          throw err;
+        } finally {
+          if (timer) clearTimeout(timer);
+          if (upstreamSignal && onUpstreamAbort && typeof upstreamSignal.removeEventListener === "function") {
+            upstreamSignal.removeEventListener("abort", onUpstreamAbort);
+          }
+        }
+      }
+
       const matchedPath =
         method === "POST"
           ? pathname.endsWith(ORCH_PATH_STATUS)
