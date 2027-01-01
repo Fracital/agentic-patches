@@ -496,7 +496,7 @@
     ) {
       return latestConfig.background;
     }
-    return { id: "threads" };
+    return { id: "tmobile-velvet" };
   }
 
   function applySnowEffectModState() {
@@ -792,7 +792,13 @@
       const p = Number(val || 0);
       if (Number.isFinite(p) && p > 0 && p <= 65535) base = `http://127.0.0.1:${p}`;
     };
-    if (typeof window !== "undefined") {
+    const isRemoteHttpsOrigin =
+      typeof window !== "undefined" &&
+      window.location?.protocol === "https:" &&
+      !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "");
+    if (isRemoteHttpsOrigin && window.location.origin) {
+      base = window.location.origin;
+    } else if (typeof window !== "undefined") {
       tryBase(window.__agyPersonaProxyBase);
       tryPort(window.__agyDiscoveredProxyPort);
     }
@@ -2344,7 +2350,7 @@
     "to antigravity",
   ]);
   const GREETING_RE =
-    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([^\s,!?.]{1,32}(?:\s+[^\s,!?.]{1,32})?)([,!?.]?.*)$/u;
+    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening|to\s+see\s+you)|Welcome(?:\s+back)?)(,?\s+)([^\s,!?.]{1,32}(?:\s+[^\s,!?.]{1,32})?)([,!?.]?.*)$/u;
   const GREETING_SPLIT_SELECTOR =
     "h1, h2, h3, h4, p, [class*='greeting' i], [class*='welcome' i], [class*='hero' i], [class*='empty' i], [data-testid*='greeting' i], [data-testid*='welcome' i]";
 
@@ -2558,6 +2564,9 @@
       menu.id = MENU_ID;
       menu.setAttribute("role", "menu");
       menu.hidden = true;
+      menu.setAttribute("hidden", "");
+      menu.setAttribute("aria-hidden", "true");
+      menu.style.display = "none";
       document.body.appendChild(menu);
     }
     return menu;
@@ -2579,20 +2588,37 @@
     menu.style.minWidth = `${Math.round(width)}px`;
 
     menu.hidden = false;
+    menu.removeAttribute("hidden");
+    menu.removeAttribute("aria-hidden");
+    menu.style.display = "";
     const mRect = menu.getBoundingClientRect();
 
-    let left = Math.min(rect.left, vw - mRect.width - 12);
-    left = Math.max(12, Math.min(left, vw - mRect.width - 12));
+    const estWidth = mRect.width > 0 ? mRect.width : width;
+    let left = Math.min(rect.left, vw - estWidth - 12);
+    left = Math.max(12, Math.min(left, vw - estWidth - 12));
     const isProfileTrigger =
-      anchor.id === SIDEBAR_PROFILE_BAR_ID ||
-      Boolean(anchor.classList?.contains?.("agy-tabstrip-profile"));
+      targetAnchor.id === SIDEBAR_PROFILE_BAR_ID ||
+      Boolean(targetAnchor.classList?.contains?.("agy-tabstrip-profile"));
     const openUpward = isProfileTrigger
       ? rect.bottom > vh * 0.5
       : rect.bottom + 6 + mRect.height > vh - 12;
-    let top = openUpward ? rect.top - mRect.height - 6 : rect.bottom + 6;
-    top = Math.max(12, Math.min(top, Math.max(12, vh - mRect.height - 12)));
+    if (openUpward) {
+      // Anchor via bottom so the menu opens upward even if mRect.height is 0 before layout.
+      const bottomOffset = Math.max(12, Math.round(vh - rect.top + 6));
+      menu.style.top = "auto";
+      menu.style.bottom = `${bottomOffset}px`;
+      menu.style.maxHeight = `${Math.max(120, Math.round(vh - bottomOffset - 12))}px`;
+    } else {
+      let top = rect.bottom + 6;
+      if (mRect.height > 0) {
+        top = Math.min(top, Math.max(12, vh - mRect.height - 12));
+      }
+      top = Math.max(12, top);
+      menu.style.bottom = "auto";
+      menu.style.top = `${Math.round(top)}px`;
+      menu.style.maxHeight = `${Math.max(120, Math.round(vh - top - 12))}px`;
+    }
     menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(top)}px`;
 
     // Flip floating submenus left/right and clamp vertically so they never clip off-screen.
     const menuRect = menu.getBoundingClientRect();
@@ -4487,6 +4513,672 @@
     return container;
   }
 
+  function getSshUiState() {
+    if (typeof window === "undefined") {
+      return { loaded: false, loading: false, currentHost: "", hosts: [], expanded: false, lastError: "", lastFetchAt: 0 };
+    }
+    window.__agySshState = window.__agySshState || {
+      loaded: false,
+      loading: false,
+      currentHost: "",
+      hosts: [],
+      expanded: false,
+      lastError: "",
+      lastFetchAt: 0,
+    };
+    return window.__agySshState;
+  }
+
+  async function fetchSshUiState(force = false) {
+    const sshState = getSshUiState();
+    if (sshState.loading && !force) return;
+    if (!force && sshState.loaded && Date.now() - sshState.lastFetchAt < 10_000) return;
+    sshState.loading = true;
+    sshState.lastFetchAt = Date.now();
+    try {
+      const res = await fetch("/api/ssh/hosts", { method: "GET" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      sshState.currentHost = String(data?.currentHost || "");
+      const details = Array.isArray(data?.details) ? data.details : [];
+      sshState.hosts = details.filter((d) => d && d.host && d.source !== "known_hosts").map((d) => ({
+        host: String(d.host),
+        source: String(d.source || ""),
+        current: Boolean(d.current),
+      }));
+      if (sshState.hosts.length === 0 && Array.isArray(data?.hosts)) {
+        sshState.hosts = data.hosts.slice(0, 12).map((h) => ({ host: String(h), source: "", current: h === sshState.currentHost }));
+      }
+      sshState.lastError = "";
+      sshState.loaded = true;
+    } catch (err) {
+      sshState.lastError = err?.message || "Failed to load SSH hosts";
+    } finally {
+      sshState.loading = false;
+      try {
+        if (typeof enhanceOpenSshDropdown === "function") enhanceOpenSshDropdown();
+      } catch {}
+    }
+  }
+
+  async function selectSshHostUi(host) {
+    const sshState = getSshUiState();
+    try {
+      const res = await fetch("/api/ssh/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      sshState.currentHost = host;
+      sshState.expanded = false;
+      sshState.lastError = "";
+      try {
+        if (typeof enhanceOpenSshDropdown === "function") enhanceOpenSshDropdown();
+        if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
+      } catch {}
+    } catch (err) {
+      sshState.lastError = err?.message || "Failed to select SSH host";
+    }
+  }
+
+  function getFirejailUiState() {
+    if (typeof window === "undefined") {
+      return {
+        loaded: false,
+        loading: false,
+        platform: "",
+        landlockAbi: 0,
+        jailsRoot: "~/jails",
+        activeMode: "host",
+        activeJail: "",
+        activeRemoteHost: "",
+        jails: [],
+        workspaceProjects: [],
+        inProjectExec: false,
+        expanded: false,
+        popoverOpen: false,
+        creating: false,
+        lastExecOutput: "",
+        lastExecCode: null,
+        lastError: "",
+        lastFetchAt: 0,
+      };
+    }
+    window.__agyFirejailState = window.__agyFirejailState || {
+      loaded: false,
+      loading: false,
+      platform: "",
+      landlockAbi: 0,
+      jailsRoot: "~/jails",
+      activeMode: "host",
+      activeJail: "",
+      jails: [],
+      expanded: false,
+      popoverOpen: false,
+      creating: false,
+      lastExecOutput: "",
+      lastExecCode: null,
+      lastError: "",
+      lastFetchAt: 0,
+    };
+    return window.__agyFirejailState;
+  }
+
+  async function fetchFirejailUiState(force = false) {
+    const fjState = getFirejailUiState();
+    if (fjState.loading && !force) return;
+    if (!force && fjState.loaded && Date.now() - fjState.lastFetchAt < 10_000) return;
+    fjState.loading = true;
+    fjState.lastFetchAt = Date.now();
+    try {
+      const res = await fetch("/api/firejail/jails", { method: "GET" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      fjState.platform = String(data?.platform || "");
+      fjState.landlockAbi = Number(data?.landlockAbi || 0);
+      fjState.jailsRoot = String(data?.jailsRoot || "~/jails");
+      fjState.activeMode = String(data?.activeMode || "host");
+      fjState.activeJail = String(data?.activeJail || "");
+      fjState.activeRemoteHost = String(data?.activeRemoteHost || "");
+      fjState.jails = Array.isArray(data?.jails) ? data.jails : [];
+      fjState.workspaceProjects = Array.isArray(data?.workspaceProjects) ? data.workspaceProjects : [];
+      fjState.lastError = "";
+      fjState.loaded = true;
+    } catch (err) {
+      fjState.lastError = err?.message || "Failed to load jails";
+    } finally {
+      fjState.loading = false;
+      try {
+        if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
+        if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      } catch {}
+    }
+  }
+
+  async function selectFirejailUi(mode, jailName) {
+    const fjState = getFirejailUiState();
+    try {
+      const res = await fetch("/api/firejail/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: mode || (jailName ? "firejail-host" : "host"), jail: jailName || "" }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      fjState.activeMode = mode || (jailName ? "firejail-host" : "host");
+      fjState.activeJail = jailName || "";
+      fjState.expanded = false;
+      fjState.lastError = "";
+      try {
+        if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
+        if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      } catch {}
+    } catch (err) {
+      fjState.lastError = err?.message || "Failed to select jail";
+      if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+    }
+  }
+
+  async function createJailInRootUi(name, projectPath, netNone) {
+    const fjState = getFirejailUiState();
+    const cleanName = String(name || "").trim();
+    if (!cleanName) {
+      fjState.lastError = "Jail name required";
+      if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      return false;
+    }
+    try {
+      const res = await fetch("/api/firejail/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          projectPath: String(projectPath || "").trim(),
+          netNone: Boolean(netNone),
+          privateTmp: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      fjState.creating = false;
+      fjState.lastError = "";
+      await selectFirejailUi("firejail-host", cleanName);
+      await fetchFirejailUiState(true);
+      return true;
+    } catch (err) {
+      fjState.lastError = err?.message || "Failed to create jail";
+      if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      return false;
+    }
+  }
+
+  async function deleteJailUi(name) {
+    const fjState = getFirejailUiState();
+    try {
+      const res = await fetch("/api/firejail/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, removeDir: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (fjState.activeJail === name) {
+        fjState.activeJail = "";
+        fjState.activeMode = "host";
+      }
+      fjState.lastError = "";
+      await fetchFirejailUiState(true);
+    } catch (err) {
+      fjState.lastError = err?.message || "Failed to delete jail";
+      if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+    }
+  }
+
+  async function execInJailUi(cmdLine, inProject = false) {
+    const fjState = getFirejailUiState();
+    const cmd = String(cmdLine || "").trim();
+    if (!cmd) return;
+    try {
+      const res = await fetch("/api/firejail/exec", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jail: fjState.activeJail || "", cmd, inProject: Boolean(inProject) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      fjState.lastExecCode = Number(data?.exitCode ?? 0);
+      fjState.lastExecOutput = String(data?.output || "").trim();
+      fjState.lastError = "";
+    } catch (err) {
+      fjState.lastExecCode = 1;
+      fjState.lastExecOutput = "";
+      fjState.lastError = err?.message || "Sandbox command failed";
+    } finally {
+      if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+    }
+  }
+
+  function makeNativeLocationRow(opts) {
+    const row = document.createElement("div");
+    row.setAttribute("role", "menuitem");
+    row.setAttribute("tabindex", "-1");
+    if (opts.testId) row.setAttribute("data-testid", opts.testId);
+    row.className =
+      "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1.5 gap-1.5 focus:bg-secondary focus:text-foreground hover:bg-secondary hover:text-foreground " +
+      (opts.active ? "text-foreground" : "text-secondary-foreground");
+
+    const iconWrap = document.createElement("span");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.className = "flex h-4 w-4 shrink-0 items-center justify-center opacity-80";
+    iconWrap.style.cssText = "width:16px;height:16px;flex:0 0 16px;";
+    iconWrap.innerHTML = opts.iconSvg;
+    row.appendChild(iconWrap);
+
+    const textCol = document.createElement("div");
+    textCol.className = "flex flex-col min-w-0 flex-1";
+    const titleEl = document.createElement("span");
+    titleEl.className = "text-sm leading-tight truncate";
+    titleEl.textContent = opts.title;
+    textCol.appendChild(titleEl);
+    if (opts.subtitle) {
+      const subEl = document.createElement("span");
+      subEl.className = "text-xs opacity-60 leading-tight truncate";
+      subEl.textContent = opts.subtitle;
+      textCol.appendChild(subEl);
+    }
+    row.appendChild(textCol);
+
+    if (opts.active) {
+      const chk = document.createElement("span");
+      chk.setAttribute("aria-hidden", "true");
+      chk.className = "ml-auto flex shrink-0 items-center justify-center";
+      chk.style.cssText = "width:14px;height:14px;";
+      chk.innerHTML = CHECK_ICON_SVG;
+      row.appendChild(chk);
+    } else if (opts.chevron) {
+      const chev = document.createElement("span");
+      chev.setAttribute("aria-hidden", "true");
+      chev.className = "ml-auto flex shrink-0 items-center justify-center opacity-50";
+      chev.style.cssText = "width:14px;height:14px;";
+      chev.innerHTML = RIGHT_CHEVRON_SVG;
+      row.appendChild(chev);
+    }
+
+    row.addEventListener("pointerdown", (ev) => {
+      ev.stopPropagation();
+    });
+    row.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      opts.onSelect?.();
+    });
+    return row;
+  }
+
+  function buildFirejailEnvSections(containerEl) {
+    const sshState = getSshUiState();
+    if (!sshState.loaded && !sshState.loading) {
+      void fetchSshUiState(false);
+    }
+
+    const sshIcon =
+      '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.25L6.75 8L4.5 9.75"/><path d="M8.5 9.75H11.5"/></svg>';
+
+    const sshActive = Boolean(sshState.currentHost);
+    const sshSub = sshActive ? sshState.currentHost : "Connect to a remote host";
+
+    containerEl.appendChild(
+      makeNativeLocationRow({
+        testId: "location-ssh",
+        iconSvg: sshIcon,
+        title: "SSH",
+        subtitle: sshSub,
+        active: sshActive,
+        chevron: !sshActive,
+        onSelect: () => {
+          sshState.expanded = !sshState.expanded;
+          if (!sshState.loaded && !sshState.loading) void fetchSshUiState(true);
+          try {
+            if (typeof enhanceOpenSshDropdown === "function") enhanceOpenSshDropdown();
+          } catch {}
+        },
+      })
+    );
+
+    if (sshState.expanded && sshState.hosts.length > 0) {
+      const list = document.createElement("div");
+      list.className = "agy-env-picker-scroll";
+      list.style.cssText = "padding-left:22px;max-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:1px;";
+      for (const h of sshState.hosts) {
+        const isCur = sshActive && sshState.currentHost === h.host;
+        const hr = document.createElement("div");
+        hr.setAttribute("role", "menuitem");
+        hr.setAttribute("data-agy-ssh-host", h.host);
+        hr.className =
+          "agy-overlay-item w-full px-2 py-1 rounded-md text-xs flex items-center cursor-pointer hover:bg-secondary hover:text-foreground " +
+          (isCur ? "text-foreground" : "text-secondary-foreground");
+        const lbl = document.createElement("span");
+        lbl.className = "truncate flex-1";
+        lbl.textContent = h.host;
+        hr.appendChild(lbl);
+        if (isCur) {
+          const chk = document.createElement("span");
+          chk.style.cssText = "width:12px;height:12px;display:flex;align-items:center;justify-content:center;";
+          chk.innerHTML = CHECK_ICON_SVG;
+          hr.appendChild(chk);
+        }
+        hr.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        hr.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void selectSshHostUi(h.host);
+        });
+        list.appendChild(hr);
+      }
+      containerEl.appendChild(list);
+    }
+  }
+
+  const JAIL_POPOVER_ID = "agy-jail-picker-popover";
+  const JAIL_SHIELD_SVG =
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.75L13 3.75V7.75C13 10.95 10.85 13.45 8 14.25C5.15 13.45 3 10.95 3 7.75V3.75L8 1.75Z"/></svg>';
+
+  function closeJailPopover() {
+    const fjState = getFirejailUiState();
+    fjState.popoverOpen = false;
+    const pop = document.getElementById(JAIL_POPOVER_ID);
+    if (pop) pop.remove();
+    const trig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
+    if (trig) trig.setAttribute("aria-expanded", "false");
+  }
+
+  function renderJailPopover() {
+    if (typeof document === "undefined") return;
+    const trig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
+    if (!trig) return;
+    const fjState = getFirejailUiState();
+    let pop = document.getElementById(JAIL_POPOVER_ID);
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.id = JAIL_POPOVER_ID;
+      pop.setAttribute("role", "menu");
+      pop.setAttribute("data-agy-own", "1");
+      pop.className = "agy-overlay bg-popover text-popover-foreground rounded-xl shadow-xl p-1.5 flex flex-col gap-0.5";
+      pop.style.cssText =
+        "position:fixed;z-index:2147483000;min-width:260px;max-width:320px;background:var(--popover,var(--agy-theme-card,#0f0011));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:0 12px 32px rgba(0,0,0,0.45);";
+      pop.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      pop.addEventListener("click", (ev) => ev.stopPropagation());
+      document.body.appendChild(pop);
+    }
+    const r = trig.getBoundingClientRect();
+    const popTop = Math.max(8, r.top - 8);
+    pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 328, r.left))}px`;
+    pop.style.bottom = `${Math.max(8, window.innerHeight - popTop)}px`;
+    pop.style.top = "auto";
+    pop.textContent = "";
+
+    const activeJail = String(fjState.activeJail || "");
+    const activeJailObj = activeJail ? fjState.jails.find((j) => String(j?.name || "") === activeJail) : null;
+    const sshState = typeof getSshUiState === "function" ? getSshUiState() : null;
+    const sshHostLabel = String(sshState?.currentHost || fjState.activeRemoteHost || "");
+    const header = document.createElement("div");
+    header.className = "px-2 py-1 text-xs font-medium text-muted-foreground flex items-center justify-between gap-2";
+    header.textContent = sshHostLabel
+      ? `Jails (${fjState.jailsRoot || "~/jails"}) | SSH: ${sshHostLabel}`
+      : `Jails (${fjState.jailsRoot || "~/jails"})`;
+    pop.appendChild(header);
+
+    pop.appendChild(
+      makeNativeLocationRow({
+        testId: "jail-option-none",
+        iconSvg: JAIL_SHIELD_SVG,
+        title: "No Jail (Host)",
+        subtitle: "Run directly on selected host",
+        active: !activeJail,
+        chevron: false,
+        onSelect: () => {
+          void selectFirejailUi("host", "");
+          closeJailPopover();
+        },
+      })
+    );
+
+    if (fjState.jails.length > 0) {
+      const list = document.createElement("div");
+      list.style.cssText = "max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:1px;";
+      for (const j of fjState.jails) {
+        const name = String(j?.name || "").trim();
+        if (!name) continue;
+        const isCur = activeJail === name;
+        const sub = j?.projectPath ? String(j.projectPath) : String(j?.privateDir || `~/jails/${name}`);
+        const rowWrap = document.createElement("div");
+        rowWrap.className = "flex items-center gap-0.5";
+        const row = makeNativeLocationRow({
+          testId: `jail-option-${name}`,
+          iconSvg: JAIL_SHIELD_SVG,
+          title: name,
+          subtitle: sub,
+          active: isCur,
+          chevron: false,
+          onSelect: () => {
+            void selectFirejailUi("firejail-host", name);
+            closeJailPopover();
+          },
+        });
+        row.style.flex = "1";
+        rowWrap.appendChild(row);
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.title = `Delete jail ${name}`;
+        delBtn.setAttribute("aria-label", `Delete jail ${name}`);
+        delBtn.className = "agy-button shrink-0 w-6 h-6 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer";
+        delBtn.textContent = "x";
+        delBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        delBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void deleteJailUi(name);
+        });
+        rowWrap.appendChild(delBtn);
+        list.appendChild(rowWrap);
+      }
+      pop.appendChild(list);
+    }
+
+    if (activeJail) {
+      const execWrap = document.createElement("div");
+      execWrap.className = "flex flex-col gap-1 px-1.5 pt-1";
+      const execRow = document.createElement("form");
+      execRow.className = "flex items-center gap-1";
+      const cmdInput = document.createElement("input");
+      cmdInput.type = "text";
+      cmdInput.placeholder = `Run in ${activeJail} (e.g. pwd)`;
+      cmdInput.className = "flex-1 min-w-0 px-2 py-1 rounded-md text-xs bg-secondary text-foreground outline-none";
+      const runBtn = document.createElement("button");
+      runBtn.type = "submit";
+      runBtn.className = "px-2 py-1 rounded-md text-xs font-medium bg-secondary text-foreground hover:opacity-90 cursor-pointer shrink-0";
+      runBtn.textContent = "Run";
+      execRow.appendChild(cmdInput);
+      execRow.appendChild(runBtn);
+      execWrap.appendChild(execRow);
+      const hasLinkedProj = Boolean(activeJailObj && activeJailObj.projectPath);
+      if (hasLinkedProj) {
+        const projToggle = document.createElement("label");
+        projToggle.className = "flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none";
+        const projChk = document.createElement("input");
+        projChk.type = "checkbox";
+        projChk.checked = Boolean(fjState.inProjectExec);
+        projChk.addEventListener("change", () => {
+          fjState.inProjectExec = projChk.checked;
+        });
+        projToggle.appendChild(projChk);
+        projToggle.appendChild(document.createTextNode("Run in linked project dir"));
+        execWrap.appendChild(projToggle);
+      }
+      execRow.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void execInJailUi(cmdInput.value, hasLinkedProj && fjState.inProjectExec);
+      });
+      pop.appendChild(execWrap);
+      if (fjState.lastExecOutput || fjState.lastExecCode !== null) {
+        const outPre = document.createElement("pre");
+        outPre.className = "mx-1.5 mt-1 px-2 py-1 rounded-md text-xs bg-secondary text-foreground overflow-x-auto";
+        outPre.style.cssText = "max-height:80px;overflow-y:auto;margin:4px 6px 2px;white-space:pre-wrap;font-size:11px;";
+        outPre.textContent = `[exit ${fjState.lastExecCode ?? 0}] ${fjState.lastExecOutput || "(no output)"}`;
+        pop.appendChild(outPre);
+      }
+    }
+
+    if (fjState.creating) {
+      const form = document.createElement("form");
+      form.className = "flex flex-col gap-1.5 px-1.5 py-1.5";
+      const nameIn = document.createElement("input");
+      nameIn.type = "text";
+      nameIn.placeholder = "Jail name (e.g. myproj)";
+      nameIn.className = "w-full px-2 py-1 rounded-md text-xs bg-secondary text-foreground outline-none";
+      const projIn = document.createElement("input");
+      projIn.type = "text";
+      projIn.placeholder = "Project path (optional, e.g. ~/src/infra)";
+      projIn.className = "w-full px-2 py-1 rounded-md text-xs bg-secondary text-foreground outline-none";
+      if (Array.isArray(fjState.workspaceProjects) && fjState.workspaceProjects.length > 0) {
+        const projSel = document.createElement("select");
+        projSel.setAttribute("data-testid", "jail-project-select");
+        projSel.className = "w-full px-2 py-1 rounded-md text-xs bg-secondary text-foreground outline-none";
+        const blankOpt = document.createElement("option");
+        blankOpt.value = "";
+        blankOpt.textContent = "Pick a project from ~/src/...";
+        projSel.appendChild(blankOpt);
+        for (const p of fjState.workspaceProjects) {
+          if (!p?.name || !p?.path) continue;
+          const opt = document.createElement("option");
+          opt.value = String(p.path);
+          opt.textContent = String(p.name);
+          projSel.appendChild(opt);
+        }
+        projSel.addEventListener("change", () => {
+          const pickedPath = projSel.value;
+          if (!pickedPath) return;
+          projIn.value = pickedPath;
+          if (!nameIn.value.trim()) {
+            const base = pickedPath.split("/").filter(Boolean).pop() || "";
+            if (base) nameIn.value = base.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+          }
+        });
+        form.appendChild(projSel);
+      }
+      const netLbl = document.createElement("label");
+      netLbl.className = "flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none";
+      const netChk = document.createElement("input");
+      netChk.type = "checkbox";
+      netLbl.appendChild(netChk);
+      netLbl.appendChild(document.createTextNode("Block network (net=none)"));
+      const btnBar = document.createElement("div");
+      btnBar.className = "flex items-center justify-end gap-1";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "px-2 py-1 rounded-md text-xs text-muted-foreground hover:bg-secondary cursor-pointer";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        fjState.creating = false;
+        renderJailPopover();
+      });
+      const createBtn = document.createElement("button");
+      createBtn.type = "submit";
+      createBtn.className = "px-2 py-1 rounded-md text-xs font-medium bg-secondary text-foreground hover:opacity-90 cursor-pointer";
+      createBtn.textContent = "Create";
+      btnBar.appendChild(cancelBtn);
+      btnBar.appendChild(createBtn);
+      form.appendChild(nameIn);
+      form.appendChild(projIn);
+      form.appendChild(netLbl);
+      form.appendChild(btnBar);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void createJailInRootUi(nameIn.value, projIn.value, netChk.checked);
+      });
+      pop.appendChild(form);
+    } else {
+      pop.appendChild(
+        makeNativeLocationRow({
+          testId: "jail-option-create",
+          iconSvg: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>',
+          title: "New Jail in ~/jails/",
+          subtitle: "Isolate a project independently of SSH",
+          active: false,
+          chevron: false,
+          onSelect: () => {
+            fjState.creating = true;
+            renderJailPopover();
+          },
+        })
+      );
+    }
+
+    if (fjState.lastError) {
+      const errEl = document.createElement("div");
+      errEl.className = "px-2 py-1 text-xs text-destructive";
+      errEl.textContent = fjState.lastError;
+      pop.appendChild(errEl);
+    }
+  }
+
+  function ensureJailPickerTrigger() {
+    if (typeof document === "undefined") return;
+    const locBtn = document.querySelector('[data-testid="location-selector-trigger"]');
+    if (!(locBtn instanceof HTMLElement) || !locBtn.parentElement) return;
+    const fjState = getFirejailUiState();
+    if (!fjState.loaded && !fjState.loading) {
+      void fetchFirejailUiState(false);
+    }
+    let btn = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
+    if (!(btn instanceof HTMLElement)) {
+      btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("data-testid", "agy-jail-picker-trigger");
+      btn.setAttribute("aria-haspopup", "menu");
+      btn.setAttribute("aria-expanded", "false");
+      btn.className =
+        "agy-button agy-button-custom inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary py-1 text-base rounded-full gap-1 pl-2 pr-1.5 w-fit min-w-0";
+      btn.style.height = "28px";
+      btn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const st = getFirejailUiState();
+        if (st.popoverOpen) {
+          closeJailPopover();
+        } else {
+          try {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          } catch {}
+          st.popoverOpen = true;
+          btn.setAttribute("aria-expanded", "true");
+          void fetchFirejailUiState(true);
+          renderJailPopover();
+        }
+      });
+      locBtn.parentElement.insertBefore(btn, locBtn.nextSibling);
+      document.addEventListener("click", (ev) => {
+        const st = getFirejailUiState();
+        if (!st.popoverOpen) return;
+        const pop = document.getElementById(JAIL_POPOVER_ID);
+        if (pop && pop.contains(ev.target)) return;
+        if (btn.contains(ev.target)) return;
+        closeJailPopover();
+      });
+    } else if (btn.parentElement !== locBtn.parentElement) {
+      locBtn.parentElement.insertBefore(btn, locBtn.nextSibling);
+    }
+    const labelText = fjState.activeJail ? `Jail: ${fjState.activeJail}` : "Jail";
+    if (btn.getAttribute("data-jail-label") !== labelText) {
+      btn.setAttribute("data-jail-label", labelText);
+      btn.innerHTML = `${JAIL_SHIELD_SVG}<span class="truncate">${labelText}</span><svg width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" class="shrink-0 opacity-70"><path d="M480-360 280-560h400L480-360Z"/></svg>`;
+    }
+  }
+
   function enhanceEnvironmentPickerMenu() {
     try {
       const anchorEls = [];
@@ -4583,30 +5275,30 @@
 
       if (anchorEls.length === 0) return;
 
-      if (!devEnvsState.loaded && !devEnvsState.loading) {
-        devEnvsInitialFetchStarted = true;
-        void refreshDevEnvsState({ silent: true });
+      const fjState = getFirejailUiState();
+      const sshState = getSshUiState();
+      if (!fjState.loaded && !fjState.loading) {
+        void fetchFirejailUiState(false);
+      }
+      if (!sshState.loaded && !sshState.loading) {
+        void fetchSshUiState(false);
       }
 
-      const envs = (Array.isArray(devEnvsState.envs) ? devEnvsState.envs : []).filter((e) =>
-        String(e?.id || "").trim()
-      );
-      const profiles = (Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : []).filter((p) =>
-        String(p?.slug || p?.name || p?.id || "").trim()
-      );
-      const lastError = String(devEnvsState.lastError || "").trim();
       const renderSig = JSON.stringify({
-        loading: Boolean(devEnvsState.loading),
-        error: lastError,
-        envs: envs.map((e) => [
-          String(e?.id || "").trim(),
-          String(e?.sshHost || "").trim(),
-          String(e?.repo || "").trim(),
-          String(e?.vibeosUrl || e?.intUrl || "").trim(),
-        ]),
-        profiles: profiles.map((p) => [
-          String(p?.slug || p?.name || p?.id || "").trim(),
-          String(p?.toolchain || "").trim(),
+        loading: Boolean(fjState.loading),
+        error: fjState.lastError,
+        platform: fjState.platform,
+        landlockAbi: fjState.landlockAbi,
+        activeMode: fjState.activeMode,
+        activeJail: fjState.activeJail,
+        fjExpanded: Boolean(fjState.expanded),
+        sshExpanded: Boolean(sshState.expanded),
+        sshHost: sshState.currentHost,
+        sshCount: sshState.hosts.length,
+        jails: fjState.jails.map((j) => [
+          String(j?.name || ""),
+          String(j?.targetMode || ""),
+          String(j?.remoteHost || ""),
         ]),
       });
 
@@ -4629,7 +5321,6 @@
           if (anchorEl.nextSibling !== container) {
             parent.insertBefore(container, anchorEl.nextSibling);
           }
-          // Skip DOM rebuild when state is unchanged to preserve scroll position and inline feedback.
           if (container.getAttribute?.("data-agy-env-sig") === renderSig) {
             continue;
           }
@@ -4643,15 +5334,7 @@
         }
 
         container.setAttribute("data-agy-env-sig", renderSig);
-        buildHolywispEnvSections({
-          container,
-          envs,
-          profiles,
-          loading: Boolean(devEnvsState.loading),
-          error: lastError,
-          includeManage: true,
-          includeSync: false,
-        });
+        buildFirejailEnvSections(container);
       }
     } catch {}
   }
@@ -4731,30 +5414,30 @@
     }
     if (containers.size === 0) return;
 
-    const envs = (Array.isArray(devEnvsState.envs) ? devEnvsState.envs : []).filter((e) =>
-      String(e?.id || "").trim()
-    );
-    const profiles = (Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : []).filter((p) =>
-      String(p?.slug || p?.name || p?.id || "").trim()
-    );
-    const lastError = String(devEnvsState.lastError || "").trim();
-    if (!devEnvsState.loaded && !devEnvsState.loading) {
-      devEnvsInitialFetchStarted = true;
-      void refreshDevEnvsState({ silent: true });
+    const fjState = getFirejailUiState();
+    const sshState = getSshUiState();
+    if (!fjState.loaded && !fjState.loading) {
+      void fetchFirejailUiState(false);
+    }
+    if (!sshState.loaded && !sshState.loading) {
+      void fetchSshUiState(false);
     }
 
     const renderSig = JSON.stringify({
-      loading: Boolean(devEnvsState.loading),
-      error: lastError,
-      envs: envs.map((e) => [
-        String(e?.id || "").trim(),
-        String(e?.sshHost || "").trim(),
-        String(e?.repo || "").trim(),
-        String(e?.vibeosUrl || e?.intUrl || "").trim(),
-      ]),
-      profiles: profiles.map((p) => [
-        String(p?.slug || p?.name || p?.id || "").trim(),
-        String(p?.toolchain || "").trim(),
+      loading: Boolean(fjState.loading),
+      error: fjState.lastError,
+      platform: fjState.platform,
+      landlockAbi: fjState.landlockAbi,
+      activeMode: fjState.activeMode,
+      activeJail: fjState.activeJail,
+      fjExpanded: Boolean(fjState.expanded),
+      sshExpanded: Boolean(sshState.expanded),
+      sshHost: sshState.currentHost,
+      sshCount: sshState.hosts.length,
+      jails: fjState.jails.map((j) => [
+        String(j?.name || ""),
+        String(j?.targetMode || ""),
+        String(j?.remoteHost || ""),
       ]),
     });
 
@@ -4772,15 +5455,7 @@
         if (existing.getAttribute?.("data-agy-env-sig") === renderSig) continue;
         existing.textContent = "";
         existing.setAttribute("data-agy-env-sig", renderSig);
-        buildHolywispEnvSections({
-          container: existing,
-          envs,
-          profiles,
-          loading: Boolean(devEnvsState.loading),
-          error: lastError,
-          includeManage: true,
-          includeSync: true,
-        });
+        buildFirejailEnvSections(existing);
         continue;
       }
 
@@ -4792,15 +5467,7 @@
       sec.className = "agy-ssh-dev-envs-section agy-env-picker-sections";
       stopPopoverDismiss(sec);
 
-      buildHolywispEnvSections({
-        container: sec,
-        envs,
-        profiles,
-        loading: Boolean(devEnvsState.loading),
-        error: lastError,
-        includeManage: true,
-        includeSync: true,
-      });
+      buildFirejailEnvSections(sec);
 
       if (insertBeforeEl && insertBeforeEl.parentElement === targetContainer) {
         targetContainer.insertBefore(sec, insertBeforeEl);
@@ -4811,17 +5478,13 @@
   }
 
   function ensureDevEnvsTrigger() {
-    // Standalone sidebar footer button and composer env-scope pill retired; Dev Envs live in SSH: devbox dropdown.
+    // Standalone holywisp env button, composer env-scope pill, and startup poll retired; use simple SSH + Firejail.
     const stale = document.getElementById(DEV_ENVS_TRIGGER_ID);
     if (stale) stale.remove();
     const staleScope = document.getElementById(ENV_SCOPE_TRIGGER_ID);
     if (staleScope) staleScope.remove();
     const staleScopeMenu = document.getElementById(ENV_SCOPE_MENU_ID);
     if (staleScopeMenu) staleScopeMenu.remove();
-    if (!devEnvsInitialFetchStarted) {
-      devEnvsInitialFetchStarted = true;
-      void refreshDevEnvsState({ silent: true });
-    }
   }
 
   function ensureSidebarProfileBar(forceSettingsScan = false) {
@@ -5441,6 +6104,24 @@
     }
   }
 
+  function syncProviderSwitchTrackState(track, checked) {
+    if (!track) return;
+    const isOn = Boolean(checked);
+    track.setAttribute("data-checked", isOn ? "true" : "false");
+    track.classList?.toggle?.("is-checked", isOn);
+  }
+
+  function createProviderSwitchTrack(checked) {
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    const thumb = document.createElement("span");
+    thumb.className = "agy-switch-thumb";
+    thumb.setAttribute("aria-hidden", "true");
+    track.appendChild(thumb);
+    syncProviderSwitchTrackState(track, checked);
+    return track;
+  }
+
   function buildAutoSwitchControl(opts = {}) {
     const label = document.createElement("label");
     label.className = "agy-autoswitch";
@@ -5461,13 +6142,14 @@
     input.disabled =
       typeof window.agyAccountBridge?.setAutoSwitch !== "function" &&
       typeof window.agyAccountBridge?.switchProfile !== "function";
+    const track = createProviderSwitchTrack(input.checked);
+    if (input.disabled) track.setAttribute("data-disabled", "true");
     input.addEventListener("click", (ev) => ev.stopPropagation());
     input.addEventListener("change", () => {
       input.setAttribute("aria-checked", input.checked ? "true" : "false");
+      syncProviderSwitchTrackState(track, input.checked);
       void setAutoSwitchFromUi(input.checked, opts);
     });
-    const track = document.createElement("span");
-    track.className = "agy-provider-switch-track";
     sw.appendChild(input);
     sw.appendChild(track);
     label.appendChild(text);
@@ -5975,11 +6657,14 @@
     const canEnable = typeof bridge?.enableProfile === "function" || typeof bridge?.switchProfile === "function";
     const canDisable = typeof bridge?.disableProfile === "function" || typeof bridge?.switchProfile === "function";
     toggle.disabled = inPool ? !canDisable : !canEnable;
+    const track = createProviderSwitchTrack(inPool);
+    if (toggle.disabled) track.setAttribute("data-disabled", "true");
     sw.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("change", async () => {
       const next = Boolean(toggle.checked);
       toggle.setAttribute("aria-checked", next ? "true" : "false");
+      syncProviderSwitchTrackState(track, next);
       applyOptimisticProfileMutation(
         profile,
         next ? { inPool: true, suspended: false } : { inPool: false, active: false }
@@ -6004,8 +6689,6 @@
         } catch {}
       }
     });
-    const track = document.createElement("span");
-    track.className = "agy-provider-switch-track";
     sw.appendChild(toggle);
     sw.appendChild(track);
     sw.addEventListener("click", (ev) => ev.stopPropagation());
@@ -6142,10 +6825,12 @@
     toggle.setAttribute("aria-checked", inPool ? "true" : "false");
     toggle.setAttribute("aria-label", `${inPool ? "Disable" : "Enable"} ${displayLabel}`);
     toggle.title = inPool ? "In pool. Turn off to stop using this account." : "Off. Turn on to use this account.";
+    const track = createProviderSwitchTrack(inPool);
     toggle.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("change", async () => {
       const next = Boolean(toggle.checked);
       toggle.setAttribute("aria-checked", next ? "true" : "false");
+      syncProviderSwitchTrackState(track, next);
       try {
         const nextSt = await personaApiFetch("/_agy/persona/minimax/accounts/pool", {
           method: "POST",
@@ -6158,8 +6843,6 @@
         if (opts.onError) opts.onError(String(e?.message || e || "Failed to update MiniMax account"));
       }
     });
-    const track = document.createElement("span");
-    track.className = "agy-provider-switch-track";
     sw.appendChild(toggle);
     sw.appendChild(track);
     sw.addEventListener("click", (ev) => ev.stopPropagation());
@@ -6797,10 +7480,12 @@
     toggle.checked = inPool;
     toggle.setAttribute("aria-checked", inPool ? "true" : "false");
     toggle.setAttribute("aria-label", `${inPool ? "Disable" : "Enable"} ${displayLabel}`);
+    const track = createProviderSwitchTrack(inPool);
     toggle.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("change", async () => {
       const next = Boolean(toggle.checked);
       toggle.setAttribute("aria-checked", next ? "true" : "false");
+      syncProviderSwitchTrackState(track, next);
       try {
         await personaApiFetch(`/_agy/providers/${providerId}/accounts/pool`, {
           method: "POST",
@@ -6811,11 +7496,10 @@
       } catch (err) {
         toggle.checked = !next;
         toggle.setAttribute("aria-checked", !next ? "true" : "false");
+        syncProviderSwitchTrackState(track, !next);
         if (opts.onError) opts.onError(String(err?.message || err));
       }
     });
-    const track = document.createElement("span");
-    track.className = "agy-provider-switch-track";
     sw.appendChild(toggle);
     sw.appendChild(track);
     row.appendChild(sw);
@@ -7000,15 +7684,15 @@
     toggle.checked = enabled;
     toggle.setAttribute("aria-checked", enabled ? "true" : "false");
     toggle.setAttribute("aria-label", `${enabled ? "Disable" : "Enable"} Tokenmaxxing sync`);
+    const track = createProviderSwitchTrack(enabled);
     toggle.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("change", async () => {
       const next = Boolean(toggle.checked);
       toggle.setAttribute("aria-checked", next ? "true" : "false");
+      syncProviderSwitchTrackState(track, next);
       await setModEnabled("tokenmaxxing", next);
       if (opts.onMutate) opts.onMutate(false);
     });
-    const track = document.createElement("span");
-    track.className = "agy-provider-switch-track";
     sw.appendChild(toggle);
     sw.appendChild(track);
     row.appendChild(sw);
@@ -7404,8 +8088,7 @@
       piiToggle.checked = piiChecked;
       piiToggle.setAttribute("aria-checked", piiChecked ? "true" : "false");
       piiToggle.setAttribute("aria-label", "Hide PII in account list");
-      const piiTrack = document.createElement("span");
-      piiTrack.className = "agy-provider-switch-track";
+      const piiTrack = createProviderSwitchTrack(piiChecked);
       piiSwitch.appendChild(piiToggle);
       piiSwitch.appendChild(piiTrack);
       const piiText = document.createElement("span");
@@ -7415,6 +8098,7 @@
       piiToggle.addEventListener("change", () => {
         const next = Boolean(piiToggle.checked);
         piiToggle.setAttribute("aria-checked", next ? "true" : "false");
+        syncProviderSwitchTrackState(piiTrack, next);
         setHideAccountPiiEnabled(next);
         if (onMutate) onMutate(true);
       });
@@ -9297,9 +9981,12 @@
     });
     const refreshViewUsageSubmenu = () => {
       enhanceOpenUsagePopup();
-      if (typeof refreshUsage === "function") {
+      const bridge = typeof window !== "undefined" ? window.agyAccountBridge : null;
+      if (typeof refreshUsage === "function" && bridge && typeof bridge.getUsage === "function") {
         void Promise.resolve(refreshUsage(false))
-          .then(() => enhanceOpenUsagePopup())
+          .then((res) => {
+            if (res) enhanceOpenUsagePopup();
+          })
           .catch(() => {});
       }
     };
@@ -9358,23 +10045,23 @@
         sub.appendChild(
           mkItemBtn("Swap Monitors", {
             onClick: () => {
+              closeMenu();
               const bridge = getActiveMultiMonitorBridge();
               if (bridge && typeof bridge.swapMonitors === "function") {
                 void Promise.resolve(bridge.swapMonitors()).catch(() => {});
               }
-              closeMenu();
             },
           })
         );
         sub.appendChild(
           mkItemBtn("Re-snap Windows", {
             onClick: () => {
+              closeMenu();
               const bridge = getActiveMultiMonitorBridge();
               const fn = bridge?.resnapWindows || bridge?.resnap;
               if (typeof fn === "function") {
                 void Promise.resolve(fn.call(bridge)).catch(() => {});
               }
-              closeMenu();
             },
           })
         );
@@ -9514,14 +10201,27 @@
     }
     lastMenuRenderSig = "";
     const menu = document.getElementById(MENU_ID);
-    if (menu) menu.hidden = true;
+    if (menu) {
+      menu.hidden = true;
+      menu.setAttribute("hidden", "");
+      menu.setAttribute("aria-hidden", "true");
+      menu.style.display = "none";
+    }
     if (currentAnchor) currentAnchor.setAttribute("aria-expanded", "false");
   }
 
   function handleProfileTriggerClick(anchorEl) {
     if (!(anchorEl instanceof HTMLElement)) return;
     const menu = document.getElementById(MENU_ID);
-    if (menuOpen && currentAnchor === anchorEl && menu && menu.isConnected && !menu.hidden) {
+    if (
+      menuOpen &&
+      currentAnchor === anchorEl &&
+      menu &&
+      menu.isConnected &&
+      !menu.hidden &&
+      !menu.hasAttribute("hidden") &&
+      menu.style.display !== "none"
+    ) {
       closeMenu();
       return;
     }
@@ -9530,9 +10230,18 @@
     }
     currentAnchor = anchorEl;
     openMenu();
-    void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
-      if (menuOpen && currentAnchor) renderMenu(true);
-    });
+    const bridge = typeof window !== "undefined" ? window.agyAccountBridge : null;
+    const initTasks = [];
+    if (bridge && typeof bridge.getStatus === "function") initTasks.push(refreshStatus());
+    if (bridge && (typeof bridge.getConfig === "function" || typeof bridge.getIdentity === "function")) {
+      initTasks.push(refreshConfigAndIdentity());
+    }
+    if (bridge && typeof bridge.getUsage === "function") initTasks.push(refreshUsage(false));
+    if (initTasks.length > 0) {
+      void Promise.all(initTasks).then(() => {
+        if (menuOpen && currentAnchor) renderMenu(true);
+      });
+    }
   }
 
   function toggleMenu() {
@@ -10437,6 +11146,7 @@
     const hdrRow = document.createElement("div");
     hdrRow.style.display = "inline-flex";
     hdrRow.style.alignItems = "center";
+    hdrRow.style.gap = "8px";
 
     const hdr = document.createElement("div");
     hdr.className = "agy-section-title";
@@ -10462,6 +11172,7 @@
     const controls = document.createElement("div");
     controls.style.display = "inline-flex";
     controls.style.alignItems = "center";
+    controls.style.gap = "6px";
     controls.style.flexShrink = "0";
 
     const enableAllBtn = document.createElement("button");
@@ -10615,12 +11326,12 @@
       toggle.checked = mods[def.id] !== false;
       toggle.setAttribute("aria-label", `Toggle ${def.title}`);
       toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
+      const track = createProviderSwitchTrack(toggle.checked);
       toggle.addEventListener("change", () => {
         toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
+        syncProviderSwitchTrackState(track, toggle.checked);
         void setModEnabled(def.id, toggle.checked);
       });
-      const track = document.createElement("span");
-      track.className = "agy-provider-switch-track";
       switchLabel.appendChild(toggle);
       switchLabel.appendChild(track);
 
@@ -10813,11 +11524,13 @@
     if (roToggle) {
       roToggle.checked = snap.readOnly;
       roToggle.setAttribute("aria-checked", snap.readOnly ? "true" : "false");
+      syncProviderSwitchTrackState(roToggle.parentElement?.querySelector?.(".agy-provider-switch-track"), snap.readOnly);
     }
     const shellToggle = card.querySelector?.("[data-agy-rmcp-shell]");
     if (shellToggle) {
       shellToggle.checked = snap.allowShell;
       shellToggle.setAttribute("aria-checked", snap.allowShell ? "true" : "false");
+      syncProviderSwitchTrackState(shellToggle.parentElement?.querySelector?.(".agy-provider-switch-track"), snap.allowShell);
     }
     const rootsInput = card.querySelector?.("[data-agy-rmcp-roots]");
     if (rootsInput && document.activeElement !== rootsInput) {
@@ -10894,12 +11607,12 @@
     toggle.setAttribute(attrName, "1");
     toggle.className = "agy-provider-toggle";
     toggle.setAttribute("aria-label", labelText);
+    const track = createProviderSwitchTrack(toggle.checked);
     toggle.addEventListener("change", () => {
       toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
+      syncProviderSwitchTrackState(track, toggle.checked);
       void onChange(toggle.checked);
     });
-    const track = document.createElement("span");
-    track.className = "agy-provider-switch-track";
     switchLabel.appendChild(toggle);
     switchLabel.appendChild(track);
     row.appendChild(info);
@@ -11335,6 +12048,11 @@
       if (Number.isFinite(p) && p > 0 && p <= 65535) add(`http://127.0.0.1:${p}`);
     };
 
+    if (typeof window !== "undefined" && window.location?.protocol === "https:" &&
+        !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "") &&
+        window.location.origin) {
+      return [window.location.origin];
+    }
     if (typeof window !== "undefined") {
       add(window.__agyPersonaProxyBase);
       addPort(window.__agyDiscoveredProxyPort);
@@ -14193,7 +14911,7 @@ const OPENCODE_LOGO_SVG =
         iconEl.setAttribute("aria-hidden", "true");
         iconEl.className = "shrink-0 select-none agy-orch-family-icon";
         iconEl.style.cssText =
-          "display:inline-flex;width:14px;height:14px;align-items:center;justify-content:center;flex-shrink:0;margin-left:0;margin-right:4px;vertical-align:middle;";
+          "display:inline-flex;width:14px;height:14px;align-items:center;justify-content:center;flex-shrink:0;margin-left:0;margin-right:6px;vertical-align:middle;";
         iconEl.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(info.logoSvg) : info.logoSvg;
       } else {
         iconEl = document.createElement("img");
@@ -14209,7 +14927,7 @@ const OPENCODE_LOGO_SVG =
         iconEl.setAttribute("draggable", "false");
         iconEl.className = "shrink-0 select-none agy-orch-family-icon";
         iconEl.style.cssText =
-          "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-left:0;margin-right:4px;vertical-align:middle;";
+          "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-left:0;margin-right:6px;vertical-align:middle;";
       }
       if (candidateSvg) {
         candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
@@ -14821,16 +15539,19 @@ const OPENCODE_LOGO_SVG =
         row.setAttribute("aria-expanded", "false");
       }
       row.className =
-        `agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
+        `agy-overlay-item group w-full px-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
         (isActive ? " bg-secondary text-foreground" : "");
+
+      const leftGroup = document.createElement("span");
+      leftGroup.className = "flex min-w-0 items-center gap-1.5";
 
       const iconWrap = document.createElement("span");
       iconWrap.setAttribute("data-icon", "");
       iconWrap.setAttribute("aria-hidden", "true");
       iconWrap.className = "flex shrink-0 items-center justify-center";
-      iconWrap.style.cssText = "width:14px;height:14px;";
+      iconWrap.style.cssText = "width:16px;min-width:16px;max-width:16px;height:16px;flex:0 0 16px;";
       iconWrap.innerHTML = uniqueLogoSvg(logoSvg);
-      row.appendChild(iconWrap);
+      leftGroup.appendChild(iconWrap);
 
       const labelSpan = document.createElement("span");
       labelSpan.className = isOrchestratorSubmenu
@@ -14840,7 +15561,7 @@ const OPENCODE_LOGO_SVG =
       const effortPart = currentLevel && THINKING_LEVEL_LABELS[currentLevel] ? THINKING_LEVEL_LABELS[currentLevel] : "";
       const combined = [inlineBaseLabel, effortPart].filter(Boolean).join(" ");
       labelSpan.textContent = combined ? stripRedundantThinkingSuffix(displayLabel) : displayLabel;
-      row.appendChild(labelSpan);
+      leftGroup.appendChild(labelSpan);
 
       if (combined) {
         const effortLbl = document.createElement("span");
@@ -14849,7 +15570,7 @@ const OPENCODE_LOGO_SVG =
           ? "shrink-0 opacity-70"
           : "shrink-0 opacity-70 text-sm";
         effortLbl.textContent = combined;
-        row.appendChild(effortLbl);
+        leftGroup.appendChild(effortLbl);
       }
 
       if (!isOrchestratorSubmenu && !hideNewBadge) {
@@ -14869,12 +15590,15 @@ const OPENCODE_LOGO_SVG =
         newBadgeInfo.innerHTML = NEW_BADGE_INFO_SVG;
         newBadge.appendChild(newBadgeText);
         newBadge.appendChild(newBadgeInfo);
-        row.appendChild(newBadge);
+        leftGroup.appendChild(newBadge);
       }
+
+      row.appendChild(leftGroup);
 
       if (isActive || hasEffort || suppressEffortFlyout) {
         const trailingWrap = document.createElement("span");
         trailingWrap.className = "ml-auto flex shrink-0 items-center gap-1.5";
+        trailingWrap.style.marginLeft = "auto";
         if (isActive) {
           const checkWrap = document.createElement("span");
           checkWrap.setAttribute("data-testid", "agy-menu-item-check");
@@ -14888,8 +15612,8 @@ const OPENCODE_LOGO_SVG =
           const chevWrap = document.createElement("span");
           chevWrap.setAttribute("aria-hidden", "true");
           chevWrap.setAttribute("data-agy-effort-chevron", "1");
-          chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center pl-1 opacity-50";
-          chevWrap.style.cssText = "width:14px;height:14px;";
+          chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
+          chevWrap.style.cssText = "width:14px;min-width:14px;height:14px;flex:0 0 14px;";
           chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
           trailingWrap.appendChild(chevWrap);
         }
@@ -15509,14 +16233,15 @@ const OPENCODE_LOGO_SVG =
         row.setAttribute("aria-haspopup", "menu");
         row.setAttribute("aria-expanded", "false");
         row.className =
-          "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+          "agy-overlay-item group w-full px-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
           (isFamilyActive ? " bg-secondary text-foreground" : "");
 
         const left = document.createElement("span");
         left.className = "flex min-w-0 items-center gap-1.5";
         const iconWrap = document.createElement("span");
         iconWrap.setAttribute("aria-hidden", "true");
-        iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
+        iconWrap.className = "flex h-4 w-4 shrink-0 items-center justify-center";
+        iconWrap.style.cssText = "width:16px;min-width:16px;max-width:16px;height:16px;flex:0 0 16px;";
         const activeModelLogoSvg =
           isFamilyActive && activeModel
             ? pickModelLogoSvg(
@@ -15566,8 +16291,8 @@ const OPENCODE_LOGO_SVG =
         const chevWrap = document.createElement("span");
         chevWrap.setAttribute("aria-hidden", "true");
         chevWrap.setAttribute("data-agy-provider-chevron", "1");
-        chevWrap.className = "flex shrink-0 items-center justify-center pl-1 opacity-50";
-        chevWrap.style.cssText = "width:14px;height:14px;pointer-events:auto;cursor:pointer;";
+        chevWrap.className = "flex shrink-0 items-center justify-center opacity-50";
+        chevWrap.style.cssText = "width:14px;min-width:14px;height:14px;flex:0 0 14px;pointer-events:auto;cursor:pointer;";
         chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
         chevWrap.addEventListener("pointerdown", (ev) => {
           ev.stopPropagation();
@@ -15920,14 +16645,15 @@ const OPENCODE_LOGO_SVG =
             famRow.setAttribute("aria-haspopup", "menu");
             famRow.setAttribute("aria-expanded", "false");
             famRow.className =
-              "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+              "agy-overlay-item group w-full px-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
               (isFamilyActive ? " bg-secondary text-foreground" : "");
 
             const left = document.createElement("span");
             left.className = "flex min-w-0 items-center gap-1.5";
             const iconWrap = document.createElement("span");
             iconWrap.setAttribute("aria-hidden", "true");
-            iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
+            iconWrap.className = "flex h-4 w-4 shrink-0 items-center justify-center";
+            iconWrap.style.cssText = "width:16px;min-width:16px;max-width:16px;height:16px;flex:0 0 16px;";
             iconWrap.innerHTML = uniqueLogoSvg(pLogo);
             const lbl = document.createElement("span");
             lbl.className = "truncate text-sm";
@@ -15966,8 +16692,8 @@ const OPENCODE_LOGO_SVG =
             const chevWrap = document.createElement("span");
             chevWrap.setAttribute("aria-hidden", "true");
             chevWrap.setAttribute("data-agy-provider-chevron", "1");
-            chevWrap.className = "flex shrink-0 items-center justify-center pl-1 opacity-50";
-            chevWrap.style.cssText = "width:14px;height:14px;";
+            chevWrap.className = "flex shrink-0 items-center justify-center opacity-50";
+            chevWrap.style.cssText = "width:14px;min-width:14px;height:14px;flex:0 0 14px;";
             chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
             right.appendChild(chevWrap);
             famRow.appendChild(right);
@@ -16604,7 +17330,7 @@ const OPENCODE_LOGO_SVG =
     let oRect = null;
     try {
       const candidates = document.querySelectorAll(
-        'div.absolute.right-0.top-0, [class*="absolute"][class*="right-0"][class*="top-0"]'
+        'div.absolute.right-0.top-0, [class*="absolute"][class*="right-0"][class*="top-0"], div.absolute.right-0'
       );
       for (const el of candidates) {
         if (!el || el.closest?.('[role="dialog"], [role="menu"], [role="listbox"], #agy-account-menu')) continue;
@@ -16749,6 +17475,13 @@ const OPENCODE_LOGO_SVG =
             try {
               window.dispatchEvent(new Event("resize"));
             } catch {}
+          }
+          if (typeof setTimeout === "function") {
+            setTimeout(() => {
+              try {
+                syncUsageRightClusterClearance(true);
+              } catch {}
+            }, 60);
           }
         }
       }
@@ -17052,17 +17785,93 @@ const OPENCODE_LOGO_SVG =
     if (panels.length === 0) return;
     const nativePanelSet = new Set(nativePanels);
     const changedNativePanels = new Set();
-    if (!latestStatus && typeof refreshStatus === "function") {
-      void Promise.resolve(refreshStatus()).then(() => enhanceOpenUsagePopup()).catch(() => {});
+    // Guard against missing agyAccountBridge or null responses causing an infinite 2^N microtask storm.
+    const bridge = typeof window !== "undefined" ? window.agyAccountBridge : null;
+    const hasStatusBridge = Boolean(bridge && typeof bridge.getStatus === "function");
+    const hasUsageBridge = Boolean(bridge && typeof bridge.getUsage === "function");
+    const fetchGuard =
+      enhanceOpenUsagePopup._fetchGuard ||
+      (enhanceOpenUsagePopup._fetchGuard = {
+        statusInFlight: false,
+        statusAt: 0,
+        usageInFlight: false,
+        usageAt: 0,
+        personaInFlight: false,
+        personaAt: 0,
+        providersInFlight: false,
+        providersAt: 0,
+      });
+    const retryCooldownMs = 15_000;
+    const fetchNowMs = Date.now();
+    if (
+      !latestStatus &&
+      hasStatusBridge &&
+      typeof refreshStatus === "function" &&
+      !fetchGuard.statusInFlight &&
+      fetchNowMs - fetchGuard.statusAt >= retryCooldownMs
+    ) {
+      fetchGuard.statusInFlight = true;
+      fetchGuard.statusAt = fetchNowMs;
+      void Promise.resolve(refreshStatus())
+        .then((res) => {
+          fetchGuard.statusInFlight = false;
+          if (res || latestStatus) enhanceOpenUsagePopup();
+        })
+        .catch(() => {
+          fetchGuard.statusInFlight = false;
+        });
     }
-    if (!latestUsage && typeof refreshUsage === "function") {
-      void Promise.resolve(refreshUsage(false)).then(() => enhanceOpenUsagePopup()).catch(() => {});
+    if (
+      !latestUsage &&
+      hasUsageBridge &&
+      typeof refreshUsage === "function" &&
+      !fetchGuard.usageInFlight &&
+      fetchNowMs - fetchGuard.usageAt >= retryCooldownMs
+    ) {
+      fetchGuard.usageInFlight = true;
+      fetchGuard.usageAt = fetchNowMs;
+      void Promise.resolve(refreshUsage(false))
+        .then((res) => {
+          fetchGuard.usageInFlight = false;
+          if (res || latestUsage) enhanceOpenUsagePopup();
+        })
+        .catch(() => {
+          fetchGuard.usageInFlight = false;
+        });
     }
-    if (!cachedPersonaState) {
-      void ensurePersonaStateLoaded().then(() => enhanceOpenUsagePopup());
+    if (
+      !cachedPersonaState &&
+      typeof ensurePersonaStateLoaded === "function" &&
+      !fetchGuard.personaInFlight &&
+      fetchNowMs - fetchGuard.personaAt >= retryCooldownMs
+    ) {
+      fetchGuard.personaInFlight = true;
+      fetchGuard.personaAt = fetchNowMs;
+      void Promise.resolve(ensurePersonaStateLoaded())
+        .then((res) => {
+          fetchGuard.personaInFlight = false;
+          if (res || cachedPersonaState) enhanceOpenUsagePopup();
+        })
+        .catch(() => {
+          fetchGuard.personaInFlight = false;
+        });
     }
-    if (!cachedProvidersState) {
-      void ensureProvidersStateLoaded().then(() => enhanceOpenUsagePopup());
+    if (
+      !cachedProvidersState &&
+      typeof ensureProvidersStateLoaded === "function" &&
+      !fetchGuard.providersInFlight &&
+      fetchNowMs - fetchGuard.providersAt >= retryCooldownMs
+    ) {
+      fetchGuard.providersInFlight = true;
+      fetchGuard.providersAt = fetchNowMs;
+      void Promise.resolve(ensureProvidersStateLoaded())
+        .then((res) => {
+          fetchGuard.providersInFlight = false;
+          if (res || cachedProvidersState) enhanceOpenUsagePopup();
+        })
+        .catch(() => {
+          fetchGuard.providersInFlight = false;
+        });
     } else if (cachedProvidersState?.freebuff?.connected) {
       void refreshFreebuffUsageIfStale(false);
     }
@@ -17808,13 +18617,13 @@ const OPENCODE_LOGO_SVG =
         toggle.setAttribute("aria-label", item.title);
         toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
         toggle.setAttribute("data-agy-minimax-code-toggle", item.key);
+        const track = createProviderSwitchTrack(toggle.checked);
         toggle.addEventListener("change", () => {
           const next = Boolean(toggle.checked);
           toggle.setAttribute("aria-checked", next ? "true" : "false");
+          syncProviderSwitchTrackState(track, next);
           void savePersonaConfigPatch({ [item.key]: next }).catch(() => {});
         });
-        const track = document.createElement("span");
-        track.className = "agy-provider-switch-track";
         sw.appendChild(toggle);
         sw.appendChild(track);
 
@@ -19930,11 +20739,22 @@ const OPENCODE_LOGO_SVG =
         let cur = host.parentElement;
         for (let depth = 0; depth < 5 && cur; depth += 1) {
           if (cur === document.body || cur === document.documentElement) break;
-          if (cur.getAttribute?.("role") === "dialog") break;
+          if (cur.getAttribute?.("role") === "dialog") {
+            if (kind === "view") {
+              cur.setAttribute("data-agy-custom-tab-active", "true");
+            }
+            break;
+          }
           if (typeof cur.setAttribute === "function") {
             cur.setAttribute("data-agy-settings-ancestor", "1");
           }
           cur = cur.parentElement;
+        }
+        if (kind === "view" && typeof host.closest === "function") {
+          const dlg = host.closest('[role="dialog"]');
+          if (dlg && typeof dlg.setAttribute === "function") {
+            dlg.setAttribute("data-agy-custom-tab-active", "true");
+          }
         }
       }
     }
@@ -19945,6 +20765,9 @@ const OPENCODE_LOGO_SVG =
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
     for (const host of document.querySelectorAll('[data-agy-settings-host="view"]')) {
       host.removeAttribute?.("data-agy-settings-host");
+    }
+    for (const dlg of document.querySelectorAll('[data-agy-custom-tab-active="true"]')) {
+      dlg.removeAttribute?.("data-agy-custom-tab-active");
     }
   }
 
@@ -20255,9 +21078,9 @@ const OPENCODE_LOGO_SVG =
       }
     } catch {}
     return {
-      name: "pink",
-      customBg: "#d9468f",
-      customAccent: "#ff2e93",
+      name: "tmobile-card",
+      customBg: "#05000a",
+      customAccent: "#d6006c",
       accentOverride: "",
       bgOverride: "",
       ribbonOverride: "",
@@ -21421,7 +22244,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     idBadgeControls.appendChild(idBadgeInput);
     idBadgeRow.appendChild(idBadgeLabel);
     idBadgeRow.appendChild(idBadgeControls);
-    idFields.appendChild(idBadgeRow);
 
     const idMaskRow = document.createElement("div");
     idMaskRow.className = "agy-ap-sidebar-row";
@@ -21446,10 +22268,11 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     idMaskRow.appendChild(idMaskLabel);
     idMaskRow.appendChild(idMaskSeg);
-    idFields.appendChild(idMaskRow);
 
     identityRow.appendChild(idFields);
     identitySection.appendChild(identityRow);
+    identitySection.appendChild(idBadgeRow);
+    identitySection.appendChild(idMaskRow);
     if (panel.__agyIdentityNoticeMsg) {
       const noticeEl = document.createElement("div");
       noticeEl.style.fontSize = "11px";
@@ -21550,13 +22373,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     defaultThemeBtn.type = "button";
     defaultThemeBtn.className = "agy-bg-seg-btn";
     defaultThemeBtn.textContent = "Default";
-    defaultThemeBtn.title = "Reset to default Hot Pink + Threads theme";
+    defaultThemeBtn.title = "Reset to default T-Mobile Card + T-Mobile Velvet theme";
     defaultThemeBtn.addEventListener("click", () => {
       ensureCustomThemeModEnabled();
       saveAndApplyCustomTheme({
-        name: "pink",
-        customBg: "#d9468f",
-        customAccent: "#ff2e93",
+        name: "tmobile-card",
+        customBg: "#05000a",
+        customAccent: "#d6006c",
         accentOverride: "",
         bgOverride: "",
         ribbonOverride: "",
@@ -21564,12 +22387,12 @@ html.agy-custom-theme-active .agy-btn-primary {
       const engine = window.__agyBackgrounds;
       if (engine && typeof engine.setConfig === "function") {
         engine.setConfig({
-          id: "threads",
+          id: "tmobile-velvet",
           panelGlass: true,
           holidaySnow: true,
-          accent: "#ff2e93",
-          bgColor: "#d9468f",
-          ribbonColor: "#ffffff",
+          accent: "#d6006c",
+          bgColor: "#05000a",
+          ribbonColor: "#7a003f",
         });
       }
       renderAppearancePanel(panel);
@@ -24273,6 +25096,143 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   const localDraftPersistence = initLocalDraftPersistence();
 
+  // Rewrite external gstatic plugin icons to /assets/plugins/* on /customizations when catalog.json is served locally.
+  function initLocalPluginIcons() {
+    let catalogPromise = null;
+    let observer = null;
+    let disposed = false;
+
+    const isPluginsView = () => {
+      if (typeof location !== "undefined" && location.pathname === "/customizations") return true;
+      return Boolean(document.querySelector?.('[data-testid="plugins-page"], [data-testid="customizations-marketplace"]'));
+    };
+
+    const normalizeKey = (raw) =>
+      String(raw || "")
+        .replace(/&amp;/gi, "&")
+        .trim()
+        .toLowerCase();
+
+    const loadCatalogMap = () => {
+      if (catalogPromise) return catalogPromise;
+      if (typeof fetch !== "function") {
+        catalogPromise = Promise.resolve(null);
+        return catalogPromise;
+      }
+      catalogPromise = fetch("/assets/plugins/catalog.json", { credentials: "same-origin" })
+        .then((res) => (res && res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data || typeof data !== "object") return null;
+          const map = new Map();
+          const addItem = (item) => {
+            if (!item || typeof item.icon !== "string" || !item.icon.startsWith("/assets/plugins/")) return;
+            const nameKey = normalizeKey(item.name);
+            if (nameKey && !map.has(nameKey)) map.set(nameKey, item.icon);
+            const idKey = normalizeKey(item.id);
+            if (idKey && !map.has(idKey)) map.set(idKey, item.icon);
+          };
+          if (Array.isArray(data.featured)) {
+            for (const item of data.featured) addItem(item);
+          }
+          if (Array.isArray(data.sections)) {
+            for (const section of data.sections) {
+              if (!section || !Array.isArray(section.cards)) continue;
+              for (const card of section.cards) addItem(card);
+            }
+          }
+          return map.size > 0 ? map : null;
+        })
+        .catch(() => null);
+      return catalogPromise;
+    };
+
+    const revealImg = (img) => {
+      if (!img) return;
+      img.classList?.remove?.("opacity-0");
+      if (img.style && img.style.opacity === "0") {
+        img.style.opacity = "";
+      }
+    };
+
+    const resolvePluginName = (img) => {
+      const tile = img.closest?.('[data-testid="featured-carousel-member-tile"]');
+      if (tile) {
+        const memberName = tile.getAttribute?.("data-member-name");
+        if (memberName) return memberName;
+      }
+      const card = img.closest?.('[data-testid="customization-card"]');
+      if (card) {
+        const titled = card.querySelector?.("[title]");
+        const title = titled?.getAttribute?.("title") || titled?.textContent || "";
+        if (title) return title;
+      }
+      const stage = img.closest?.('[data-testid="featured-carousel-stage"]');
+      if (stage) {
+        const headline = stage.querySelector?.('[data-testid="featured-carousel-headline"]');
+        if (headline?.textContent) return headline.textContent;
+      }
+      return img.getAttribute?.("alt") || "";
+    };
+
+    const applyCatalogIcons = (catalogMap) => {
+      if (disposed || !catalogMap || !isPluginsView()) return;
+      const imgs = document.querySelectorAll?.('img[src^="https://www.gstatic.com/"]') || [];
+      for (const img of imgs) {
+        if (img.dataset?.agyLocalPluginIcon === "1") continue;
+        const nameKey = normalizeKey(resolvePluginName(img));
+        const localSrc = nameKey ? catalogMap.get(nameKey) : "";
+        if (!localSrc) continue;
+        img.dataset.agyLocalPluginIcon = "1";
+        img.addEventListener("load", () => revealImg(img), { once: true });
+        img.setAttribute("src", localSrc);
+        if (img.complete && img.naturalWidth > 0) {
+          revealImg(img);
+        }
+      }
+    };
+
+    const scan = () => {
+      if (disposed || !isPluginsView()) return;
+      if (!document.querySelector?.('img[src^="https://www.gstatic.com/"]')) return;
+      void loadCatalogMap().then((map) => applyCatalogIcons(map));
+    };
+
+    const ensureObserver = () => {
+      if (observer || disposed || typeof MutationObserver !== "function" || !document.body) return;
+      let pending = false;
+      observer = new MutationObserver(() => {
+        if (pending || disposed) return;
+        if (!isPluginsView()) return;
+        pending = true;
+        Promise.resolve().then(() => {
+          pending = false;
+          scan();
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    };
+
+    const onNav = () => scan();
+    window.addEventListener("popstate", onNav);
+    ensureObserver();
+    scan();
+
+    return {
+      cleanup() {
+        disposed = true;
+        window.removeEventListener("popstate", onNav);
+        if (observer) {
+          try {
+            observer.disconnect();
+          } catch {}
+          observer = null;
+        }
+      },
+    };
+  }
+
+  const localPluginIcons = initLocalPluginIcons();
+
   // ---- Onboarding, Terms ("One more thing"), NUX & Menu-Kickback Suppression ----
   const dismissedPopupEls = new WeakSet();
   let lastSyncedStorageEmail = null;
@@ -26133,7 +27093,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
     enhanceOpenModelDropdown();
-    if (shouldWalk) enhanceEnvironmentPickerMenu();
+    if (shouldWalk) {
+      enhanceEnvironmentPickerMenu();
+    }
+    if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
     ensureRightSidebarUsageUi(shouldWalk);
     enhanceOpenUsagePopup();
     if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive) {
@@ -27473,6 +28436,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           enhanceOpenModelDropdown();
           enhanceOpenSshDropdown();
           if (typeof enhanceEnvironmentPickerMenu === "function") enhanceEnvironmentPickerMenu();
+          if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
           syncComposerModelTriggerLabel();
         } catch {} finally {
           instantSyncRunning = false;
@@ -27483,6 +28447,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         try {
           enhanceOpenSshDropdown();
           if (typeof enhanceEnvironmentPickerMenu === "function") enhanceEnvironmentPickerMenu();
+          if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
         } catch {} finally {
           instantSyncRunning = false;
         }
@@ -28945,6 +29910,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     collabSync.cleanup();
     debugErrorInspector?.cleanup?.();
     localDraftPersistence?.cleanup?.();
+    localPluginIcons?.cleanup?.();
     voiceAgentHandle?.destroy?.();
     voiceAgentHandle = null;
     unsubStickerCharData();

@@ -266,7 +266,8 @@ body[data-theme="dark"] {
   transform: translateZ(0);
 }
 
-#agy-account-menu[hidden] {
+#agy-account-menu[hidden],
+#agy-account-menu[aria-hidden="true"] {
   display: none !important;
   will-change: auto;
 }
@@ -290,9 +291,11 @@ body[data-theme="dark"] {
 .agy-m3-account-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
-  padding: 4px 8px;
+  min-height: 30px;
+  padding: 4px 12px;
+  box-sizing: border-box;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -301,6 +304,7 @@ body[data-theme="dark"] {
   cursor: pointer;
   font: inherit;
   font-size: var(--text-compact, 13px);
+  line-height: 1.2;
   transition: background-color 120ms ease;
 }
 
@@ -553,7 +557,12 @@ body[data-theme="dark"] {
 .agy-m3-divider {
   height: 1px;
   margin: 4px 0;
-  background: var(--border);
+  background: rgba(255, 255, 255, 0.10);
+}
+
+html.agy-theme-light .agy-m3-divider,
+html.light .agy-m3-divider {
+  background: rgba(0, 0, 0, 0.10);
 }
 
 .agy-m3-action-list {
@@ -567,10 +576,12 @@ body[data-theme="dark"] {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
+  height: 30px;
+  min-height: 30px;
   box-sizing: border-box;
-  padding: 4px 8px;
+  padding: 0 12px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -578,6 +589,7 @@ body[data-theme="dark"] {
   font: inherit;
   font-size: var(--text-compact, 13px);
   font-weight: 400;
+  line-height: 1.2;
   cursor: pointer;
   text-align: left;
   transition: background-color 120ms ease, color 120ms ease;
@@ -685,10 +697,229 @@ body[data-theme="dark"] {
 }
 
 #agy-settings-tab-accounts[data-agy-tab-active="true"],
-#agy-settings-tab-mods[data-agy-tab-active="true"] {
-  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active)) !important;
-  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
+#agy-settings-tab-mods[data-agy-tab-active="true"],
+#agy-settings-tab-multimonitor[data-agy-tab-active="true"],
+#agy-settings-cos-tab[data-agy-tab-active="true"],
+#agy-settings-tab-cos[data-agy-tab-active="true"],
+[data-testid="settings-sidebar"] button[aria-current="page"],
+[data-testid="settings-sidebar"] button.bg-sidebar-secondary,
+[data-testid^="settings-nav-item-"][aria-current="page"],
+[data-testid^="settings-nav-item-"].bg-sidebar-secondary,
+html.agy-custom-theme-active [role="dialog"] [data-testid="settings-sidebar"] button[aria-current="page"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-testid="settings-sidebar"] button.bg-sidebar-secondary:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-testid^="settings-nav-item-"][aria-current="page"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-testid^="settings-nav-item-"].bg-sidebar-secondary:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *) {
+  background: rgba(217, 70, 143, 0.28) !important;
+  background-color: rgba(217, 70, 143, 0.28) !important;
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, #ffffff)) !important;
+  border: 1px solid rgba(232, 72, 152, 0.65) !important;
+  border-color: rgba(232, 72, 152, 0.65) !important;
   font-weight: 600 !important;
+}
+
+/* Prevent General from staying highlighted while a custom Settings tab (Accounts/Mods/etc.) is active.
+   Uses [data-agy-custom-tab-active="true"] stamped by live.js so engines without :has() match too.
+   Matches the 2-ID :not() weight of the active pill rule above so source order + specificity both win. */
+html.agy-custom-theme-active [role="dialog"][data-agy-custom-tab-active="true"] [data-testid="settings-sidebar"] button:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+[role="dialog"][data-agy-custom-tab-active="true"] [data-testid="settings-sidebar"] button:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"][data-agy-custom-tab-active="true"] [data-testid^="settings-nav-item-"]:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+[role="dialog"][data-agy-custom-tab-active="true"] [data-testid^="settings-nav-item-"]:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"][data-agy-custom-tab-active="true"] button[aria-current="page"]:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"][data-agy-custom-tab-active="true"] button.bg-sidebar-secondary:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"]:has([data-agy-tab-active="true"]) [data-testid="settings-sidebar"] button:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+[role="dialog"]:has([data-agy-tab-active="true"]) [data-testid="settings-sidebar"] button:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"]:has([data-agy-tab-active="true"]) [data-testid^="settings-nav-item-"]:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+[role="dialog"]:has([data-agy-tab-active="true"]) [data-testid^="settings-nav-item-"]:not([data-agy-tab-active="true"]):not(#agy-appearance-panel *):not(#agy-settings-accounts-view *) {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 1px solid transparent !important;
+  border-color: transparent !important;
+  font-weight: 400 !important;
+}
+
+/* Segmented controls active pill (Settings General and Plugins Marketplace/Installed).
+   ID-weighted :not() clauses outrank themePresets.js [class*="bg-secondary"] rules (1,7,1),
+   which otherwise match Tailwind data-[pressed]:bg-secondary on Queue and Enter buttons. */
+[data-slot="toggle-group"] > button[aria-pressed="true"],
+[data-slot="toggle-group"] > button[aria-checked="true"],
+[data-slot="toggle-group"] > button[data-pressed],
+[data-slot="toggle-group"] > button[data-state="on"],
+[data-slot="toggle-group"] > button[data-state="active"],
+[data-slot="toggle-group"] > [role="radio"][aria-checked="true"],
+html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > button[aria-pressed="true"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > button[aria-checked="true"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > button[data-pressed]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > button[data-state="on"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > button[data-state="active"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > [role="radio"][aria-checked="true"]:not(#agy-appearance-panel *):not(#agy-settings-accounts-view *),
+[data-testid="plugins-tab-browse"][aria-current="page"],
+[data-testid="plugins-tab-browse"][data-status="active"],
+[data-testid="plugins-tab-installed"][aria-current="page"],
+[data-testid="plugins-tab-installed"][data-status="active"] {
+  background: rgba(217, 70, 143, 0.28) !important;
+  background-color: rgba(217, 70, 143, 0.28) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(232, 72, 152, 0.65) !important;
+  border-color: rgba(232, 72, 152, 0.65) !important;
+  border-radius: 9999px !important;
+  font-weight: 500 !important;
+}
+
+/* Settings Interface Layout active card: soften Tailwind .bg-primary/10 fallback (#ff2e93) to dark-pink glass */
+[data-testid^="mode-option-"][aria-checked="true"],
+[data-testid^="mode-option-"][data-checked],
+[data-testid^="mode-option-"].bg-primary\/10,
+[data-testid="mode-option-developer"][aria-checked="true"],
+[data-testid="mode-option-non-technical"][aria-checked="true"],
+[data-testid="mode-option-developer"].border-primary,
+[data-testid="mode-option-non-technical"].border-primary {
+  background: rgba(217, 70, 143, 0.22) !important;
+  background-color: rgba(217, 70, 143, 0.22) !important;
+  border: 1px solid rgba(232, 72, 152, 0.65) !important;
+  border-color: rgba(232, 72, 152, 0.65) !important;
+  box-shadow: none !important;
+  --tw-ring-color: transparent !important;
+  color: #ffffff !important;
+}
+
+[data-testid^="mode-option-"][aria-checked="true"] > div:not(:last-child),
+[data-testid^="mode-option-"][aria-checked="true"] span,
+[data-testid^="mode-option-"][aria-checked="true"] svg,
+[data-testid^="mode-option-"][data-checked] > div:not(:last-child),
+[data-testid^="mode-option-"][data-checked] span,
+[data-testid^="mode-option-"][data-checked] svg,
+[data-testid^="mode-option-"].border-primary > div:not(:last-child),
+[data-testid^="mode-option-"].border-primary span,
+[data-testid^="mode-option-"].border-primary svg {
+  color: #ffffff !important;
+}
+
+[data-testid^="mode-option-"][aria-checked="true"] [id*="-mode-description-"],
+[data-testid^="mode-option-"][data-checked] [id*="-mode-description-"],
+[data-testid^="mode-option-"].border-primary [id*="-mode-description-"] {
+  color: rgba(255, 255, 255, 0.85) !important;
+}
+
+/* Keep Local Permissions popover clear of the composer input top rim and align icon/badge/check columns */
+[data-testid="permissions-menu"] {
+  margin-bottom: 44px !important;
+  padding: 4px !important;
+  box-sizing: border-box !important;
+  z-index: 80 !important;
+}
+
+[data-testid="permissions-menu"] [role="menuitemradio"],
+[data-testid="permissions-menu"] .csg-exec-mode-row {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+  width: 100% !important;
+  min-height: 46px !important;
+  padding: 6px 8px !important;
+  box-sizing: border-box !important;
+}
+
+[data-testid="permissions-menu"] [role="menuitemradio"] > [data-icon],
+[data-testid="permissions-menu"] .csg-exec-mode-row > .csg-exec-mode-icon,
+[data-testid="permissions-menu"] [data-icon] {
+  width: 16px !important;
+  min-width: 16px !important;
+  max-width: 16px !important;
+  height: 16px !important;
+  min-height: 16px !important;
+  max-height: 16px !important;
+  flex: 0 0 16px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  align-self: center !important;
+  margin: 0 !important;
+}
+
+/* Lock every SVG in permissions-menu (including the disabled Auto notice row, which is not a menuitemradio) */
+[data-testid="permissions-menu"] svg,
+[data-testid="permissions-menu"] [role="menuitemradio"] > [data-icon] svg,
+[data-testid="permissions-menu"] .csg-exec-mode-row > .csg-exec-mode-icon svg {
+  width: 16px !important;
+  min-width: 16px !important;
+  max-width: 16px !important;
+  height: 16px !important;
+  min-height: 16px !important;
+  max-height: 16px !important;
+  flex: 0 0 16px !important;
+  align-self: center !important;
+  display: block !important;
+}
+
+[data-testid="permissions-menu"] [role="menuitemradio"] > span:not([data-icon]):not(.csg-check) {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+}
+
+[data-testid="permissions-menu"] [role="menuitemradio"] > span:not([data-icon]):not(.csg-check) > span:first-child {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  min-width: 0 !important;
+  line-height: 18px !important;
+}
+
+[data-testid="permissions-menu"] [data-testid="permissions-default-tag"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex: 0 0 auto !important;
+}
+
+[data-testid="permissions-menu"] [data-testid="permissions-default-tag"] > span {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  height: 16px !important;
+  line-height: 16px !important;
+  padding: 0 6px !important;
+  box-sizing: border-box !important;
+}
+
+[data-testid="permissions-menu"] [data-testid="permissions-default-tag"] svg {
+  width: 11px !important;
+  min-width: 11px !important;
+  max-width: 11px !important;
+  height: 11px !important;
+  min-height: 11px !important;
+  max-height: 11px !important;
+  flex: 0 0 11px !important;
+  align-self: center !important;
+  display: block !important;
+}
+
+[data-testid="permissions-menu"] [role="menuitemradio"] > .csg-check,
+[data-testid="permissions-menu"] .csg-exec-mode-row > .csg-check {
+  width: 16px !important;
+  min-width: 16px !important;
+  max-width: 16px !important;
+  height: 16px !important;
+  flex: 0 0 16px !important;
+  margin-left: auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+[data-testid="permissions-menu"] .csg-check svg,
+[data-testid="permissions-menu"] [data-testid="menu-item-check"] {
+  width: 14px !important;
+  min-width: 14px !important;
+  max-width: 14px !important;
+  height: 14px !important;
+  min-height: 14px !important;
+  max-height: 14px !important;
+  flex: 0 0 14px !important;
+  align-self: center !important;
+  display: block !important;
 }
 
 #agy-settings-accounts-view,
@@ -1114,11 +1345,19 @@ body[data-theme="dark"] {
 }
 
 .agy-mod-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
   padding: 14px 18px;
   gap: 18px;
   border-radius: 0;
-  align-items: center;
   transition: background-color 120ms ease;
+}
+
+.agy-mod-row .agy-provider-switch {
+  flex-shrink: 0;
+  align-self: center;
 }
 
 .agy-mod-row:hover {
@@ -1239,6 +1478,10 @@ body[data-agy-theme] .agy-card {
   contain-intrinsic-size: auto 180px;
   contain: layout style;
   overflow: visible;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 0 !important;
 }
 
 .agy-provider-header {
@@ -1252,7 +1495,7 @@ body[data-agy-theme] .agy-card {
 }
 
 #agy-settings-accounts-view .agy-provider-header {
-  padding-right: 44px;
+  padding-right: 48px;
   box-sizing: border-box;
 }
 
@@ -1442,14 +1685,16 @@ body[data-agy-theme] .agy-card {
   align-items: center;
   justify-content: center;
   width: 16px;
+  min-width: 16px;
+  max-width: 16px;
   height: 16px;
-  flex-shrink: 0;
-  margin-right: 0;
+  flex: 0 0 16px;
+  margin: 0;
   opacity: 0.94;
 }
 
 .agy-native-picker-model-icon {
-  margin-right: 4px;
+  margin-right: 0;
 }
 
 .agy-picker-model-icon svg,
@@ -1535,6 +1780,7 @@ img[data-agy-orch-family-icon="1"],
 [role="listbox"] [role="option"] {
   cursor: pointer;
   border-radius: 6px;
+  box-sizing: border-box;
   transition: background-color 100ms ease, color 100ms ease;
 }
 
@@ -1704,32 +1950,39 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
   height: 16px;
   border-radius: 999px;
   background: var(--secondary);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.35));
   box-shadow: inset 0 0 0 1px var(--border, rgba(128, 128, 128, 0.35));
-  transition: background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  box-sizing: border-box;
+  transition: background-color 200ms cubic-bezier(0.4, 0, 0.2, 1), border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.agy-provider-switch-track::after {
-  content: "";
+/* Real DOM knob element so switches render cleanly in engines without ::after support. */
+.agy-provider-switch-track > .agy-switch-thumb {
   position: absolute;
-  top: 2px;
-  left: 0;
+  top: 1px;
+  left: 1px;
   width: 12px;
   height: 12px;
   border-radius: 50%;
   background: var(--foreground, #fff);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  transform: translateX(2px);
-  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1), background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  pointer-events: none;
+  transition: left 200ms cubic-bezier(0.4, 0, 0.2, 1), background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.agy-provider-toggle:checked + .agy-provider-switch-track {
+.agy-provider-toggle:checked + .agy-provider-switch-track,
+.agy-provider-switch-track[data-checked="true"],
+.agy-provider-switch-track.is-checked {
   background: var(--primary);
+  border-color: var(--primary);
   box-shadow: none;
 }
 
-.agy-provider-toggle:checked + .agy-provider-switch-track::after {
+.agy-provider-toggle:checked + .agy-provider-switch-track > .agy-switch-thumb,
+.agy-provider-switch-track[data-checked="true"] > .agy-switch-thumb,
+.agy-provider-switch-track.is-checked > .agy-switch-thumb {
+  left: 13px;
   background: var(--primary-foreground, #09090b);
-  transform: translateX(14px);
 }
 
 .agy-provider-list {
@@ -2284,15 +2537,14 @@ html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *):not(aside *):
   isolation: isolate;
 }
 
-/* Sticky section headers inside the virtualized sidebar list must stay opaque in glass mode
-   so conversation rows scrolling behind them do not bleed through the header text. */
+/* Keep sticky section headers transparent in glass mode so the themed sidebar backdrop shows through. */
 html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-index]:has(> [data-testid="section-header"]),
 html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"],
 html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar,
 html.agy-bg-active.agy-bg-glass [data-testid="bottom-sticky-shelves"] {
-  --sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) !important;
-  --color-sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) !important;
-  background-color: var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) !important;
+  --sidebar: transparent !important;
+  --color-sidebar: transparent !important;
+  background-color: transparent !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -2301,9 +2553,9 @@ html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conve
 html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-testid="section-header"],
 html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar,
 html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="bottom-sticky-shelves"] {
-  --sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f6f7)) !important;
-  --color-sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f6f7)) !important;
-  background-color: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f6f7)) !important;
+  --sidebar: transparent !important;
+  --color-sidebar: transparent !important;
+  background-color: transparent !important;
 }
 
 /* Neutralize Antigravity's outer .surface-composer 4px/5px --onyx-frame collar and opaque background
@@ -2591,12 +2843,39 @@ html.agy-bg-active.agy-bg-glass [role="alertdialog"]:not([data-agy-hidden-auth-o
   isolation: isolate;
 }
 
+/* Keep Settings/Accounts modal backdrops dimmed and dialog surfaces opaque enough to prevent composer bleed. */
+[data-testid="modal-backdrop"]:not([data-agy-hidden-auth-backdrop="1"]),
+.settings-modal-backdrop:not([data-agy-hidden-auth-backdrop="1"]) {
+  background-color: rgba(0, 0, 0, 0.62) !important;
+}
+
+[role="dialog"].settings-modal-container {
+  background-color: var(--agy-theme-bg, #0a0a0c) !important;
+  max-height: min(88vh, calc(100vh - 56px)) !important;
+  margin-top: auto !important;
+  margin-bottom: auto !important;
+}
+
+html.agy-bg-active.agy-bg-glass [role="dialog"].settings-modal-container {
+  background-color: var(--agy-theme-bg, #0a0a0c) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 96%, transparent) !important;
+  max-height: min(88vh, calc(100vh - 56px)) !important;
+  margin-top: auto !important;
+  margin-bottom: auto !important;
+}
+
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"].settings-modal-container,
+html.agy-bg-active.agy-bg-glass.light [role="dialog"].settings-modal-container {
+  background-color: var(--agy-theme-bg, #ffffff) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #ffffff) 96%, transparent) !important;
+}
+
 html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-accounts-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-mods-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-multimonitor-view:not([hidden])) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 92%, transparent) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 96%, transparent) !important;
 }
 
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"]:has(#agy-settings-accounts-view:not([hidden])),
@@ -2879,7 +3158,7 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
 
 .agy-ap-identity-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: nowrap;
   gap: 12px;
 }
@@ -2911,6 +3190,7 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
   height: 100%;
   display: block;
   object-fit: cover;
+  border-radius: 50%;
 }
 
 .agy-ap-identity-avatar-overlay {
@@ -2962,9 +3242,14 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
   outline: none;
 }
 
+.agy-ap-identity-section .agy-ap-sidebar-controls {
+  flex-wrap: nowrap;
+}
+
 .agy-ap-identity-badge-input {
-  flex: 0 1 92px;
-  min-width: 72px;
+  width: 82px;
+  flex: 0 0 82px;
+  min-width: 82px;
   height: 26px;
   font-size: 12px;
 }
@@ -4192,6 +4477,10 @@ html[data-agy-tabbar-enabled="1"] [data-testid="conversation-row-sidebar"][data-
   flex-wrap: nowrap !important;
   align-items: center !important;
   justify-content: flex-start;
+  position: relative;
+  z-index: 5;
+  visibility: visible !important;
+  opacity: 1 !important;
   gap: 8px;
   padding: 6px 10px;
   margin: 0;
@@ -4374,7 +4663,7 @@ html.agy-bg-active :is(.agy-sidebar-row, [data-testid="conversation-row-history"
   --agy-plan-standard: #a8c7fa;
   min-width: 248px;
   max-width: 290px;
-  padding: 6px;
+  padding: 4px;
 }
 
 html.agy-theme-light #agy-account-menu,
@@ -4501,7 +4790,7 @@ html.light #agy-settings-accounts-view {
 .agy-acct-head,
 .agy-acct-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 70px auto 34px 28px 28px;
+  grid-template-columns: minmax(0, 1fr) 116px auto 34px 28px 28px;
   align-items: center;
   column-gap: 10px;
   width: 100%;
@@ -4827,8 +5116,11 @@ html.light .agy-acct-nick-input {
   opacity: 0.9;
 }
 
-.agy-acct-row[data-active="true"] {
-  box-shadow: inset 2px 0 0 var(--agy-theme-accent, var(--agy-m3-accent));
+.agy-acct-row[data-active="true"],
+.agy-m3-pool-item.agy-acct-row[data-active="true"] {
+  background: rgba(217, 70, 143, 0.16) !important;
+  background-color: rgba(217, 70, 143, 0.16) !important;
+  box-shadow: inset 2px 0 0 var(--agy-theme-accent, #e84898) !important;
 }
 
 .agy-acct-row[data-refreshing="true"] {
@@ -4847,7 +5139,8 @@ html.light .agy-acct-nick-input {
   cursor: not-allowed;
 }
 
-.agy-acct-toggle:disabled + .agy-provider-switch-track {
+.agy-acct-toggle:disabled + .agy-provider-switch-track,
+.agy-provider-switch-track[data-disabled="true"] {
   opacity: 0.45;
 }
 
@@ -4965,6 +5258,10 @@ html.agy-theme-light {
 
 #agy-browser-tabstrip[data-mm-span="left"][data-mm-has-overflow="1"] .agy-tabstrip-scroll-btn--right {
   right: 2px;
+}
+
+#agy-browser-tabstrip[data-mm-span="left"][data-mm-has-overflow="1"] .agy-tabstrip-scroll-fade--right {
+  right: 0;
 }
 
 #agy-browser-tabstrip[data-mm-span="right"] {
@@ -5131,15 +5428,120 @@ html[data-agy-hide-secondary-sidebar="1"] .agy-layout-vars:has(nav[aria-label="B
   transition: none !important;
 }
 
+/* Mobile overlay sidebar is position:fixed, so clear the floating logo/toggle/search cluster always. */
+@media (max-width: 767px) {
+  [class*="container/titlebar"] > .agy-layout-vars:first-child,
+  .agy-layout-vars:has(nav[aria-label="Breadcrumb"]) {
+    padding-left: max(112px, var(--agy-static-cluster-w, 0px)) !important;
+    transition: none !important;
+  }
+
+  /* Keep composer context bar (host / project / branch) on one row above the snowdrift. */
+  .surface-composer .no-focus-agent-input .flex-wrap,
+  div:has(> .surface-composer) > .flex.flex-wrap {
+    flex-wrap: nowrap !important;
+    gap: 2px !important;
+    margin-bottom: 6px !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+
+  .surface-composer .h-fit > div {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    gap: 2px !important;
+  }
+
+  .surface-composer .no-focus-agent-input .flex-wrap button {
+    padding-left: 5px !important;
+    padding-right: 5px !important;
+    font-size: 11.5px !important;
+    gap: 3px !important;
+    min-width: 0 !important;
+    white-space: nowrap !important;
+  }
+}
+
 html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="window-controls-reserve"],
 html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="legacy-window-controls-reserve"] {
   display: none !important;
   width: 0 !important;
 }
 
+/* Mobile overlay sidebar drawer: prevent sidebar-split calc(100% - 308px - 1px) from squeezing to ~81px */
+@media (max-width: 767px) {
+  html:not([data-agy-sidebar-visible="0"]) [data-testid="sidebar-split"] > div:first-child:not([style*="visibility: hidden"]):not([style*="visibility:hidden"]):not([style*="width: 0"]):not([style*="width:0"]) {
+    position: fixed !important;
+    top: calc(var(--agy-tabstrip-h, 36px) + 40px) !important;
+    left: 0 !important;
+    bottom: 0 !important;
+    width: min(280px, 82vw) !important;
+    max-width: 82vw !important;
+    min-width: 0 !important;
+    height: auto !important;
+    z-index: 60 !important;
+    overflow: hidden !important;
+    background: #0b010e !important;
+    background-color: #0b010e !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65) !important;
+  }
+
+  html[data-agy-tabbar-enabled="0"]:not([data-agy-sidebar-visible="0"]) [data-testid="sidebar-split"] > div:first-child:not([style*="visibility: hidden"]):not([style*="visibility:hidden"]):not([style*="width: 0"]):not([style*="width:0"]) {
+    top: 40px !important;
+  }
+
+  html:not([data-agy-sidebar-visible="0"]) [data-testid="sidebar-split"] > div:first-child:not([style*="visibility: hidden"]):not([style*="visibility:hidden"]):not([style*="width: 0"]):not([style*="width:0"]) > [data-split-sized] {
+    position: relative !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: 100% !important;
+    z-index: 1 !important;
+  }
+
+  html:not([data-agy-sidebar-visible="0"]) [data-testid="sidebar-split"] > div:first-child:not([style*="visibility: hidden"]):not([style*="visibility:hidden"]):not([style*="width: 0"]):not([style*="width:0"]) [role="navigation"][aria-label="Sidebar"] {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: 100% !important;
+    background: #0b010e !important;
+    background-color: #0b010e !important;
+  }
+
+  div:has(> [data-testid="sidebar-toggle"]) {
+    z-index: 65 !important;
+  }
+
+  html:not([data-agy-sidebar-visible="0"]) [data-testid="sidebar-split"] > [data-split-sash="true"] {
+    display: none !important;
+    width: 0 !important;
+  }
+}
+
 [data-agy-right-cluster-clear="1"] {
   padding-right: var(--agy-right-cluster-w, 48px) !important;
   box-sizing: border-box !important;
+}
+
+html:has(#agy-sidebar-usage-toggle-btn) [data-agy-right-cluster-clear="1"] {
+  padding-right: max(var(--agy-right-cluster-w, 76px), 76px) !important;
+}
+
+/* Race-free native clearance when #agy-sidebar-usage-toggle-btn widens the top-right cluster
+   from 1 button (44px) to 2 buttons (76px+), before tabStrip.js stamps data-agy-right-cluster-clear.
+   Targets the real [data-main-content-header] > ... > [data-testid="pane-titlebar-toolbar"] DOM
+   and skips docked aux-pane layouts where the toolbar sits left of the side panel. */
+html:has(#agy-sidebar-usage-toggle-btn) .agy-sheet:not([data-side-panel-docked]) [data-main-content-header] [data-testid="pane-titlebar-toolbar"] {
+  padding-right: 76px !important;
+}
+
+/* Remove duplicate inner right padding when the outer row already clears the right cluster. */
+html:has(#agy-sidebar-usage-toggle-btn) .agy-sheet:not([data-side-panel-docked]) [data-agy-right-cluster-clear="1"] [data-testid="pane-titlebar-toolbar"],
+[data-agy-right-cluster-clear="1"] [data-testid="pane-titlebar-toolbar"] {
+  padding-right: 0 !important;
 }
 
 /* Keep pane-titlebar-toolbar (more options, artifacts, Hotbox/blunt rotation icons)
@@ -5271,21 +5673,66 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
   align-items: stretch;
 }
 
+.agy-tabstrip-scroll-fade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.agy-tabstrip-scroll-fade--left {
+  left: 0;
+  width: 44px;
+  background: linear-gradient(
+    to right,
+    var(--agy-tabstrip-bg) 0%,
+    transparent 100%
+  );
+}
+
+.agy-tabstrip-scroll-fade--right {
+  right: 55px;
+  width: 44px;
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--agy-tabstrip-bg) 100%
+  );
+}
+
+.agy-tabstrip--left .agy-tabstrip-scroll-fade,
+.agy-tabstrip--right .agy-tabstrip-scroll-fade {
+  display: none;
+}
+
+.agy-tabstrip-viewport[data-can-scroll-left="1"] .agy-tabstrip-scroll-fade--left,
+.agy-tabstrip-viewport[data-can-scroll-right="1"] .agy-tabstrip-scroll-fade--right {
+  opacity: 1;
+}
+
 .agy-tabstrip-scroll-btn {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
+  transform: none;
   z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  margin: 0;
   padding: 0;
-  border: 1px solid var(--agy-tabstrip-border);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--agy-tabstrip-bg) 94%, transparent);
+  border: 0;
+  border-radius: 50%;
+  background: #140a14;
   color: var(--agy-tabstrip-fg);
+  line-height: 1;
   cursor: pointer;
   flex: 0 0 auto;
   opacity: 0;
@@ -5293,12 +5740,19 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
   transition: background 120ms ease, opacity 120ms ease;
 }
 
+.agy-tabstrip-scroll-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex: 0 0 auto;
+}
+
 .agy-tabstrip-scroll-btn--left {
   left: 0;
 }
 
 .agy-tabstrip-scroll-btn--right {
-  right: 30px;
+  right: 29px;
 }
 
 .agy-tabstrip--left .agy-tabstrip-scroll-btn,
@@ -5307,7 +5761,15 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 }
 
 .agy-tabstrip-scroll-btn:hover {
-  background: var(--agy-tabstrip-surface-hover);
+  background: #221422;
+}
+
+html.agy-theme-light .agy-tabstrip-scroll-btn {
+  background: #e9ecf1;
+}
+
+html.agy-theme-light .agy-tabstrip-scroll-btn:hover {
+  background: #dde1e8;
 }
 
 .agy-tabstrip-viewport[data-can-scroll-left="1"] .agy-tabstrip-scroll-btn--left,
@@ -5335,6 +5797,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 .agy-tabstrip--bottom .agy-tabstrip-tabs {
   flex: 0 1 auto;
   max-width: 100%;
+  margin-right: 4px;
 }
 
 .agy-tabstrip-tabs::-webkit-scrollbar {
@@ -5345,20 +5808,22 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 
 .agy-tabstrip--top .agy-tabstrip-viewport[data-can-scroll-left="1"] .agy-tabstrip-tabs,
 .agy-tabstrip--bottom .agy-tabstrip-viewport[data-can-scroll-left="1"] .agy-tabstrip-tabs {
-  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, transparent 18px, #000 44px, #000 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, transparent 18px, #000 44px, #000 100%);
 }
 
 .agy-tabstrip--top .agy-tabstrip-viewport[data-can-scroll-right="1"] .agy-tabstrip-tabs,
 .agy-tabstrip--bottom .agy-tabstrip-viewport[data-can-scroll-right="1"] .agy-tabstrip-tabs {
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+  margin-right: 32px;
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 44px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 44px), transparent 100%);
 }
 
 .agy-tabstrip--top .agy-tabstrip-viewport[data-can-scroll-left="1"][data-can-scroll-right="1"] .agy-tabstrip-tabs,
 .agy-tabstrip--bottom .agy-tabstrip-viewport[data-can-scroll-left="1"][data-can-scroll-right="1"] .agy-tabstrip-tabs {
-  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  margin-right: 32px;
+  mask-image: linear-gradient(to right, transparent 0, transparent 18px, #000 44px, #000 calc(100% - 44px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, transparent 18px, #000 44px, #000 calc(100% - 44px), transparent 100%);
 }
 
 .agy-tabstrip--left .agy-tabstrip-tabs,
@@ -5692,7 +6157,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 
 .agy-tab-age {
   flex: 0 0 auto;
-  margin-left: 5px;
+  margin-left: 6px;
   font-size: 10px;
   font-weight: 500;
   line-height: 1;
@@ -5760,6 +6225,8 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 }
 
 .agy-tabstrip-new {
+  position: relative;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5946,15 +6413,22 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
 /* Simple Google Material 3 vertical dropdown rows & submenu */
 .agy-menu-compact-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
-  padding: 8px 10px 6px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+#agy-account-menu .agy-m3-divider {
+  margin: 4px 0;
 }
 
 .agy-menu-compact-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .agy-menu-item-wrap {
@@ -5963,10 +6437,12 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
 
 .agy-menu-item {
   width: 100%;
-  height: 36px;
-  padding: 0 10px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  box-sizing: border-box;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: var(--agy-theme-fg, #f3f4f6);
   display: flex;
@@ -5975,7 +6451,7 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   gap: 10px;
   font-size: 13px;
   font-weight: 400;
-  line-height: 1.25;
+  line-height: 1.2;
   text-align: left;
   cursor: pointer;
   transition: background 110ms ease;
@@ -5991,21 +6467,33 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .agy-menu-item-right {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex: 0 0 auto;
+  margin-left: auto;
   color: var(--agy-theme-fg-muted, rgba(243, 244, 246, 0.7));
   font-size: 11.5px;
+  line-height: 1.2;
 }
 
 .agy-menu-item-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  min-width: 12px;
+  height: 14px;
   font-size: 14px;
   line-height: 1;
+  text-align: center;
   opacity: 0.75;
+  flex-shrink: 0;
 }
 
 .agy-menu-weekly-rings {
@@ -6022,7 +6510,10 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
 }
 
 .agy-menu-check {
-  width: 14px;
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6094,8 +6585,9 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  line-height: 0;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -7222,12 +7714,163 @@ html.agy-theme-light .agy-mm-mode-svg {
   color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
 
+#csg-model-selector-panel,
+[data-testid="model-selector-panel"],
 [role="menu"]:has([data-testid="model-selector-scroll-container"]),
 [role="listbox"]:has([data-testid="model-selector-scroll-container"]) {
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  max-height: min(calc(100dvh - 180px), 540px) !important;
   min-width: min(320px, calc(100vw - 24px));
   padding: 4px;
+  box-sizing: border-box;
   background-color: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
   opacity: 1 !important;
+}
+
+/* Keep upward-opening Model Picker clear of the composer top rim on desktop viewports */
+@media (min-width: 641px) {
+  #csg-model-selector-panel[data-side="top"],
+  [data-testid="model-selector-panel"][data-side="top"],
+  [role="menu"][data-side="top"]:has([data-testid="model-selector-scroll-container"]),
+  [role="listbox"][data-side="top"]:has([data-testid="model-selector-scroll-container"]) {
+    margin-top: -48px !important;
+    margin-bottom: 48px !important;
+    max-height: min(calc(100dvh - 180px), 540px) !important;
+  }
+}
+
+/* Keep header and footer fixed while constraining the scroll container inside the rounded border */
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-scroll-container"],
+[role="listbox"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-scroll-container"],
+.csg-modelpop-live .csg-model-picker-scroll {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: min(calc(100dvh - 260px), 450px) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) > [data-testid="model-selector-header"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) > .csg-model-picker-header,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) > [data-testid="model-selector-view-usage"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) > [role="separator"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) > div:has(> [data-testid="model-selector-view-usage"]),
+.csg-modelpop-live .csg-model-picker-header,
+.csg-modelpop-live [data-testid="model-selector-view-usage"] {
+  flex-shrink: 0 !important;
+}
+
+/* Uniform row height, horizontal padding, 16px icon slot, and right-aligned trailing slot across Model Picker rows */
+.csg-modelpop-live .csg-model-picker-panel [role="menuitem"],
+.csg-modelpop-live .csg-model-picker-panel [data-testid="model-selector-view-usage"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="option"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitemradio"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-item"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-effort-group-row"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-custom-item"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-view-usage"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-agy-persona-option="1"],
+[role="listbox"]:has([data-testid="model-selector-scroll-container"]) [role="option"] {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 6px !important;
+  width: 100% !important;
+  height: 25px !important;
+  min-height: 25px !important;
+  padding: 0 8px !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  box-sizing: border-box !important;
+  line-height: 1.2 !important;
+}
+
+.csg-modelpop-live .csg-model-picker-panel .csg-model-row-main,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .csg-model-row-main,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .agy-picker-row-inner,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] > span:first-child:not([data-icon]):not(.csg-family-icon):not(.agy-picker-model-icon) {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+.csg-modelpop-live .csg-model-picker-panel .csg-family-icon,
+.csg-modelpop-live .csg-model-picker-panel [data-testid="model-selector-icon"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .csg-family-icon,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .agy-picker-model-icon,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-agy-orch-family-icon="1"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] span[data-icon]:not(:empty),
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-view-usage"] .csg-model-row-main > svg:first-child,
+.csg-modelpop-live [data-testid="model-selector-view-usage"] .csg-model-row-main > svg:first-child {
+  width: 16px !important;
+  min-width: 16px !important;
+  max-width: 16px !important;
+  height: 16px !important;
+  flex: 0 0 16px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* Preserve the icon-to-label gap on the Orchestrator row where live.js injects the icon inside the label host */
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] [data-agy-orch-family-icon="1"] {
+  margin-right: 6px !important;
+}
+
+.csg-modelpop-live [data-testid="model-selector-view-usage"] .csg-model-row-main > svg:first-child,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-view-usage"] .csg-model-row-main > svg:first-child {
+  display: block !important;
+  padding: 1px !important;
+}
+
+.csg-modelpop-live .csg-model-picker-panel .csg-family-icon svg,
+.csg-modelpop-live .csg-model-picker-panel .csg-family-icon img,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .csg-family-icon svg,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .csg-family-icon img,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] span[data-icon]:not(:empty) svg,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] span[data-icon]:not(:empty) img {
+  width: 14px !important;
+  height: 14px !important;
+  display: block !important;
+  object-fit: contain !important;
+  flex-shrink: 0 !important;
+}
+
+.csg-modelpop-live .csg-model-picker-panel .csg-model-row-right,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) .csg-model-row-right,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] > span.ml-auto,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] > .ml-auto,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="option"] > .ml-auto,
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] > [data-testid="menu-item-check"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] > [data-agy-effort-chevron="1"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [role="menuitem"] > [data-agy-provider-chevron="1"] {
+  flex: 0 0 auto !important;
+  margin-left: auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 4px !important;
+  padding-left: 4px !important;
+}
+
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-agy-effort-chevron="1"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-agy-provider-chevron="1"] {
+  width: 14px !important;
+  min-width: 14px !important;
+  height: 14px !important;
+  flex: 0 0 14px !important;
+  padding-left: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
 }
 
 [data-agy-persona-list="1"] {
@@ -7263,10 +7906,17 @@ html.agy-theme-light .agy-mm-mode-svg {
 }
 
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] [data-agy-orch-label-host="1"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0 !important;
   margin-left: 0 !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;
   padding-left: 0 !important;
+}
+
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] [data-agy-orch-label-host="1"] > span:not([data-agy-hidden-for-persona="1"]):not([data-agy-orch-family-icon="1"]) {
+  margin-left: 0 !important;
 }
 
 /* Native model-selector-trigger uses pr-1 (4px) vs pl-2/pl-1.5 (6-8px), leaving the
@@ -7677,11 +8327,13 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   background: transparent;
   color: inherit;
   width: 100%;
+  height: 28px;
+  min-height: 28px;
   box-sizing: border-box;
   border-radius: 6px;
-  padding: 4px 8px;
+  padding: 0 8px;
   font: inherit;
-  line-height: 1.3;
+  line-height: 1.2;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -10260,6 +10912,55 @@ html.agy-custom-theme-active[data-agy-theme] .agy-rmcp-card {
   color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));
 }
 
+/* Right aux pane: restore translucent card surface and real 1px hairline border
+   under live-background glass mode (live.css zeroes --background globally, and
+   upstream's ::after inset box-shadow rim is faint or dropped on non-Chromium
+   renderers). Keep the new-tab search ring muted and constrain the action column
+   so the Plugins chevron aligns cleanly with the search input. */
+html.agy-bg-active .agy-inset-shell [data-side-panel-body] {
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, #f4f5f6) 11%, transparent) !important;
+  box-sizing: border-box;
+}
+
+html.agy-bg-active .agy-inset-shell [data-side-panel-body]::after {
+  content: none !important;
+  box-shadow: none !important;
+}
+
+html.agy-bg-active.agy-bg-glass .agy-inset-shell [data-side-panel-body] {
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 62%, transparent) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 10px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 10px), 12px)) !important;
+  isolation: isolate;
+}
+
+html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) .agy-inset-shell [data-side-panel-body] {
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #f6f6f7) 78%, transparent) !important;
+  border-color: color-mix(in srgb, var(--agy-theme-fg, #141418) 12%, transparent) !important;
+}
+
+html.agy-bg-active .agy-inset-shell [data-testid="new-tab-search-input"] {
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, #f4f5f6) 16%, transparent) !important;
+  border-color: color-mix(in srgb, var(--agy-theme-fg, #f4f5f6) 16%, transparent) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-fg, #f4f5f6) 5%, transparent) !important;
+  box-shadow: none !important;
+}
+
+html.agy-bg-active .agy-inset-shell [data-testid="new-tab-search-input"]:focus {
+  border-color: color-mix(in srgb, var(--agy-theme-fg, #f4f5f6) 32%, transparent) !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+[data-testid="side-panel-new-tab-view"] > div {
+  max-width: 380px;
+}
+
+[data-testid="side-panel-new-tab-view"] [data-testid="new-tab-card-extensions"] {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 /* Seamless sidebar divider: remove resting vertical borders and shadows along the
    sidebar edge, split shell, inset shell, and resize sash while keeping dialogs,
    popovers, and the composer card untouched. */
@@ -10501,4 +11202,308 @@ aside[aria-label="Sidebar"]:not([role="dialog"] *):not([role="alertdialog"] *):n
 
 .agy-voice-advanced-summary:hover {
   color: var(--agy-theme-fg, rgba(255, 255, 255, 0.95));
+}
+
+/* Plugins featured spotlight carousel: replace cqw/clamp() rules so layout engines without container-query units render stage, radial backdrop, tiles, and copy panel. */
+[data-testid="featured-carousel"],
+.agy-spotlight-host {
+  display: block;
+  width: 100%;
+}
+
+.agy-spotlight-card {
+  position: relative;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: stretch !important;
+  width: 100% !important;
+  height: 248px !important;
+  min-height: 248px !important;
+  border-radius: 24px !important;
+  overflow: hidden !important;
+}
+
+.agy-spotlight-stage {
+  position: relative !important;
+  display: block !important;
+  flex: 1 1 0% !important;
+  width: auto !important;
+  min-width: 240px !important;
+  height: 100% !important;
+  min-height: 248px !important;
+  overflow: hidden !important;
+  isolation: isolate;
+  background: linear-gradient(135deg, rgba(28, 22, 54, 0.96) 0%, rgba(14, 10, 24, 0.98) 100%) !important;
+}
+
+html.agy-theme-light .agy-spotlight-stage,
+html.light .agy-spotlight-stage {
+  background: linear-gradient(135deg, rgb(236, 240, 255) 0%, rgb(246, 248, 255) 100%) !important;
+}
+
+.agy-spotlight-stage > div[aria-hidden="true"] {
+  z-index: 0 !important;
+  background: transparent !important;
+}
+
+html:not(.agy-theme-light):not(.light) .agy-spotlight-stage > div[aria-hidden="true"].dark\:hidden {
+  display: none !important;
+}
+
+.agy-spotlight-tile {
+  position: absolute !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 58px !important;
+  height: 58px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 18px !important;
+  background: transparent !important;
+  z-index: 2 !important;
+}
+
+.agy-spotlight-tile[aria-selected="true"] {
+  z-index: 10 !important;
+  opacity: 1 !important;
+}
+
+.agy-spotlight-tile .agy-spotlight-sway-shell {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 18px !important;
+}
+
+.agy-spotlight-tile[aria-selected="true"] .agy-spotlight-sway-shell {
+  box-shadow:
+    0 0 0 2px var(--primary, var(--agy-theme-accent, #e84898)),
+    0 18px 40px rgba(0, 0, 0, 0.55) !important;
+}
+
+.agy-spotlight-tile img {
+  display: block !important;
+  width: 36px !important;
+  height: 36px !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: contain !important;
+}
+
+.agy-spotlight-panel {
+  position: relative !important;
+  z-index: 2 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  flex: 0 0 330px !important;
+  width: 330px !important;
+  min-width: 268px !important;
+  max-width: 350px !important;
+  height: 100% !important;
+  padding: 0 28px !important;
+  box-sizing: border-box !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  color: var(--foreground, #f5f5f7) !important;
+}
+
+.agy-spotlight-panel .grid {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+.agy-spotlight-panel .grid > [aria-hidden="true"],
+.agy-spotlight-panel-item[aria-hidden="true"] {
+  display: none !important;
+}
+
+.agy-spotlight-panel .grid > [aria-hidden="false"],
+.agy-spotlight-panel-item[aria-hidden="false"] {
+  display: flex !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+
+.agy-spotlight-panel [data-testid="featured-carousel-eyebrow"] {
+  display: block !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.68)) !important;
+}
+
+.agy-spotlight-panel [data-testid="featured-carousel-headline"] {
+  display: block !important;
+  margin: 0 !important;
+  font-size: 24px !important;
+  line-height: 1.2 !important;
+  font-weight: 600 !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  color: var(--foreground, #f5f5f7) !important;
+}
+
+.agy-spotlight-panel [data-testid="featured-carousel-description"] {
+  display: block !important;
+  margin: 10px 0 0 !important;
+  font-size: 13px !important;
+  line-height: 1.5 !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  color: var(--muted-foreground, rgba(255, 255, 255, 0.72)) !important;
+}
+
+@media (max-width: 640px) {
+  .agy-spotlight-card {
+    flex-direction: column !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .agy-spotlight-stage {
+    flex: 0 0 176px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    height: 176px !important;
+    min-height: 176px !important;
+    max-height: 176px !important;
+  }
+
+  .agy-spotlight-tile {
+    width: 50px !important;
+    height: 50px !important;
+  }
+
+  .agy-spotlight-panel {
+    flex: none !important;
+    justify-content: flex-start !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 18px 24px 20px !important;
+  }
+}
+
+/* Wave 44 polish: Plugins search pill inset, visible CTA pills, subtle menu dividers, opaque profile menu. */
+.agy-field:has(> [data-testid="customizations-search"]) {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+.agy-field:has(> [data-testid="customizations-search"]) > svg,
+.agy-field:has(> [data-testid="customizations-search"]) > .google-symbols {
+  position: absolute !important;
+  left: 12px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  width: 15px !important;
+  height: 15px !important;
+  pointer-events: none;
+}
+
+.agy-field > [data-testid="customizations-search"] {
+  padding-left: 34px !important;
+}
+
+.agy-spotlight-panel [data-testid="featured-carousel-actions"] button,
+.agy-spotlight-panel [data-testid="featured-carousel-actions"] a,
+[data-testid="sidecars-view"][data-sidecar-type="automation"] .agy-button,
+[data-testid="sidecars-view"][data-sidecar-type="automation"] header button {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 9999px !important;
+  padding: 0 12px !important;
+  min-height: 28px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+}
+
+.agy-spotlight-panel [data-testid="featured-carousel-primary-action"] button,
+.agy-spotlight-panel [data-testid="featured-carousel-primary-action"] a {
+  background: rgba(232, 72, 152, 0.22) !important;
+  border-color: rgba(232, 72, 152, 0.45) !important;
+  color: #ffffff !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] #agy-account-menu,
+html.agy-bg-active.agy-bg-glass #agy-account-menu,
+html:not(.agy-theme-light):not(.light) #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] [role="menu"],
+html.agy-bg-active.agy-bg-glass [role="menu"],
+html:not(.agy-theme-light):not(.light) [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] [role="listbox"],
+html.agy-bg-active.agy-bg-glass [role="listbox"],
+html:not(.agy-theme-light):not(.light) [role="listbox"] {
+  background-color: #120c16 !important;
+  opacity: 1 !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] #agy-account-menu,
+html.agy-bg-active.agy-bg-glass.agy-theme-light #agy-account-menu,
+html.agy-bg-active.agy-bg-glass.light #agy-account-menu,
+html.agy-theme-light #agy-account-menu,
+html.light #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] [role="menu"],
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="menu"],
+html.agy-bg-active.agy-bg-glass.light [role="menu"],
+html.agy-theme-light [role="menu"],
+html.light [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] [role="listbox"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] [role="listbox"],
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="listbox"],
+html.agy-bg-active.agy-bg-glass.light [role="listbox"],
+html.agy-theme-light [role="listbox"],
+html.light [role="listbox"] {
+  background-color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+#agy-account-menu .agy-m3-divider,
+[role="menu"] [role="separator"],
+[role="listbox"] [role="separator"],
+[role="menu"] .bg-border,
+[role="listbox"] .bg-border,
+[role="menu"] hr,
+[role="listbox"] hr {
+  background: rgba(255, 255, 255, 0.10) !important;
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
+}
+
+html.agy-theme-light #agy-account-menu .agy-m3-divider,
+html.light #agy-account-menu .agy-m3-divider,
+html.agy-theme-light [role="menu"] [role="separator"],
+html.light [role="menu"] [role="separator"],
+html.agy-theme-light [role="listbox"] [role="separator"],
+html.light [role="listbox"] [role="separator"],
+html.agy-theme-light [role="menu"] .bg-border,
+html.light [role="menu"] .bg-border,
+html.agy-theme-light [role="listbox"] .bg-border,
+html.light [role="listbox"] .bg-border,
+html.agy-theme-light [role="menu"] hr,
+html.light [role="menu"] hr,
+html.agy-theme-light [role="listbox"] hr,
+html.light [role="listbox"] hr {
+  background: rgba(0, 0, 0, 0.10) !important;
+  background-color: rgba(0, 0, 0, 0.10) !important;
+  border-color: rgba(0, 0, 0, 0.10) !important;
+}
+
+/* Keep the rightmost tab clear of the + button when scrolled to the end. */
+.agy-tabstrip--top .agy-tabstrip-tabs,
+.agy-tabstrip--bottom .agy-tabstrip-tabs {
+  padding-right: 12px;
 }

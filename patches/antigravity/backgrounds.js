@@ -97,7 +97,7 @@
   };
 
   const DEFAULT_CONFIG = {
-    id: "threads",
+    id: "tmobile-velvet",
     tier: "balanced",
     pointerMode: "subtle",
     opacity: 1.0,
@@ -1738,7 +1738,7 @@
       if (gl) {
         backend = "webgl2-worker";
       } else {
-        gl = canvas.getContext("webgl", glOpts) || canvas.getContext("experimental-webgl", glOpts) || null;
+        gl = canvas.getContext("webgl", glOpts) || null;
         if (gl) backend = "webgl-worker";
       }
       if (!gl) return false;
@@ -2739,7 +2739,12 @@
       if (gl) {
         runtimeBackend = "webgl2-main";
       } else {
-        gl = canvasEl.getContext("webgl", glOpts) || canvasEl.getContext("experimental-webgl", glOpts) || null;
+        gl = canvasEl.getContext("webgl", glOpts) || null;
+        if (!gl) {
+          try {
+            gl = canvasEl.getContext("experimental-webgl", glOpts) || null;
+          } catch {}
+        }
         if (gl) runtimeBackend = "webgl-main";
       }
       if (!gl) return false;
