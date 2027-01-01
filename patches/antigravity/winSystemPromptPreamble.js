@@ -3,12 +3,27 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const {
+  AGENT_MISTAKES_LEDGER_FILENAME,
+  stripBom,
+  toWin32LongPath,
+  resolveWindowsAppDataDir,
+} = require("./winAgentMistakesLedger.js");
 
-const AGENT_MISTAKES_LEDGER_FILENAME = "AGENT_MISTAKES.md";
 const AGENTIC_PREAMBLE_MARKER = "## Agentic operator preamble";
 const LEARNED_RULES_START_MARKER = "<!-- AGENTIC_EFFICIENCY_RULES:START -->";
 const LEARNED_RULES_END_MARKER = "<!-- AGENTIC_EFFICIENCY_RULES:END -->";
-const DEFAULT_LINUX_STICKER_MANIFEST_PATH = "/home/dev/NekoWaifu-gif/stickers.json";
+
+function resolveWindowsLocalAppDataDir(opts = {}) {
+  if (typeof opts?.localAppData === "string" && opts.localAppData.trim()) {
+    return opts.localAppData.trim();
+  }
+  if (process.env.LOCALAPPDATA && process.env.LOCALAPPDATA.trim()) {
+    return process.env.LOCALAPPDATA.trim();
+  }
+  const home = opts?.homeDir || process.env.USERPROFILE || os.homedir();
+  return path.join(home, "AppData", "Local");
+}
 
 function resolveLearnedRulesPromptPath(opts = {}) {
   if (typeof opts?.learnedRulesPath === "string" && opts.learnedRulesPath.trim()) {
@@ -17,17 +32,8 @@ function resolveLearnedRulesPromptPath(opts = {}) {
   if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
     return path.join(path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR), "learned-rules-prompt.md");
   }
-  const platform = opts?.platform || process.platform;
-  const home = opts?.homeDir || process.env.USERPROFILE || process.env.HOME || os.homedir();
-  if (platform === "win32") {
-    const appData = opts?.appData || process.env.APPDATA || path.join(home, "AppData", "Roaming");
-    return path.join(appData, "agentic-patches", "learned-rules-prompt.md");
-  }
-  if (platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "agentic-patches", "learned-rules-prompt.md");
-  }
-  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
-  return path.join(xdg, "agentic-patches", "learned-rules-prompt.md");
+  const appData = opts?.appData || resolveWindowsAppDataDir({ env: process.env });
+  return path.join(appData, "agentic-patches", "learned-rules-prompt.md");
 }
 
 function readLearnedRulesBlock(opts = {}) {
@@ -36,8 +42,9 @@ function readLearnedRulesBlock(opts = {}) {
   }
   const filePath = resolveLearnedRulesPromptPath(opts);
   try {
-    if (!filePath || !fs.existsSync(filePath)) return "";
-    const raw = fs.readFileSync(filePath, "utf8").trim();
+    const safePath = toWin32LongPath(filePath);
+    if (!safePath || !fs.existsSync(safePath)) return "";
+    const raw = stripBom(fs.readFileSync(safePath, "utf8")).trim();
     if (!raw || raw.includes("- (no active rules)")) return "";
     return raw;
   } catch {
@@ -68,15 +75,8 @@ function resolveStickerManifestPath(opts = {}) {
   if (typeof opts?.stickerManifestPath === "string" && opts.stickerManifestPath.trim()) {
     return opts.stickerManifestPath.trim();
   }
-  const platform = opts?.platform || process.platform;
-  if (platform === "win32") {
-    const localApp =
-      opts?.localAppData ||
-      process.env.LOCALAPPDATA ||
-      path.join(opts?.homeDir || process.env.USERPROFILE || os.homedir(), "AppData", "Local");
-    return path.join(localApp, "antigravity-patch", "stickers", "stickers.json");
-  }
-  return DEFAULT_LINUX_STICKER_MANIFEST_PATH;
+  const localApp = resolveWindowsLocalAppDataDir(opts);
+  return path.join(localApp, "antigravity-patch", "stickers", "stickers.json");
 }
 
 function extractArtifactDirFromSystemText(systemText) {
@@ -192,8 +192,6 @@ function extractGeminiSystemText(target) {
   return "";
 }
 
-// Appends the operator preamble to target.systemInstruction once per request so
-// existing upstream line indices stay intact for system-prompts.json overrides.
 function injectAgenticSystemPromptPreambleToGeminiBody(reqBody, opts = {}) {
   if (!reqBody) return { body: reqBody, parsed: opts?.parsed || null, changed: false };
   let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
@@ -228,7 +226,7 @@ module.exports = {
   AGENTIC_SYSTEM_PROMPT_PREAMBLE,
   LEARNED_RULES_START_MARKER,
   LEARNED_RULES_END_MARKER,
-  DEFAULT_LINUX_STICKER_MANIFEST_PATH,
+  resolveWindowsLocalAppDataDir,
   resolveStickerManifestPath,
   resolveLearnedRulesPromptPath,
   readLearnedRulesBlock,

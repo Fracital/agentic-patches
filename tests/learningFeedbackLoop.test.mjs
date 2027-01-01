@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOOP_PATH = path.join(REPO_ROOT, "patches/antigravity/learningLoop.js");
-const PREAMBLE_PATH = path.join(REPO_ROOT, "patches/antigravity/systemPromptPreamble.js");
+const PREAMBLE_PATH = path.join(REPO_ROOT, "patches/antigravity/winSystemPromptPreamble.js");
 
 function makeTempConfigDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "agy-learning-test-"));

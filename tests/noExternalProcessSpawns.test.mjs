@@ -12,7 +12,7 @@ const GUARD_PATH = path.join(REPO_ROOT, "patches/antigravity/noSpawnGuard.js");
 const ZERO_SPAWN_MODULES = [
   "patches/antigravity/noSpawnGuard.js",
   "patches/antigravity/learningLoop.js",
-  "patches/antigravity/systemPromptPreamble.js",
+  "patches/antigravity/winSystemPromptPreamble.js",
   "patches/antigravity/tabStrip.js",
   "patches/antigravity/toolCompat.js",
   "patches/antigravity/backgrounds.js",
@@ -70,7 +70,7 @@ test("core zero-spawn runtime modules contain zero forbidden process-spawning AP
 test("noSpawnGuard and learningLoop are actively wired into runtime entrypoints", () => {
   const accountProxySrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
   const askUserSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/askUserQuestion.js"), "utf8");
-  const preambleSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/systemPromptPreamble.js"), "utf8");
+  const preambleSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/winSystemPromptPreamble.js"), "utf8");
 
   assert.ok(accountProxySrc.includes('require("./noSpawnGuard.js").installRuntimeNoSpawnGuard({ scanDir: __dirname })'));
   assert.ok(accountProxySrc.includes('require("./learningLoop.js").recordFailureLesson('));

@@ -53,7 +53,7 @@ import {
   uninstallOverseerService,
 } from "../core/efficiency-overseer.mjs";
 
-const systemPromptPreamble = require(path.join(REPO_ROOT, "patches", "antigravity", "systemPromptPreamble.js"));
+const systemPromptPreamble = require(path.join(REPO_ROOT, "patches", "antigravity", "winSystemPromptPreamble.js"));
 const orchestratorPolicer = require(path.join(REPO_ROOT, "patches", "antigravity", "orchestratorPolicer.js"));
 
 function makeTempDir(prefix = "agy-eff-test-") {
@@ -455,7 +455,7 @@ test("improvement engine: dedupe, auto-accept, reject, disable, cap/pruning, dec
     assert.ok(block1.includes("Stop retrying a failing action"));
     assert.ok(!block1.includes("Keep shell commands under 30 seconds"));
 
-    // Runtime injection into systemPromptPreamble.js
+    // Runtime injection into winSystemPromptPreamble.js
     const reqObj = {
       model: "gemini-4-neon-medium",
       request: {

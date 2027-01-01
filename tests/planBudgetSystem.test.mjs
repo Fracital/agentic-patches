@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const systemPromptPreamble = require("../patches/antigravity/systemPromptPreamble.js");
+const systemPromptPreamble = require("../patches/antigravity/winSystemPromptPreamble.js");
 
 import {
   clearPlanOverride,

@@ -167,7 +167,7 @@ test("deployed MAIN and REF shared owned runtime files match repo HEAD byte-for-
     "liveJsSelfHeal.js",
     "noSpawnGuard.js",
     "learningLoop.js",
-    "systemPromptPreamble.js",
+    "winSystemPromptPreamble.js",
   ];
 
   const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex").toUpperCase();
