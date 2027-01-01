@@ -54,6 +54,10 @@ test("deployed MAIN app.asar dist/customPatches.js injects x-agy-ask-user-token 
   const src = readAsarEntryText(MAIN_APP_ASAR, "dist/customPatches.js");
   assert.ok(src !== null, "MAIN app.asar must contain dist/customPatches.js");
   assertAskUserAuthTokenInjectedSource(src, "MAIN app.asar dist/");
+  assert.ok(
+    src.includes("__agySupportsAskUserAuth = true"),
+    "MAIN app.asar dist/customPatches.js must advertise __agySupportsAskUserAuth = true",
+  );
 });
 
 test("deployed REF customPatches.js injects x-agy-ask-user-token for /_agy/ask-user IPC calls", () => {
