@@ -247,3 +247,11 @@
 - Root cause: `accountProxy.js:11622-11632` enforces `x-agy-ask-user-token` via `crypto.timingSafeEqual`, while `REF customPatches.js` (`132998 B`) and the repo working-tree `customPatches.js` (`143805 B`) had the 15-line IPC header injection that deployed `MAIN customPatches.js` lacked.
 - Fix or rule: Surgically inserted the exact 15-line `x-agy-ask-user-token` header injection block into deployed `MAIN customPatches.js` (`130084 B`, `FC378F22B006CCF417C924D402B17FFFD886C00DE81AFE5A263EAA30CF4A2D7A`, `MAIN_CP_NODE_CHECK_EXIT=0`) and added `tests/askUserAuthTokenDeployed.test.mjs` to both repos.
 - Prevention: Never declare an ask_user fix done from static `live.js` marker counts alone; verify the full live IPC -> auth header -> `/_agy/ask-user/pending` path returns `200`, not `401`, on the deployed `MAIN` runtime.
+
+## 2027-01-01 | Deployed MAIN runtime was stale relative to REF and origin/main
+- Date: 2027-01-01
+- What went wrong: Deployed `MAIN` `customPatches.js` (`129336 B`) predated the `x-agy-ask-user-token` IPC injection that both `REF` (`132998 B`) and `origin/main` (`130413 B`) already shipped, causing every `/_agy/ask-user/pending` poll to return `401 Unauthorized`.
+- Symptom: Master's `20:09` Gemini Neon test timed out unacked even after deploying the fixed `live.js`.
+- Root cause: Earlier checks audited `live.js` marker counts and `remoteSyncHub.js` asset lists without diffing every deployed `MAIN` module against `REF` and `origin/main`.
+- Fix or rule: Audited all 52 `MAIN` vs 40 `REF` files (23 byte-identical, 7 CRLF/LF only, 10 content diffs, 12 parallel-lane `MAIN`-only assets, 0 `REF`-only), confirmed `origin/main` already ships the `x-agy-ask-user-token` fix for fresh installs, verified the `401/200/401` auth gate at runtime, and deleted the stale `main-customPatches.js.bak-20270101` backup.
+- Prevention: Always diff deployed `MAIN` runtime files against `REF` and `origin/main` before declaring any fix complete.
