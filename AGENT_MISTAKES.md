@@ -223,3 +223,11 @@
 - Root cause: The parallel lane modified those working-tree files externally and applied the exact asset-list replacement (`winSystemPromptPreamble.js`, `winAgentMistakesLedger.js`, `orchestratorPolicer.js`), making the patch stale-context.
 - Fix or rule: Verified the failed `git apply` was an atomic no-op (zero bytes changed, zero `.rej`/`.orig` files, target lines already present) and updated `END_STATE.md` and `pr-body.md` to remove the patch command.
 - Prevention: Always re-verify handoff patches against the current working-tree bytes immediately before handing them to master, because parallel work can modify those files independently and turn a valid patch into a stale-context failure.
+
+## 2027-01-01 | Deployed MAIN live.js lacked ask_user_question polling bootstrap
+- Date: 2027-01-01
+- What went wrong: Deployed `C:\Users\nar\AppData\Local\antigravity-patch\live.js` (`1939622 B`, `D59A4D98460B8450FF3C815803DCE606DCB667F4F55053400F1D0799CFA7EF25`) was missing `ensureAskUserQuestionUi()` and `mod.startAskUserPolling?.(...)` and carried a stale hardcoded `window.__agyDiscoveredProxyPort = 54004;`.
+- Symptom: When master asked Gemini Neon to build a dashboard without context, `ask_user_question` fired on the proxy side and timed out unacked (`ask-user-diagnostics.log:751`, `2027-01-01T01:25:54.417Z`, `responseKeys: ["skipped","timedOut","unacked","answers","summary","visibleTranscript"]`, `answerCount: 0`) with no picker ever mounted.
+- Root cause: Earlier `deployedStateCanary` and `askUserHoverTooltip` checks asserted marker presence (`agy-ask-user-picker`, `fullQuestion`, `Submit answer`, `hasPersistedAnswer`, `resolveAskUserDiagLogPath`) without asserting that `startAskUserPolling` is actually called in the deployed `live.js` bundle.
+- Fix or rule: Deployed the complete `REF live.js` bundle (`1994217 B`, `7E4E15C2AF79BED16E9795E4861C37432B3C140CAA9F91D6981B9FB92034080D`, `NODE_CHECK_EXIT=0`, contains `ensureAskUserQuestionUi()` and `mod.startAskUserPolling?.(` with zero hardcoded proxy port) into `MAIN` and added `tests/askUserPollingBootstrap.test.mjs` to both repos.
+- Prevention: Always verify both module definition AND runtime bootstrap/callsite wiring (`ensureAskUserQuestionUi()` and `mod.startAskUserPolling?.(`) in deployed `live.js` bundles, and forbid hardcoded `window.__agyDiscoveredProxyPort = <digits>` literals.
