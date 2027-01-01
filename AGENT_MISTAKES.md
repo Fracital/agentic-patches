@@ -207,3 +207,11 @@
 - Root cause: Parallel-lane files are off-limits to direct editing, so re-pointing was skipped without immediately emitting the handoff patch and invariant test.
 - Fix or rule: Generated and verified `systemprompt-asset-list-sync.patch` (1,006 B) and combined `parallel-lane-handoff.patch` (917,882 B), and added `tests/deployedAssetListInvariant.test.mjs` to catch missing/stale asset-list entries.
 - Prevention: Whenever renaming or deleting a runtime patch module, immediately verify every asset/hot-reload/sync list and ship a handoff patch plus an invariant test in the same round.
+
+## 2027-01-01 | Hardcoded ledger entry count broke winAgentMistakesLedger.test.mjs on append
+- Date: 2027-01-01
+- What went wrong: `tests/winAgentMistakesLedger.test.mjs` hardcoded `assert.equal(beforeCount, 25)` and `assert.equal(afterParsed.length, 26)`.
+- Symptom: When Round 25 appended entry #26 to `AGENT_MISTAKES.md`, `tests/winAgentMistakesLedger.test.mjs` failed with `3 pass / 1 fail` in both repos.
+- Root cause: Test asserted an absolute snapshot count on an append-only ledger instead of relative growth (`beforeCount + 1`).
+- Fix or rule: Changed the assertions in both repos to `assert.ok(beforeCount >= 25)` and `assert.equal(afterParsed.length, beforeCount + 1)` (PR #18).
+- Prevention: Ledger-derived tests must always assert relative deltas or invariants, never absolute current entry counts, byte sizes, or SHA-256 hashes.
