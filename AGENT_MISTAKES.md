@@ -199,3 +199,11 @@
 - Root cause: initial ledger was created in the parent workspace root rather than inside each patch repo root
 - Fix or rule: consolidated all unique entries into `agentic-patches-windows/AGENT_MISTAKES.md` and `agentic-patches/AGENT_MISTAKES.md` without dropping any entry, deleted the stray root copy, and committed both canonical ledgers to their repos
 - Prevention: keep `AGENT_MISTAKES.md` strictly inside the repository root that contains the patches.
+
+## 2027-01-01 | Deleted systemPromptPreamble.js while parallel-lane asset lists still named it
+- Date: 2027-01-01
+- What went wrong: Deleted `patches/antigravity/systemPromptPreamble.js` from both repos and both deployed runtime dirs without updating parallel-lane `customPatches.js:77` (`HOT_RELOAD_PATCH_MODULES`) and `remoteSyncHub.js:201` (`SYNCABLE_PATCH_FILES`).
+- Symptom: Remote patch sync silently skips `winSystemPromptPreamble.js` and `winAgentMistakesLedger.js` (not in `SYNCABLE_PATCH_FILES`) and hot-reload misses `winSystemPromptPreamble.js` (not in `HOT_RELOAD_PATCH_MODULES`).
+- Root cause: Parallel-lane files are off-limits to direct editing, so re-pointing was skipped without immediately emitting the handoff patch and invariant test.
+- Fix or rule: Generated and verified `systemprompt-asset-list-sync.patch` (1,006 B) and combined `parallel-lane-handoff.patch` (917,882 B), and added `tests/deployedAssetListInvariant.test.mjs` to catch missing/stale asset-list entries.
+- Prevention: Whenever renaming or deleting a runtime patch module, immediately verify every asset/hot-reload/sync list and ship a handoff patch plus an invariant test in the same round.
