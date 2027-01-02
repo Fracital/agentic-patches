@@ -132,6 +132,9 @@
       "dm_chacha20_simd",
       "dm_varint_simd",
       "dm_lz4_simd",
+      "dm_json_simd",
+      "dm_crc32_simd",
+      "dm_hex_simd",
     ];
     const WASM_BASE = "/wasm/";
     const PAGE_SIZE = 65536;
@@ -796,6 +799,159 @@
       return dst.slice(0, dp);
     }
 
+    function jsCrc32(bytes, poly, seed) {
+      let crc = (seed >>> 0) ^ 0xffffffff;
+      for (let i = 0; i < bytes.length; i += 1) {
+        crc ^= bytes[i];
+        for (let b = 0; b < 8; b += 1) {
+          crc = (crc & 1) ? ((crc >>> 1) ^ poly) : (crc >>> 1);
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+
+    function jsonScanSafe(str) {
+      const sb = encodeUtf8(String(str == null ? "" : str));
+      if (sb.length === 0) return true;
+      const rec = records.dm_json_simd;
+      if (rec.loaded && typeof rec.exports.json_scan_safe === "function") {
+        const base = ensureArena(rec, sb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          return rec.exports.json_scan_safe(base, sb.length) === 1;
+        }
+      }
+      for (let i = 0; i < sb.length; i += 1) {
+        const c = sb[i];
+        if (c < 0x20 || c === 0x22 || c === 0x5c) return false;
+      }
+      return true;
+    }
+
+    function jsonEscapeLen(str) {
+      const sb = encodeUtf8(String(str == null ? "" : str));
+      if (sb.length === 0) return 0;
+      const rec = records.dm_json_simd;
+      if (rec.loaded && typeof rec.exports.json_escape_len === "function") {
+        const base = ensureArena(rec, sb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          return rec.exports.json_escape_len(base, sb.length) >>> 0;
+        }
+      }
+      let total = 0;
+      for (let i = 0; i < sb.length; i += 1) {
+        const c = sb[i];
+        if (
+          c === 0x22 || c === 0x5c ||
+          c === 0x08 || c === 0x0c ||
+          c === 0x0a || c === 0x0d || c === 0x09
+        ) {
+          total += 2;
+        } else if (c < 0x20) {
+          total += 6;
+        } else {
+          total += 1;
+        }
+      }
+      return total;
+    }
+
+    function crc32Ieee(input, seed = 0) {
+      const src = toBytes(input);
+      const init = seed >>> 0;
+      const rec = records.dm_crc32_simd;
+      if (rec.loaded && typeof rec.exports.crc32_ieee === "function") {
+        const base = ensureArena(rec, Math.max(16, src.length));
+        if (base >= 0) {
+          if (src.length > 0) {
+            const view = new Uint8Array(rec.exports.memory.buffer);
+            view.set(src, base);
+          }
+          return rec.exports.crc32_ieee(init, base, src.length) >>> 0;
+        }
+      }
+      return jsCrc32(src, 0xedb88320, init);
+    }
+
+    function crc32c(input, seed = 0) {
+      const src = toBytes(input);
+      const init = seed >>> 0;
+      const rec = records.dm_crc32_simd;
+      if (rec.loaded && typeof rec.exports.crc32c === "function") {
+        const base = ensureArena(rec, Math.max(16, src.length));
+        if (base >= 0) {
+          if (src.length > 0) {
+            const view = new Uint8Array(rec.exports.memory.buffer);
+            view.set(src, base);
+          }
+          return rec.exports.crc32c(init, base, src.length) >>> 0;
+        }
+      }
+      return jsCrc32(src, 0x82f63b78, init);
+    }
+
+    function hexEncode(input) {
+      const src = toBytes(input);
+      if (src.length === 0) return "";
+      const rec = records.dm_hex_simd;
+      if (rec.loaded && typeof rec.exports.hex_encode === "function") {
+        const dstOff = align16(src.length);
+        const outLen = src.length * 2;
+        const base = ensureArena(rec, dstOff + outLen);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          const written = rec.exports.hex_encode(base, src.length, base + dstOff);
+          if (written === outLen) {
+            return decodeUtf8(new Uint8Array(rec.exports.memory.buffer, base + dstOff, outLen));
+          }
+        }
+      }
+      const hex = "0123456789abcdef";
+      let out = "";
+      for (let i = 0; i < src.length; i += 1) {
+        const b = src[i];
+        out += hex[b >>> 4] + hex[b & 0x0f];
+      }
+      return out;
+    }
+
+    function hexDecode(str) {
+      const s = String(str == null ? "" : str);
+      if (s.length === 0) return new Uint8Array(0);
+      if ((s.length & 1) !== 0) return null;
+      const sb = encodeUtf8(s);
+      if ((sb.length & 1) !== 0) return null;
+      const rec = records.dm_hex_simd;
+      if (rec.loaded && typeof rec.exports.hex_decode === "function") {
+        const dstOff = align16(sb.length);
+        const outCap = sb.length >>> 1;
+        const base = ensureArena(rec, dstOff + outCap);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          const n = rec.exports.hex_decode(base, sb.length, base + dstOff);
+          if (n >= 0 && n <= outCap) {
+            return new Uint8Array(rec.exports.memory.buffer, base + dstOff, n).slice();
+          }
+          return null;
+        }
+      }
+      const out = new Uint8Array(sb.length >>> 1);
+      for (let i = 0; i < sb.length; i += 2) {
+        const hi = sb[i];
+        const lo = sb[i + 1];
+        const hv = hi >= 48 && hi <= 57 ? hi - 48 : hi >= 65 && hi <= 70 ? hi - 55 : hi >= 97 && hi <= 102 ? hi - 87 : -1;
+        const lv = lo >= 48 && lo <= 57 ? lo - 48 : lo >= 65 && lo <= 70 ? lo - 55 : lo >= 97 && lo <= 102 ? lo - 87 : -1;
+        if (hv < 0 || lv < 0) return null;
+        out[i >>> 1] = (hv << 4) | lv;
+      }
+      return out;
+    }
+
     const api = {
       ready,
       status: getStatus,
@@ -815,6 +971,12 @@
       varintDecode,
       lz4Compress,
       lz4Decompress,
+      jsonScanSafe,
+      jsonEscapeLen,
+      crc32Ieee,
+      crc32c,
+      hexEncode,
+      hexDecode,
     };
     window.__dmSimd = api;
     return api;
