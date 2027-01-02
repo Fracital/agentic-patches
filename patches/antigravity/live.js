@@ -141,6 +141,9 @@
       "dm_hmac_simd",
       "dm_xxh64_simd",
       "dm_utf16_simd",
+      "dm_poly1305_simd",
+      "dm_token_simd",
+      "dm_rle_simd",
     ];
     const WASM_BASE = "/wasm/";
     const PAGE_SIZE = 65536;
@@ -1374,6 +1377,187 @@
       return count;
     }
 
+    function poly1305MacHex(msgInput, keyInput) {
+      const msg = toBytes(msgInput);
+      const key = toBytes(keyInput);
+      if (key.length !== 32) return "";
+      const rec = records.dm_poly1305_simd;
+      if (rec.loaded && typeof rec.exports.poly1305_mac === "function") {
+        const keyOff = align16(msg.length);
+        const outOff = align16(keyOff + 32);
+        const base = ensureArena(rec, outOff + 16);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          if (msg.length > 0) view.set(msg, base);
+          view.set(key, base + keyOff);
+          const rc = rec.exports.poly1305_mac(base, msg.length, base + keyOff, base + outOff);
+          if (rc === 16) {
+            return bytesToHex(new Uint8Array(rec.exports.memory.buffer, base + outOff, 16));
+          }
+        }
+      }
+      const P = (1n << 130n) - 5n;
+      const rBytes = new Uint8Array(key.subarray(0, 16));
+      rBytes[3] &= 15;
+      rBytes[7] &= 15;
+      rBytes[11] &= 15;
+      rBytes[15] &= 15;
+      rBytes[4] &= 252;
+      rBytes[8] &= 252;
+      rBytes[12] &= 252;
+      let r = 0n;
+      for (let i = 15; i >= 0; i -= 1) r = (r << 8n) | BigInt(rBytes[i]);
+      let s = 0n;
+      for (let i = 31; i >= 16; i -= 1) s = (s << 8n) | BigInt(key[i]);
+      let a = 0n;
+      for (let off = 0; off < msg.length; off += 16) {
+        const end = Math.min(off + 16, msg.length);
+        let n = 1n;
+        for (let i = end - 1; i >= off; i -= 1) n = (n << 8n) | BigInt(msg[i]);
+        a = ((a + n) * r) % P;
+      }
+      a = (a + s) & ((1n << 128n) - 1n);
+      const out = new Uint8Array(16);
+      for (let i = 0; i < 16; i += 1) {
+        out[i] = Number((a >> BigInt(i * 8)) & 0xffn);
+      }
+      return bytesToHex(out);
+    }
+
+    function countTokensFast(input) {
+      const bytes = toBytes(input);
+      if (bytes.length === 0) return 0;
+      const rec = records.dm_token_simd;
+      if (rec.loaded && typeof rec.exports.count_tokens_fast === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.count_tokens_fast(base, bytes.length) | 0;
+        }
+      }
+      let count = 0;
+      let prevWord = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        const b = bytes[i];
+        if (b <= 0x20) {
+          prevWord = 0;
+          continue;
+        }
+        const lc = b | 0x20;
+        const isWord = (lc >= 97 && lc <= 122) || (b >= 48 && b <= 57) || b === 95 || b > 0x7f;
+        if (isWord) {
+          if (!prevWord) count += 1;
+          prevWord = 1;
+        } else {
+          count += 1;
+          prevWord = 0;
+        }
+      }
+      return count;
+    }
+
+    function findDelim4(input, c0, c1, c2, c3) {
+      const bytes = toBytes(input);
+      if (bytes.length === 0) return -1;
+      const b0 = c0 & 0xff;
+      const b1 = c1 & 0xff;
+      const b2 = c2 & 0xff;
+      const b3 = c3 & 0xff;
+      const rec = records.dm_token_simd;
+      if (rec.loaded && typeof rec.exports.find_delim4 === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.find_delim4(base, bytes.length, b0, b1, b2, b3) | 0;
+        }
+      }
+      for (let i = 0; i < bytes.length; i += 1) {
+        const b = bytes[i];
+        if (b === b0 || b === b1 || b === b2 || b === b3) return i;
+      }
+      return -1;
+    }
+
+    function rleEncode(input) {
+      const src = toBytes(input);
+      if (src.length === 0) return new Uint8Array(0);
+      const cap = src.length + Math.ceil(src.length / 128) + 16;
+      const rec = records.dm_rle_simd;
+      if (rec.loaded && typeof rec.exports.rle_encode === "function") {
+        const dstOff = align16(src.length);
+        const base = ensureArena(rec, dstOff + cap);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          const rc = rec.exports.rle_encode(base, src.length, base + dstOff, cap) | 0;
+          if (rc >= 0) {
+            return new Uint8Array(rec.exports.memory.buffer.slice(base + dstOff, base + dstOff + rc));
+          }
+        }
+      }
+      const out = [];
+      let i = 0;
+      const n = src.length;
+      while (i < n) {
+        let run = 1;
+        while (i + run < n && src[i + run] === src[i] && run < 130) run += 1;
+        if (run >= 3) {
+          out.push(0x80 | (run - 3), src[i]);
+          i += run;
+        } else {
+          const litStart = i;
+          while (i < n && i - litStart < 128) {
+            if (i + 2 < n && src[i] === src[i + 1] && src[i] === src[i + 2]) break;
+            i += 1;
+          }
+          const litLen = i - litStart;
+          out.push(litLen - 1);
+          for (let k = 0; k < litLen; k += 1) out.push(src[litStart + k]);
+        }
+      }
+      return new Uint8Array(out);
+    }
+
+    function rleDecode(input, maxOutCap) {
+      const src = toBytes(input);
+      if (src.length === 0) return new Uint8Array(0);
+      const cap =
+        typeof maxOutCap === "number" && maxOutCap > 0
+          ? maxOutCap | 0
+          : Math.max(256, src.length * 16);
+      const rec = records.dm_rle_simd;
+      if (rec.loaded && typeof rec.exports.rle_decode === "function") {
+        const dstOff = align16(src.length);
+        const base = ensureArena(rec, dstOff + cap);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          const rc = rec.exports.rle_decode(base, src.length, base + dstOff, cap) | 0;
+          if (rc >= 0) {
+            return new Uint8Array(rec.exports.memory.buffer.slice(base + dstOff, base + dstOff + rc));
+          }
+          return null;
+        }
+      }
+      const out = [];
+      let i = 0;
+      while (i < src.length) {
+        const ctrl = src[i++];
+        if (ctrl >= 0x80) {
+          if (i >= src.length) return null;
+          const b = src[i++];
+          const run = (ctrl & 0x7f) + 3;
+          if (out.length + run > cap) return null;
+          for (let k = 0; k < run; k += 1) out.push(b);
+        } else {
+          const litLen = ctrl + 1;
+          if (i + litLen > src.length || out.length + litLen > cap) return null;
+          for (let k = 0; k < litLen; k += 1) out.push(src[i++]);
+        }
+      }
+      return new Uint8Array(out);
+    }
+
     const api = {
       ready,
       status: getStatus,
@@ -1409,6 +1593,11 @@
       xxh64,
       utf8ToUtf16Len,
       countCodepoints,
+      poly1305MacHex,
+      countTokensFast,
+      findDelim4,
+      rleEncode,
+      rleDecode,
     };
     window.__dmSimd = api;
     return api;
