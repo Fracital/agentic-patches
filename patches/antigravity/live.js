@@ -4603,6 +4603,9 @@
         lastExecCode: null,
         lastError: "",
         lastFetchAt: 0,
+        failCount: 0,
+        pendingPromise: null,
+        refetchQueued: false,
       };
     }
     window.__agyFirejailState = window.__agyFirejailState || {
@@ -4621,39 +4624,62 @@
       lastExecCode: null,
       lastError: "",
       lastFetchAt: 0,
+      failCount: 0,
+      pendingPromise: null,
+      refetchQueued: false,
     };
     return window.__agyFirejailState;
   }
 
   async function fetchFirejailUiState(force = false) {
     const fjState = getFirejailUiState();
-    if (fjState.loading && !force) return;
-    if (!force && fjState.loaded && Date.now() - fjState.lastFetchAt < 10_000) return;
+    if (fjState.loading) {
+      if (force) fjState.refetchQueued = true;
+      return fjState.pendingPromise || undefined;
+    }
+    const minGap = fjState.loaded
+      ? 10_000
+      : Math.min(30_000, 3_000 * Math.pow(2, Math.min(fjState.failCount || 0, 4)));
+    if (!force && fjState.lastFetchAt && Date.now() - fjState.lastFetchAt < minGap) return;
     fjState.loading = true;
     fjState.lastFetchAt = Date.now();
-    try {
-      const res = await fetch("/api/firejail/jails", { method: "GET" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      fjState.platform = String(data?.platform || "");
-      fjState.landlockAbi = Number(data?.landlockAbi || 0);
-      fjState.jailsRoot = String(data?.jailsRoot || "~/jails");
-      fjState.activeMode = String(data?.activeMode || "host");
-      fjState.activeJail = String(data?.activeJail || "");
-      fjState.activeRemoteHost = String(data?.activeRemoteHost || "");
-      fjState.jails = Array.isArray(data?.jails) ? data.jails : [];
-      fjState.workspaceProjects = Array.isArray(data?.workspaceProjects) ? data.workspaceProjects : [];
-      fjState.lastError = "";
-      fjState.loaded = true;
-    } catch (err) {
-      fjState.lastError = err?.message || "Failed to load jails";
-    } finally {
-      fjState.loading = false;
+    let runError = false;
+    const reqPromise = (async () => {
       try {
-        if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
-        if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
-      } catch {}
-    }
+        const res = await fetch("/api/firejail/jails", { method: "GET" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        fjState.platform = String(data?.platform || "");
+        fjState.landlockAbi = Number(data?.landlockAbi || 0);
+        fjState.jailsRoot = String(data?.jailsRoot || "~/jails");
+        fjState.activeMode = String(data?.activeMode || "host");
+        fjState.activeJail = String(data?.activeJail || "");
+        fjState.activeRemoteHost = String(data?.activeRemoteHost || "");
+        fjState.jails = Array.isArray(data?.jails) ? data.jails : [];
+        fjState.workspaceProjects = Array.isArray(data?.workspaceProjects) ? data.workspaceProjects : [];
+        fjState.lastError = "";
+        fjState.loaded = true;
+        fjState.failCount = 0;
+      } catch (err) {
+        runError = true;
+        fjState.failCount = (fjState.failCount || 0) + 1;
+        fjState.lastError = err?.message || "Failed to load jails";
+      } finally {
+        fjState.loading = false;
+        fjState.pendingPromise = null;
+        const queued = Boolean(fjState.refetchQueued);
+        fjState.refetchQueued = false;
+        try {
+          if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
+          if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+        } catch {}
+        if (queued && !runError) {
+          return fetchFirejailUiState(true);
+        }
+      }
+    })();
+    fjState.pendingPromise = reqPromise;
+    return reqPromise;
   }
 
   async function selectFirejailUi(mode, jailName) {
@@ -5705,7 +5731,7 @@
 
   const PROVIDER_ENABLED_STORAGE_KEY = "agy.providerEnabled.v1";
   const ACCOUNT_PROVIDERS = [
-    { id: "antigravity", label: "Antigravity" },
+    { id: "antigravity", label: "Zero Gravity" },
   ];
 
   function getProfileProviderId(profile) {

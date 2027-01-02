@@ -14,13 +14,13 @@
 
   // All 63 Abstract v2 React Bits backgrounds + None + Custom Wallpaper (Image / GIF / Video).
   const OPTIONS = [
-    { id: "none", title: "None", description: "Default Antigravity background with zero GPU overhead.", shader: "none" },
+    { id: "none", title: "None", description: "Default Darkmatter background with zero GPU overhead.", shader: "none" },
     { id: "custom-wallpaper", title: "Custom Wallpaper (Image / GIF / Video)", description: "Upload a local image, GIF, or video, or paste any wallpaper URL.", shader: "wallpaper" },
     { id: "threads", title: "Threads", description: "Abstract homepage flowing threads that fray apart and part around the cursor.", shader: "threads", p: [1.05, 0.6, 1.0] },
     { id: "tmobile-velvet", title: "T-Mobile Velvet", description: "Animated sweeping magenta velvet ribbons on brushed obsidian metal with a shifting platinum card-tilt sheen.", shader: "tmobile-velvet", p: [1.0, 0.42, 1.0] },
     { id: "acid-squares", title: "Acid Squares", description: "A rolling field of glossy squares that ripples under two drifting colored lights.", shader: "dither", p: [1.8, 0.22, 1.0] },
     { id: "aero-shards", title: "Aero Shards", description: "Silk ribbons of thick glass shards streaming on layered depths, catching light along their edges.", shader: "silk", p: [1.5, 0.30, 1.3] },
-    { id: "antigravity", title: "Antigravity", description: "A field of particles that lifts into a glowing ring around the cursor and bursts outward on click.", shader: "2d-antigravity" },
+    { id: "antigravity", title: "Zero Gravity", description: "A field of particles that lifts into a glowing ring around the cursor and bursts outward on click.", shader: "2d-antigravity" },
     { id: "aurora", title: "Aurora", description: "A soft, calm aurora that flows across the top of the page and drifts toward the cursor.", shader: "aurora", p: [1.0, 0.22, 1.0] },
     { id: "balatro", title: "Balatro", description: "The swirling Balatro paint shader, with crisp pixels and a cursor that stirs the paint.", shader: "balatro", p: [1.0, 0.20, 1.0] },
     { id: "ballpit", title: "Ballpit", description: "A soft-lit pit of physics spheres that drift and react to your cursor.", shader: "2d-antigravity", p: [1.4, 0.25, 1.0] },
