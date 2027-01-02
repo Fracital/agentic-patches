@@ -135,6 +135,9 @@
       "dm_json_simd",
       "dm_crc32_simd",
       "dm_hex_simd",
+      "dm_fnv_simd",
+      "dm_line_simd",
+      "dm_grep_simd",
     ];
     const WASM_BASE = "/wasm/";
     const PAGE_SIZE = 65536;
@@ -952,6 +955,171 @@
       return out;
     }
 
+    function toBytes(input) {
+      if (input instanceof Uint8Array) return input;
+      if (ArrayBuffer.isView(input)) {
+        return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      }
+      if (input instanceof ArrayBuffer) return new Uint8Array(input);
+      return encodeUtf8(String(input == null ? "" : input));
+    }
+
+    function fnv1a32(input, init) {
+      const bytes = toBytes(input);
+      const seed = (init === undefined ? 0x811c9dc5 : init) >>> 0;
+      const rec = records.dm_fnv_simd;
+      if (rec.loaded && typeof rec.exports.fnv1a32 === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.fnv1a32(seed | 0, base, bytes.length) >>> 0;
+        }
+      }
+      let h = seed;
+      for (let i = 0; i < bytes.length; i += 1) {
+        h ^= bytes[i];
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return h >>> 0;
+    }
+
+    function fnv1a64(input, init) {
+      const bytes = toBytes(input);
+      const mask64 = 0xffffffffffffffffn;
+      const prime64 = 0x100000001b3n;
+      const seed = init === undefined ? 0xcbf29ce484222325n : BigInt.asUintN(64, BigInt(init));
+      const rec = records.dm_fnv_simd;
+      if (rec.loaded && typeof rec.exports.fnv1a64 === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return BigInt.asUintN(64, rec.exports.fnv1a64(BigInt.asIntN(64, seed), base, bytes.length));
+        }
+      }
+      let h = seed;
+      for (let i = 0; i < bytes.length; i += 1) {
+        h ^= BigInt(bytes[i]);
+        h = (h * prime64) & mask64;
+      }
+      return h;
+    }
+
+    function countByte(input, byteVal) {
+      const bytes = toBytes(input);
+      const target = (byteVal === undefined ? 10 : byteVal) & 0xff;
+      if (bytes.length === 0) return 0;
+      const rec = records.dm_line_simd;
+      if (rec.loaded && typeof rec.exports.count_byte === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.count_byte(base, bytes.length, target) | 0;
+        }
+      }
+      let count = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        if (bytes[i] === target) count += 1;
+      }
+      return count;
+    }
+
+    function findNthLine(input, n) {
+      const bytes = toBytes(input);
+      const targetLine = (n === undefined ? 0 : n) | 0;
+      if (targetLine < 0) return -1;
+      const rec = records.dm_line_simd;
+      if (rec.loaded && typeof rec.exports.find_nth_line === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.find_nth_line(base, bytes.length, targetLine) | 0;
+        }
+      }
+      if (targetLine === 0) return 0;
+      let line = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        if (bytes[i] === 10) {
+          line += 1;
+          if (line === targetLine) {
+            return i + 1 < bytes.length ? i + 1 : -1;
+          }
+        }
+      }
+      return -1;
+    }
+
+    function memmemExact(hayInput, needleInput) {
+      const hay = toBytes(hayInput);
+      const needle = toBytes(needleInput);
+      if (needle.length === 0) return 0;
+      if (needle.length > hay.length) return -1;
+      const rec = records.dm_grep_simd;
+      if (rec.loaded && typeof rec.exports.memmem_exact === "function") {
+        const nOff = align16(hay.length);
+        const base = ensureArena(rec, nOff + needle.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(hay, base);
+          view.set(needle, base + nOff);
+          return rec.exports.memmem_exact(base, hay.length, base + nOff, needle.length) | 0;
+        }
+      }
+      const first = needle[0];
+      const limit = hay.length - needle.length;
+      for (let i = 0; i <= limit; i += 1) {
+        if (hay[i] !== first) continue;
+        let ok = true;
+        for (let j = 1; j < needle.length; j += 1) {
+          if (hay[i + j] !== needle[j]) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) return i;
+      }
+      return -1;
+    }
+
+    function countMatches(hayInput, needleInput) {
+      const hay = toBytes(hayInput);
+      const needle = toBytes(needleInput);
+      if (needle.length === 0 || needle.length > hay.length) return 0;
+      const rec = records.dm_grep_simd;
+      if (rec.loaded && typeof rec.exports.count_matches === "function") {
+        const nOff = align16(hay.length);
+        const base = ensureArena(rec, nOff + needle.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(hay, base);
+          view.set(needle, base + nOff);
+          return rec.exports.count_matches(base, hay.length, base + nOff, needle.length) | 0;
+        }
+      }
+      const first = needle[0];
+      const limit = hay.length - needle.length;
+      let count = 0;
+      for (let i = 0; i <= limit; ) {
+        if (hay[i] !== first) {
+          i += 1;
+          continue;
+        }
+        let ok = true;
+        for (let j = 1; j < needle.length; j += 1) {
+          if (hay[i + j] !== needle[j]) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          count += 1;
+          i += needle.length;
+        } else {
+          i += 1;
+        }
+      }
+      return count;
+    }
+
     const api = {
       ready,
       status: getStatus,
@@ -977,6 +1145,12 @@
       crc32c,
       hexEncode,
       hexDecode,
+      fnv1a32,
+      fnv1a64,
+      countByte,
+      findNthLine,
+      memmemExact,
+      countMatches,
     };
     window.__dmSimd = api;
     return api;
