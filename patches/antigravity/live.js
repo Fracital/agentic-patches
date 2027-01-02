@@ -4620,6 +4620,10 @@
         expanded: false,
         popoverOpen: false,
         creating: false,
+        execInFlight: false,
+        execDraft: "",
+        cmdHistory: [],
+        historyIndex: -1,
         lastExecOutput: "",
         lastExecCode: null,
         lastError: "",
@@ -4641,6 +4645,10 @@
       expanded: false,
       popoverOpen: false,
       creating: false,
+      execInFlight: false,
+      execDraft: "",
+      cmdHistory: [],
+      historyIndex: -1,
       lastExecOutput: "",
       lastExecCode: null,
       lastError: "",
@@ -4781,10 +4789,68 @@
     }
   }
 
+  const JAIL_QUICK_COMMANDS = ["pwd", "ls -la", "git status"];
+  const JAIL_HISTORY_LIMIT = 20;
+  let jailCopyTimer = null;
+
+  function recordJailCommandHistory(fjState, cmd) {
+    const trimmed = String(cmd || "").trim();
+    if (!trimmed) return;
+    const prev = Array.isArray(fjState.cmdHistory) ? fjState.cmdHistory : [];
+    const next = prev.filter((item) => item !== trimmed);
+    next.push(trimmed);
+    if (next.length > JAIL_HISTORY_LIMIT) {
+      next.splice(0, next.length - JAIL_HISTORY_LIMIT);
+    }
+    fjState.cmdHistory = next;
+    fjState.historyIndex = -1;
+  }
+
+  async function copyJailExecOutput(text, btn) {
+    if (!text) return;
+    let ok = false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    if (jailCopyTimer) {
+      clearTimeout(jailCopyTimer);
+      jailCopyTimer = null;
+    }
+    if (btn && btn.isConnected) {
+      btn.textContent = ok ? "Copied" : "Copy failed";
+      jailCopyTimer = setTimeout(() => {
+        jailCopyTimer = null;
+        if (btn.isConnected) btn.textContent = "Copy";
+      }, 1500);
+    }
+  }
+
   async function execInJailUi(cmdLine, inProject = false) {
     const fjState = getFirejailUiState();
+    if (fjState.execInFlight) return;
     const cmd = String(cmdLine || "").trim();
     if (!cmd) return;
+    recordJailCommandHistory(fjState, cmd);
+    fjState.execDraft = cmd;
+    fjState.execInFlight = true;
+    fjState.lastError = "";
+    if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
     try {
       const res = await fetch("/api/firejail/exec", {
         method: "POST",
@@ -4801,6 +4867,7 @@
       fjState.lastExecOutput = "";
       fjState.lastError = err?.message || "Sandbox command failed";
     } finally {
+      fjState.execInFlight = false;
       if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
     }
   }
@@ -5066,9 +5133,17 @@
       clearTimeout(jailPopoverCloseTimer);
       jailPopoverCloseTimer = null;
     }
+    if (jailCopyTimer) {
+      clearTimeout(jailCopyTimer);
+      jailCopyTimer = null;
+    }
     const pop = document.getElementById(JAIL_POPOVER_ID);
     if (pop) {
-      if (immediate) {
+      const prefersReduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (immediate || prefersReduced) {
         pop.remove();
       } else {
         pop.classList?.add("is-closing");
@@ -5115,6 +5190,19 @@
     pop.style.left = `${Math.max(8, Math.min(window.innerWidth - popW - 8, r.left))}px`;
     pop.style.bottom = `${Math.max(8, window.innerHeight - popTop)}px`;
     pop.style.top = "auto";
+    const prevActive = typeof document !== "undefined" ? document.activeElement : null;
+    const prevCmdInput = pop.querySelector('[data-testid="jail-exec-input"]');
+    const prevTestId = prevActive && typeof prevActive.getAttribute === "function" ? prevActive.getAttribute("data-testid") : "";
+    const shouldRefocusCmd = Boolean(
+      prevCmdInput && (prevActive === prevCmdInput || prevTestId === "jail-exec-clear-btn")
+    );
+    const hadChipFocus = Boolean(
+      prevActive && pop.contains(prevActive) && prevActive.closest && prevActive.closest(".agy-jail-quick-chips")
+    );
+    const prevSelStart =
+      prevActive === prevCmdInput && typeof prevCmdInput.selectionStart === "number" ? prevCmdInput.selectionStart : null;
+    const prevSelEnd =
+      prevActive === prevCmdInput && typeof prevCmdInput.selectionEnd === "number" ? prevCmdInput.selectionEnd : null;
     pop.textContent = "";
 
     const activeJail = String(fjState.activeJail || "");
@@ -5192,16 +5280,48 @@
       execRow.className = "flex items-center gap-1";
       const cmdInput = document.createElement("input");
       cmdInput.type = "text";
+      cmdInput.setAttribute("data-testid", "jail-exec-input");
+      cmdInput.setAttribute("aria-label", `Command to run in ${activeJail}`);
       cmdInput.placeholder = `Run in ${activeJail} (e.g. pwd)`;
+      cmdInput.value = String(fjState.execDraft || "");
       cmdInput.className = "flex-1 min-w-0 px-2 py-1 rounded-md text-xs bg-secondary text-foreground outline-none";
       const runBtn = document.createElement("button");
       runBtn.type = "submit";
-      runBtn.className = "px-2 py-1 rounded-md text-xs font-medium bg-secondary text-foreground hover:opacity-90 cursor-pointer shrink-0";
-      runBtn.textContent = "Run";
+      runBtn.setAttribute("data-testid", "jail-exec-run-btn");
+      runBtn.className = "px-2 py-1 rounded-md text-xs font-medium bg-secondary text-foreground hover:opacity-90 cursor-pointer shrink-0 disabled:opacity-50";
+      runBtn.disabled = Boolean(fjState.execInFlight);
+      runBtn.textContent = fjState.execInFlight ? "Running..." : "Run";
       execRow.appendChild(cmdInput);
       execRow.appendChild(runBtn);
       execWrap.appendChild(execRow);
+
       const hasLinkedProj = Boolean(activeJailObj && activeJailObj.projectPath);
+      const chipsRow = document.createElement("div");
+      chipsRow.className = "agy-jail-quick-chips";
+      chipsRow.setAttribute("role", "group");
+      chipsRow.setAttribute("aria-label", "Quick commands");
+      for (const chipCmd of JAIL_QUICK_COMMANDS) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "agy-jail-chip";
+        const slug = chipCmd.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        chip.setAttribute("data-testid", `jail-chip-${slug}`);
+        chip.disabled = Boolean(fjState.execInFlight);
+        chip.textContent = chipCmd;
+        chip.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        chip.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (fjState.execInFlight) return;
+          cmdInput.value = chipCmd;
+          fjState.execDraft = chipCmd;
+          fjState.historyIndex = -1;
+          void execInJailUi(chipCmd, hasLinkedProj && fjState.inProjectExec);
+        });
+        chipsRow.appendChild(chip);
+      }
+      execWrap.appendChild(chipsRow);
+
       if (hasLinkedProj) {
         const projToggle = document.createElement("label");
         projToggle.className = "flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none";
@@ -5215,18 +5335,128 @@
         projToggle.appendChild(document.createTextNode("Run in linked project dir"));
         execWrap.appendChild(projToggle);
       }
+
+      cmdInput.addEventListener("input", () => {
+        fjState.historyIndex = -1;
+        fjState.execDraft = cmdInput.value;
+      });
+      cmdInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowUp") {
+          const hist = Array.isArray(fjState.cmdHistory) ? fjState.cmdHistory : [];
+          if (hist.length === 0) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const curIdx = typeof fjState.historyIndex === "number" ? fjState.historyIndex : -1;
+          if (curIdx === -1) {
+            fjState.execDraft = cmdInput.value;
+            fjState.historyIndex = hist.length - 1;
+          } else if (curIdx > 0) {
+            fjState.historyIndex = curIdx - 1;
+          }
+          cmdInput.value = hist[fjState.historyIndex] || "";
+          try {
+            cmdInput.setSelectionRange(cmdInput.value.length, cmdInput.value.length);
+          } catch {}
+          return;
+        }
+        if (ev.key === "ArrowDown") {
+          const hist = Array.isArray(fjState.cmdHistory) ? fjState.cmdHistory : [];
+          const curIdx = typeof fjState.historyIndex === "number" ? fjState.historyIndex : -1;
+          if (curIdx === -1) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (curIdx < hist.length - 1) {
+            fjState.historyIndex = curIdx + 1;
+            cmdInput.value = hist[fjState.historyIndex] || "";
+          } else {
+            fjState.historyIndex = -1;
+            cmdInput.value = String(fjState.execDraft || "");
+          }
+          try {
+            cmdInput.setSelectionRange(cmdInput.value.length, cmdInput.value.length);
+          } catch {}
+          return;
+        }
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (fjState.execInFlight) return;
+          void execInJailUi(cmdInput.value, hasLinkedProj && fjState.inProjectExec);
+        }
+      });
       execRow.addEventListener("submit", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (fjState.execInFlight) return;
         void execInJailUi(cmdInput.value, hasLinkedProj && fjState.inProjectExec);
       });
       pop.appendChild(execWrap);
+      if ((shouldRefocusCmd || hadChipFocus) && typeof cmdInput.focus === "function") {
+        cmdInput.focus();
+        if (prevSelStart !== null && prevSelEnd !== null && typeof cmdInput.setSelectionRange === "function") {
+          try {
+            const len = cmdInput.value.length;
+            cmdInput.setSelectionRange(Math.min(prevSelStart, len), Math.min(prevSelEnd, len));
+          } catch {}
+        }
+      }
       if (fjState.lastExecOutput || fjState.lastExecCode !== null) {
+        const exitCode = fjState.lastExecCode ?? 0;
         const isErr = fjState.lastExecCode !== null && fjState.lastExecCode !== 0;
+        const resultBox = document.createElement("div");
+        resultBox.className = "agy-jail-exec-result" + (isErr ? " is-error" : "");
+        resultBox.setAttribute("data-testid", "jail-exec-result");
+
+        const resultHeader = document.createElement("div");
+        resultHeader.className = "agy-jail-exec-header";
+        const exitBadge = document.createElement("span");
+        exitBadge.className = "agy-jail-exit-badge " + (isErr ? "is-error" : "is-ok");
+        exitBadge.setAttribute("data-testid", "jail-exec-exit-badge");
+        exitBadge.textContent = `exit ${exitCode}`;
+
+        const actions = document.createElement("div");
+        actions.className = "agy-jail-exec-actions";
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "agy-jail-exec-action-btn";
+        copyBtn.setAttribute("data-testid", "jail-exec-copy-btn");
+        copyBtn.textContent = "Copy";
+        copyBtn.disabled = !fjState.lastExecOutput;
+        copyBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        copyBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void copyJailExecOutput(fjState.lastExecOutput, copyBtn);
+        });
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "agy-jail-exec-action-btn";
+        clearBtn.setAttribute("data-testid", "jail-exec-clear-btn");
+        clearBtn.textContent = "Clear";
+        clearBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        clearBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (jailCopyTimer) {
+            clearTimeout(jailCopyTimer);
+            jailCopyTimer = null;
+          }
+          fjState.lastExecOutput = "";
+          fjState.lastExecCode = null;
+          fjState.lastError = "";
+          renderJailPopover();
+        });
+        actions.appendChild(copyBtn);
+        actions.appendChild(clearBtn);
+        resultHeader.appendChild(exitBadge);
+        resultHeader.appendChild(actions);
+
         const outPre = document.createElement("pre");
         outPre.className = "agy-jail-exec-output" + (isErr ? " is-error" : "");
-        outPre.textContent = `[exit ${fjState.lastExecCode ?? 0}] ${fjState.lastExecOutput || "(no output)"}`;
-        pop.appendChild(outPre);
+        outPre.textContent = fjState.lastExecOutput || "(no output)";
+        resultBox.appendChild(resultHeader);
+        resultBox.appendChild(outPre);
+        pop.appendChild(resultBox);
       }
     }
 
@@ -10900,11 +11130,13 @@
     loadingCode: false,
     loadingDevices: false,
     revokingId: "",
+    revokingAll: false,
     error: "",
     enrollCode: "",
     pairCode: "",
     pairUrl: "",
     expUnix: 0,
+    currentDeviceId: "",
     devices: [],
   };
   let bridgeDeviceKeyHandler = null;
@@ -11092,6 +11324,13 @@
       countPill.textContent = `${n} device${n === 1 ? "" : "s"}`;
     }
 
+    const revokeAllBtn = modal.querySelector('[data-testid="agy-bridge-revoke-all-btn"]');
+    if (revokeAllBtn instanceof HTMLButtonElement) {
+      revokeAllBtn.hidden = bridgeDeviceState.devices.length < 2;
+      revokeAllBtn.disabled = Boolean(bridgeDeviceState.revokingId || bridgeDeviceState.revokingAll);
+      revokeAllBtn.textContent = bridgeDeviceState.revokingAll ? "Revoking..." : "Revoke All";
+    }
+
     const listEl = modal.querySelector('[data-testid="agy-bridge-devices-list"]');
     if (listEl) {
       listEl.textContent = "";
@@ -11111,26 +11350,41 @@
           const row = document.createElement("div");
           row.className = "agy-bridge-device-row";
 
+          const devId = String(dev.id || "");
+          const isCurrent =
+            Boolean(devId) &&
+            Boolean(bridgeDeviceState.currentDeviceId) &&
+            devId === bridgeDeviceState.currentDeviceId;
+
           const meta = document.createElement("div");
           meta.className = "agy-bridge-device-meta";
-          const name = document.createElement("div");
+          const nameRow = document.createElement("div");
+          nameRow.className = "agy-bridge-device-name-row";
+          const name = document.createElement("span");
           name.className = "agy-bridge-device-name";
           name.textContent = String(dev.label || "Bridged Device");
+          nameRow.appendChild(name);
+          if (isCurrent) {
+            const curBadge = document.createElement("span");
+            curBadge.className = "agy-bridge-current-badge";
+            curBadge.setAttribute("data-testid", "agy-bridge-current-badge");
+            curBadge.textContent = "This device";
+            nameRow.appendChild(curBadge);
+          }
           const sub = document.createElement("div");
           sub.className = "agy-bridge-device-sub";
           const parts = [formatBridgePairedTime(dev.paired_at)];
           if (dev.ip_hint) parts.push(String(dev.ip_hint));
           sub.textContent = parts.join(" - ");
-          meta.appendChild(name);
+          meta.appendChild(nameRow);
           meta.appendChild(sub);
 
-          const devId = String(dev.id || "");
           const revokeBtn = document.createElement("button");
           revokeBtn.type = "button";
           revokeBtn.className = "agy-bridge-btn agy-bridge-btn--danger";
           revokeBtn.setAttribute("data-testid", "agy-bridge-revoke-btn");
           const busy = Boolean(devId) && bridgeDeviceState.revokingId === devId;
-          revokeBtn.disabled = !devId || Boolean(bridgeDeviceState.revokingId);
+          revokeBtn.disabled = !devId || Boolean(bridgeDeviceState.revokingId || bridgeDeviceState.revokingAll);
           revokeBtn.textContent = busy ? "Revoking..." : "Revoke";
           revokeBtn.addEventListener("click", () => {
             void revokeBridgeDevice(devId);
@@ -11197,6 +11451,7 @@
         return;
       }
       bridgeDeviceState.devices = Array.isArray(data.devices) ? data.devices : [];
+      bridgeDeviceState.currentDeviceId = data.current_device_id ? String(data.current_device_id) : "";
     } catch {
       if (runSeq !== bridgeDeviceState.seq) return;
       if (!bridgeDeviceState.error) {
@@ -11231,6 +11486,9 @@
       }
       if (Array.isArray(data.devices)) {
         bridgeDeviceState.devices = data.devices;
+        if ("current_device_id" in data) {
+          bridgeDeviceState.currentDeviceId = data.current_device_id ? String(data.current_device_id) : "";
+        }
       } else {
         await fetchBridgeDevices(runSeq);
       }
@@ -11245,6 +11503,37 @@
     }
   }
 
+  async function revokeAllBridgeDevices() {
+    if (bridgeDeviceState.revokingAll || bridgeDeviceState.revokingId) return;
+    const runSeq = bridgeDeviceState.seq;
+    bridgeDeviceState.revokingAll = true;
+    bridgeDeviceState.error = "";
+    renderBridgeDeviceModal();
+    try {
+      const res = await fetch("/api/sync/devices/revoke", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      });
+      const data = await res.json().catch(() => null);
+      if (runSeq !== bridgeDeviceState.seq) return;
+      if (!res.ok || !data || data.ok !== true) {
+        bridgeDeviceState.error = formatBridgeHttpError(res, data, "Could not revoke all devices");
+        return;
+      }
+      await fetchBridgeDevices(runSeq);
+    } catch {
+      if (runSeq !== bridgeDeviceState.seq) return;
+      bridgeDeviceState.error = "Unable to reach the pairing daemon to revoke devices.";
+    } finally {
+      if (runSeq === bridgeDeviceState.seq) {
+        bridgeDeviceState.revokingAll = false;
+        renderBridgeDeviceModal();
+      }
+    }
+  }
+
   function openBridgeDeviceModal() {
     closeBridgeDeviceModal(true);
     const runSeq = bridgeDeviceState.seq + 1;
@@ -11253,11 +11542,13 @@
       loadingCode: true,
       loadingDevices: true,
       revokingId: "",
+      revokingAll: false,
       error: "",
       enrollCode: "",
       pairCode: "",
       pairUrl: "",
       expUnix: 0,
+      currentDeviceId: "",
       devices: [],
     };
 
@@ -11375,11 +11666,24 @@
     const devTitle = document.createElement("div");
     devTitle.className = "agy-bridge-label";
     devTitle.textContent = "Bridged Devices";
+    const devHeaderActions = document.createElement("div");
+    devHeaderActions.className = "agy-bridge-devices-header-actions";
     const countPill = document.createElement("span");
     countPill.className = "agy-bridge-count-pill";
     countPill.textContent = "0 devices";
+    const revokeAllBtn = document.createElement("button");
+    revokeAllBtn.type = "button";
+    revokeAllBtn.className = "agy-bridge-btn agy-bridge-btn--danger agy-bridge-revoke-all-btn";
+    revokeAllBtn.setAttribute("data-testid", "agy-bridge-revoke-all-btn");
+    revokeAllBtn.textContent = "Revoke All";
+    revokeAllBtn.hidden = true;
+    revokeAllBtn.addEventListener("click", () => {
+      void revokeAllBridgeDevices();
+    });
+    devHeaderActions.appendChild(countPill);
+    devHeaderActions.appendChild(revokeAllBtn);
     devHeader.appendChild(devTitle);
-    devHeader.appendChild(countPill);
+    devHeader.appendChild(devHeaderActions);
     const devList = document.createElement("div");
     devList.className = "agy-bridge-devices-list";
     devList.setAttribute("data-testid", "agy-bridge-devices-list");

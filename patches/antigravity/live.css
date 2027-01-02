@@ -11667,6 +11667,129 @@ html.light #agy-jail-picker-popover select {
   border-color: rgba(232, 72, 152, 0.65) !important;
 }
 
+#agy-jail-picker-popover .agy-jail-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+#agy-jail-picker-popover .agy-jail-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 10.5px;
+  line-height: 1.25;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(244, 240, 248, 0.9);
+  cursor: pointer;
+}
+
+#agy-jail-picker-popover .agy-jail-chip:hover:not(:disabled) {
+  border-color: rgba(232, 72, 152, 0.45);
+  background: rgba(232, 72, 152, 0.14);
+  color: #fff;
+}
+
+#agy-jail-picker-popover .agy-jail-chip:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-chip,
+html.light #agy-jail-picker-popover .agy-jail-chip {
+  border-color: rgba(0, 0, 0, 0.14);
+  background: rgba(0, 0, 0, 0.04);
+  color: rgba(24, 24, 27, 0.88);
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-chip:hover:not(:disabled),
+html.light #agy-jail-picker-popover .agy-jail-chip:hover:not(:disabled) {
+  border-color: rgba(214, 0, 108, 0.4);
+  background: rgba(214, 0, 108, 0.08);
+  color: #831843;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-result {
+  margin: 4px 6px 2px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 6, 12, 0.64);
+  overflow: hidden;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-result.is-error {
+  border-color: rgba(248, 113, 113, 0.38);
+  background: rgba(127, 29, 29, 0.24);
+}
+
+#agy-jail-picker-popover .agy-jail-exec-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+#agy-jail-picker-popover .agy-jail-exec-result.is-error .agy-jail-exec-header {
+  border-bottom-color: rgba(248, 113, 113, 0.22);
+}
+
+#agy-jail-picker-popover .agy-jail-exit-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+#agy-jail-picker-popover .agy-jail-exit-badge.is-ok {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(74, 222, 128, 0.34);
+  color: #bbf7d0;
+}
+
+#agy-jail-picker-popover .agy-jail-exit-badge.is-error {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fecaca;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-action-btn {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(244, 240, 248, 0.88);
+  cursor: pointer;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-action-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+#agy-jail-picker-popover .agy-jail-exec-action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 #agy-jail-picker-popover .agy-jail-exec-output {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
   font-size: 11px !important;
@@ -11684,10 +11807,62 @@ html.light #agy-jail-picker-popover select {
   color: rgba(244, 240, 248, 0.94);
 }
 
+#agy-jail-picker-popover .agy-jail-exec-result .agy-jail-exec-output {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 #agy-jail-picker-popover .agy-jail-exec-output.is-error {
   border-color: rgba(244, 114, 182, 0.42);
   background: rgba(120, 20, 56, 0.28);
   color: #fbcfe8;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-result .agy-jail-exec-output.is-error {
+  border: 0;
+  background: transparent;
+  color: #fecaca;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-result,
+html.light #agy-jail-picker-popover .agy-jail-exec-result {
+  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.04);
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-result.is-error,
+html.light #agy-jail-picker-popover .agy-jail-exec-result.is-error {
+  border-color: rgba(220, 38, 38, 0.32);
+  background: rgba(220, 38, 38, 0.07);
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-header,
+html.light #agy-jail-picker-popover .agy-jail-exec-header {
+  border-bottom-color: rgba(0, 0, 0, 0.08);
+  background: rgba(0, 0, 0, 0.03);
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exit-badge.is-ok,
+html.light #agy-jail-picker-popover .agy-jail-exit-badge.is-ok {
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.32);
+  color: #166534;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exit-badge.is-error,
+html.light #agy-jail-picker-popover .agy-jail-exit-badge.is-error {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.32);
+  color: #991b1b;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-action-btn,
+html.light #agy-jail-picker-popover .agy-jail-exec-action-btn {
+  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.04);
+  color: #18181b;
 }
 
 html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-output,
@@ -11697,10 +11872,23 @@ html.light #agy-jail-picker-popover .agy-jail-exec-output {
   color: rgba(24, 24, 27, 0.92);
 }
 
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-result .agy-jail-exec-output,
+html.light #agy-jail-picker-popover .agy-jail-exec-result .agy-jail-exec-output {
+  border: 0;
+  background: transparent;
+}
+
 html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-output.is-error,
 html.light #agy-jail-picker-popover .agy-jail-exec-output.is-error {
   border-color: rgba(220, 38, 38, 0.34);
   background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-result .agy-jail-exec-output.is-error,
+html.light #agy-jail-picker-popover .agy-jail-exec-result .agy-jail-exec-output.is-error {
+  border: 0;
+  background: transparent;
   color: #991b1b;
 }
 
@@ -12122,6 +12310,20 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   gap: 8px;
 }
 
+.agy-bridge-devices-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.agy-bridge-revoke-all-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
 .agy-bridge-count-pill {
   font-size: 11px;
   font-weight: 500;
@@ -12156,6 +12358,13 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   min-width: 0;
 }
 
+.agy-bridge-device-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .agy-bridge-device-name {
   font-size: 13px;
   font-weight: 500;
@@ -12163,6 +12372,19 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.agy-bridge-current-badge {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(74, 222, 128, 0.34);
+  background: rgba(34, 197, 94, 0.14);
+  color: #bbf7d0;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .agy-bridge-device-sub {
@@ -12211,6 +12433,12 @@ html:is(.agy-theme-light, .light) .agy-bridge-pair-card,
 html:is(.agy-theme-light, .light) .agy-bridge-device-row {
   background: rgba(0, 0, 0, 0.03);
   border-color: rgba(0, 0, 0, 0.08);
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-current-badge {
+  border-color: rgba(22, 163, 74, 0.3);
+  background: rgba(22, 163, 74, 0.11);
+  color: #166534;
 }
 
 html:is(.agy-theme-light, .light) .agy-bridge-pair-code {
