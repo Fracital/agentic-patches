@@ -691,7 +691,10 @@ html.light .agy-m3-divider {
 
 /* Settings Accounts & Mods tabs and views */
 #agy-settings-tab-accounts:hover,
-#agy-settings-tab-mods:hover {
+#agy-settings-tab-mods:hover,
+#agy-settings-tab-multimonitor:hover,
+#agy-settings-cos-tab:hover,
+#agy-settings-tab-jails:hover {
   background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover)) !important;
   color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
@@ -701,6 +704,7 @@ html.light .agy-m3-divider {
 #agy-settings-tab-multimonitor[data-agy-tab-active="true"],
 #agy-settings-cos-tab[data-agy-tab-active="true"],
 #agy-settings-tab-cos[data-agy-tab-active="true"],
+#agy-settings-tab-jails[data-agy-tab-active="true"],
 [data-testid="settings-sidebar"] button[aria-current="page"],
 [data-testid="settings-sidebar"] button.bg-sidebar-secondary,
 [data-testid^="settings-nav-item-"][aria-current="page"],
@@ -12619,6 +12623,10 @@ html.light [role="listbox"] hr {
   border-radius: 8px;
 }
 
+#agy-jail-picker-popover .agy-jail-row--plain {
+  padding-right: 26px;
+}
+
 #agy-jail-picker-popover .agy-jail-row-gear {
   opacity: 0;
   pointer-events: none;
@@ -13013,4 +13021,35 @@ html.light .agy-jails-error {
 html.agy-theme-light .agy-jails-empty,
 html.light .agy-jails-empty {
   border-color: rgba(0, 0, 0, 0.14);
+}
+
+@media (max-width: 560px) {
+  #agy-settings-jails-view {
+    padding: 14px 12px 24px;
+  }
+
+  .agy-jails-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .agy-jails-header-actions {
+    justify-content: flex-start;
+  }
+
+  .agy-jails-card {
+    padding: 12px;
+  }
+
+  .agy-jails-card-head {
+    flex-wrap: wrap;
+  }
+
+  .agy-jails-card-footer {
+    flex-wrap: wrap;
+  }
+
+  .agy-jails-delete-zone {
+    flex-wrap: wrap;
+  }
 }

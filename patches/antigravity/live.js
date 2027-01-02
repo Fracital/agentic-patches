@@ -5259,6 +5259,34 @@
         "position:fixed;z-index:2147483000;min-width:min(260px,calc(100vw - 16px));max-width:min(360px,calc(100vw - 16px));box-shadow:0 12px 32px rgba(0,0,0,0.45);";
       pop.addEventListener("pointerdown", (ev) => ev.stopPropagation());
       pop.addEventListener("click", (ev) => ev.stopPropagation());
+      pop.addEventListener("keydown", (ev) => {
+        const tag = String(ev.target?.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+        const items = Array.from(pop.querySelectorAll('[role="menuitem"]'));
+        if (items.length === 0) return;
+        const idx = items.indexOf(document.activeElement);
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          items[(idx + 1 + items.length) % items.length].focus();
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          items[(idx - 1 + items.length) % items.length].focus();
+        } else if (ev.key === "Home") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          items[0].focus();
+        } else if (ev.key === "End") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          items[items.length - 1].focus();
+        } else if (ev.key === "Enter" && idx >= 0) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          items[idx].click();
+        }
+      });
       document.body.appendChild(pop);
     } else {
       pop.classList?.remove("is-closing");
@@ -5277,20 +5305,23 @@
     header.textContent = "Jails";
     pop.appendChild(header);
 
-    pop.appendChild(
-      makeNativeLocationRow({
-        testId: "jail-option-none",
-        iconSvg: JAIL_SHIELD_SVG,
-        title: "No Jail (Host)",
-        subtitle: "Run directly on selected host",
-        active: !activeJail,
-        chevron: false,
-        onSelect: () => {
-          void selectFirejailUi("host", "");
-          closeJailPopover();
-        },
-      })
-    );
+    const noneWrap = document.createElement("div");
+    noneWrap.className = "agy-jail-row agy-jail-row--plain flex items-center";
+    const noneRow = makeNativeLocationRow({
+      testId: "jail-option-none",
+      iconSvg: JAIL_SHIELD_SVG,
+      title: "No Jail (Host)",
+      subtitle: "Run directly on selected host",
+      active: !activeJail,
+      chevron: false,
+      onSelect: () => {
+        void selectFirejailUi("host", "");
+        closeJailPopover();
+      },
+    });
+    noneRow.style.flex = "1";
+    noneWrap.appendChild(noneRow);
+    pop.appendChild(noneWrap);
 
     if (fjState.jails.length > 0) {
       const list = document.createElement("div");
@@ -25758,7 +25789,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (modsTabActive) hideModsView();
       if (mmTabActive) hideMultiMonitorView();
       if (cosTabActive) hideCosView();
-      if (jailsTabActive) hideJailsView();
+      const mobileJailsMounted = Boolean(document.querySelector('[role="dialog"] #agy-settings-jails-view'));
+      if (jailsTabActive && !mobileJailsMounted) hideJailsView();
       return;
     }
 
@@ -30959,7 +30991,39 @@ html.agy-custom-theme-active .agy-btn-primary {
       syncModelsPersonaPanel(latest);
       return true;
     };
-    const tryActivate = () => activateJails(findSettingsNavInfo(true));
+    const activateMobileJailsFallback = () => {
+      const dlg = document.querySelector('[role="dialog"]');
+      const menuBtn = dlg?.querySelector('button[aria-label="Open settings menu"]');
+      if (!dlg || !menuBtn) return false;
+      let topBar = menuBtn.parentElement;
+      while (topBar && topBar.parentElement && topBar.parentElement !== dlg && topBar.nextElementSibling === null) {
+        topBar = topBar.parentElement;
+      }
+      let mobileContent = topBar?.nextElementSibling || null;
+      if (!mobileContent) {
+        let bestH = 0;
+        for (const el of dlg.querySelectorAll("div, section, main")) {
+          if (el.contains(menuBtn) || el.id === JAILS_VIEW_ID) continue;
+          const r = el.getBoundingClientRect();
+          if (r.height > bestH && r.width >= 200) {
+            bestH = r.height;
+            mobileContent = el;
+          }
+        }
+      }
+      if (!mobileContent || !mobileContent.parentElement) return false;
+      lastClickedSettingsTab = "jails";
+      showJailsView({ modalRow: mobileContent.parentElement, contentPane: mobileContent, siblingBtns: [] }, focusJailName);
+      if (topBar) {
+        for (const sp of topBar.querySelectorAll("span, div")) {
+          if (sp.children.length === 0 && /^general$/i.test(String(sp.textContent || "").trim())) {
+            sp.textContent = "Jails";
+          }
+        }
+      }
+      return true;
+    };
+    const tryActivate = () => activateJails(findSettingsNavInfo(true)) || activateMobileJailsFallback();
     if (tryActivate()) return;
     clickNativeSettingsButton();
     queueMicrotask(() => {
