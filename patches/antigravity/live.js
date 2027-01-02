@@ -28,6 +28,21 @@
     "#d81b60",
   ];
 
+  let agyReactDomGuardWarnCount = 0;
+  function warnReactDomGuard(op, parent, child) {
+    if (agyReactDomGuardWarnCount >= 5) return;
+    agyReactDomGuardWarnCount += 1;
+    try {
+      console.warn("[agy-dom-guard] skipped " + op, {
+        parentTag: parent && parent.tagName,
+        parentTestId: parent && parent.getAttribute && parent.getAttribute("data-testid"),
+        childTag: child && child.tagName,
+        childType: child && child.nodeType,
+        stack: new Error().stack,
+      });
+    } catch {}
+  }
+
   function installReactDomSafetyGuard() {
     if (typeof window === "undefined" || typeof Node !== "function" || !Node.prototype) return;
     if (window.__agyReactDomGuardInstalled) return;
@@ -36,6 +51,7 @@
     if (typeof origRemoveChild === "function") {
       Node.prototype.removeChild = function removeChildGuarded(child) {
         if (child && child.parentNode !== this) {
+          warnReactDomGuard("removeChild", this, child);
           return child;
         }
         return origRemoveChild.call(this, child);
@@ -45,6 +61,7 @@
     if (typeof origInsertBefore === "function") {
       Node.prototype.insertBefore = function insertBeforeGuarded(newNode, referenceNode) {
         if (referenceNode && referenceNode.parentNode !== this) {
+          warnReactDomGuard("insertBefore", this, referenceNode);
           try {
             return origInsertBefore.call(this, newNode, null);
           } catch {
@@ -98,7 +115,7 @@
       return window.__agyDomBus;
     }
     const IGNORE_SELECTOR =
-      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
+      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-bridge-device-modal, #agy-bridge-device-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
     const ROUTE_CHANGE_EVENT = "agy:route-change";
     const FRAME_BUDGET_MS = 12;
     const queue = [];
@@ -327,6 +344,8 @@
   const DEV_ENVS_TRIGGER_ID = "agy-dev-envs-trigger";
   const DEV_ENVS_MODAL_BACKDROP_ID = "agy-dev-envs-backdrop";
   const DEV_ENVS_MODAL_ID = "agy-dev-envs-modal";
+  const BRIDGE_DEVICE_MODAL_BACKDROP_ID = "agy-bridge-device-backdrop";
+  const BRIDGE_DEVICE_MODAL_ID = "agy-bridge-device-modal";
   const ENV_SCOPE_STORAGE_KEY = "agy.convEnvScope.v1";
   const ENV_SCOPE_TRIGGER_ID = "agy-env-scope-trigger";
   const ENV_SCOPE_MENU_ID = "agy-env-scope-menu";
@@ -1135,7 +1154,7 @@
     if (
       typeof el.closest === "function" &&
       el.closest(
-        `code, pre, textarea, input, script, style, [contenteditable], [role="textbox"], .ProseMirror, [data-lexical-editor="true"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [cmdk-list], [cmdk-item], [data-radix-popper-content-wrapper], #${menuId}, #${accountsId}, #${modsId}`
+        `code, pre, textarea, input, script, style, [contenteditable], [role="textbox"], .ProseMirror, [data-lexical-editor="true"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [cmdk-list], [cmdk-item], [data-radix-popper-content-wrapper], [data-testid="queued-messages-card"], [data-testid="user-message-content"], #${menuId}, #${accountsId}, #${modsId}`
       )
     ) {
       return true;
@@ -2088,6 +2107,8 @@
         id === DEV_ENVS_TRIGGER_ID ||
         id === DEV_ENVS_MODAL_BACKDROP_ID ||
         id === DEV_ENVS_MODAL_ID ||
+        id === BRIDGE_DEVICE_MODAL_BACKDROP_ID ||
+        id === BRIDGE_DEVICE_MODAL_ID ||
         id === CHAT_NOTE_ID ||
         id === ACCOUNTS_VIEW_ID ||
         id === MODS_VIEW_ID ||
@@ -3074,7 +3095,7 @@
 
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
   function getSidebarSettingsExcludeSelector() {
-    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${CONFIRM_MODAL_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${BRIDGE_DEVICE_MODAL_BACKDROP_ID}, #${BRIDGE_DEVICE_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${CONFIRM_MODAL_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
   }
   const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
 
@@ -5389,7 +5410,7 @@
     try {
       const anchorEls = [];
       const seenParents = new Set();
-      const ownBackdropSel = `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-own="1"], [role="dialog"], [role="alertdialog"], [data-modal-shell]`;
+      const ownBackdropSel = `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${BRIDGE_DEVICE_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-own="1"], [role="dialog"], [role="alertdialog"], [data-modal-shell]`;
 
       const pushAnchor = (el) => {
         if (!(el instanceof HTMLElement) || !el.parentElement) return;
@@ -5561,7 +5582,7 @@
       if (!(anchor instanceof HTMLElement)) continue;
       if (
         anchor.closest?.(
-          `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-ssh-dev-envs="1"], ${dialogSel}`
+          `#${DEV_ENVS_MODAL_BACKDROP_ID}, #${BRIDGE_DEVICE_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-ssh-dev-envs="1"], ${dialogSel}`
         )
       ) {
         continue;
@@ -10370,6 +10391,14 @@
         },
       })
     );
+    const bridgeDeviceBtn = mkItemBtn("Bridge Device (QR)", {
+      onClick: () => {
+        closeMenu();
+        openBridgeDeviceModal();
+      },
+    });
+    bridgeDeviceBtn.setAttribute("data-testid", "agy-bridge-device-btn");
+    footList.appendChild(bridgeDeviceBtn);
     if (shouldShowOwnerSignOut()) {
       const signOutDiv = document.createElement("div");
       signOutDiv.className = "agy-m3-divider";
@@ -10454,6 +10483,927 @@
     try {
       window.location.href = "/";
     } catch {}
+  }
+
+  // ---- Pure JS ISO/IEC 18004 byte-mode QR encoder (Versions 1-6, ECC M with L fallback) ----
+  const AGY_QR_GF_EXP = new Uint8Array(512);
+  const AGY_QR_GF_LOG = new Uint8Array(256);
+  (() => {
+    let x = 1;
+    for (let i = 0; i < 255; i += 1) {
+      AGY_QR_GF_EXP[i] = x;
+      AGY_QR_GF_LOG[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i += 1) {
+      AGY_QR_GF_EXP[i] = AGY_QR_GF_EXP[i - 255];
+    }
+  })();
+
+  // Table 9 specs: [version, totalDataCw, ecPerBlock, g1Blocks, g1Data, alignCenter]
+  // Ordered preferring ECC M (15% recovery) for phone cameras on glowing displays, falling back to L.
+  const AGY_QR_SPECS = [
+    { version: 1, ecLevel: "M", ecBits: 0, totalData: 16, ecPerBlock: 10, g1Blocks: 1, g1Data: 16, align: [] },
+    { version: 2, ecLevel: "M", ecBits: 0, totalData: 28, ecPerBlock: 16, g1Blocks: 1, g1Data: 28, align: [6, 18] },
+    { version: 3, ecLevel: "M", ecBits: 0, totalData: 44, ecPerBlock: 26, g1Blocks: 1, g1Data: 44, align: [6, 22] },
+    { version: 4, ecLevel: "M", ecBits: 0, totalData: 64, ecPerBlock: 18, g1Blocks: 2, g1Data: 32, align: [6, 26] },
+    { version: 5, ecLevel: "M", ecBits: 0, totalData: 86, ecPerBlock: 24, g1Blocks: 2, g1Data: 43, align: [6, 30] },
+    { version: 6, ecLevel: "M", ecBits: 0, totalData: 108, ecPerBlock: 16, g1Blocks: 4, g1Data: 27, align: [6, 34] },
+    { version: 6, ecLevel: "L", ecBits: 1, totalData: 136, ecPerBlock: 18, g1Blocks: 2, g1Data: 68, align: [6, 34] },
+  ];
+
+  function agyQrGfMul(a, b) {
+    if (a === 0 || b === 0) return 0;
+    return AGY_QR_GF_EXP[AGY_QR_GF_LOG[a] + AGY_QR_GF_LOG[b]];
+  }
+
+  function agyQrRsGenerator(degree) {
+    let poly = new Uint8Array([1]);
+    for (let i = 0; i < degree; i += 1) {
+      const next = new Uint8Array(poly.length + 1);
+      const factor = AGY_QR_GF_EXP[i];
+      for (let j = 0; j < poly.length; j += 1) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= agyQrGfMul(poly[j], factor);
+      }
+      poly = next;
+    }
+    return poly;
+  }
+
+  function agyQrRsEncode(data, ecCount) {
+    const gen = agyQrRsGenerator(ecCount);
+    const rem = new Uint8Array(ecCount);
+    for (let i = 0; i < data.length; i += 1) {
+      const factor = data[i] ^ rem[0];
+      rem.copyWithin(0, 1);
+      rem[ecCount - 1] = 0;
+      for (let j = 0; j < ecCount; j += 1) {
+        rem[j] ^= agyQrGfMul(gen[j + 1], factor);
+      }
+    }
+    return rem;
+  }
+
+  function agyQrUtf8Bytes(text) {
+    const str = String(text || "");
+    if (typeof TextEncoder === "function") {
+      return new TextEncoder().encode(str);
+    }
+    const out = [];
+    for (let i = 0; i < str.length; i += 1) {
+      let c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          c = 0x10000 + ((c - 0xd800) << 10) + (next - 0xdc00);
+          i += 1;
+          out.push(
+            0xf0 | (c >> 18),
+            0x80 | ((c >> 12) & 0x3f),
+            0x80 | ((c >> 6) & 0x3f),
+            0x80 | (c & 0x3f)
+          );
+        }
+      } else {
+        out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function agyQrFormatBits(ecBits, maskId) {
+    const data = ((ecBits & 3) << 3) | (maskId & 7);
+    let rem = data << 10;
+    for (let i = 14; i >= 10; i -= 1) {
+      if ((rem >>> i) & 1) rem ^= 0x537 << (i - 10);
+    }
+    return ((data << 10) | rem) ^ 0x5412;
+  }
+
+  function agyQrMaskFn(maskId, r, c) {
+    switch (maskId) {
+      case 0: return ((r + c) & 1) === 0;
+      case 1: return (r & 1) === 0;
+      case 2: return c % 3 === 0;
+      case 3: return (r + c) % 3 === 0;
+      case 4: return ((Math.floor(r / 2) + Math.floor(c / 3)) & 1) === 0;
+      case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+      case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+      default: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    }
+  }
+
+  function agyQrPenalty(modules, size) {
+    let score = 0;
+    // Rule 1: runs of 5+ identical modules in rows and columns.
+    for (let r = 0; r < size; r += 1) {
+      let runVal = modules[r * size];
+      let runLen = 1;
+      for (let c = 1; c < size; c += 1) {
+        const v = modules[r * size + c];
+        if (v === runVal) runLen += 1;
+        else {
+          if (runLen >= 5) score += 3 + (runLen - 5);
+          runVal = v;
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) score += 3 + (runLen - 5);
+    }
+    for (let c = 0; c < size; c += 1) {
+      let runVal = modules[c];
+      let runLen = 1;
+      for (let r = 1; r < size; r += 1) {
+        const v = modules[r * size + c];
+        if (v === runVal) runLen += 1;
+        else {
+          if (runLen >= 5) score += 3 + (runLen - 5);
+          runVal = v;
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) score += 3 + (runLen - 5);
+    }
+    // Rule 2: 2x2 blocks of identical modules.
+    for (let r = 0; r < size - 1; r += 1) {
+      for (let c = 0; c < size - 1; c += 1) {
+        const v = modules[r * size + c];
+        if (
+          v === modules[r * size + c + 1] &&
+          v === modules[(r + 1) * size + c] &&
+          v === modules[(r + 1) * size + c + 1]
+        ) {
+          score += 3;
+        }
+      }
+    }
+    // Rule 3: finder-like 1:1:3:1:1 patterns with 4 light modules on either side.
+    const patA = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0];
+    const patB = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c <= size - 11; c += 1) {
+        let mA = true;
+        let mB = true;
+        for (let k = 0; k < 11; k += 1) {
+          const v = modules[r * size + c + k];
+          if (v !== patA[k]) mA = false;
+          if (v !== patB[k]) mB = false;
+          if (!mA && !mB) break;
+        }
+        if (mA || mB) score += 40;
+      }
+    }
+    for (let c = 0; c < size; c += 1) {
+      for (let r = 0; r <= size - 11; r += 1) {
+        let mA = true;
+        let mB = true;
+        for (let k = 0; k < 11; k += 1) {
+          const v = modules[(r + k) * size + c];
+          if (v !== patA[k]) mA = false;
+          if (v !== patB[k]) mB = false;
+          if (!mA && !mB) break;
+        }
+        if (mA || mB) score += 40;
+      }
+    }
+    // Rule 4: dark/light module balance.
+    let dark = 0;
+    const total = size * size;
+    for (let i = 0; i < total; i += 1) dark += modules[i];
+    const pct = (dark * 100) / total;
+    const k = Math.floor(Math.abs(pct - 50) / 5);
+    score += k * 10;
+    return score;
+  }
+
+  function encodeAgyQrMatrix(text) {
+    const payload = agyQrUtf8Bytes(text);
+    // Byte mode header (4 bits) + 8-bit length (versions 1-9) + payload + 4-bit terminator = payload.length + 2 bytes max.
+    const spec = AGY_QR_SPECS.find((s) => payload.length + 2 <= s.totalData);
+    if (!spec) {
+      throw new Error(`QR payload exceeds Version 6 capacity (${payload.length} bytes)`);
+    }
+
+    const bits = [];
+    const pushBits = (val, len) => {
+      for (let i = len - 1; i >= 0; i -= 1) bits.push((val >>> i) & 1);
+    };
+    // Byte mode indicator (0100) + 8-bit byte count.
+    pushBits(0x4, 4);
+    pushBits(payload.length, 8);
+    for (let i = 0; i < payload.length; i += 1) pushBits(payload[i], 8);
+    const maxDataBits = spec.totalData * 8;
+    const termLen = Math.min(4, maxDataBits - bits.length);
+    for (let i = 0; i < termLen; i += 1) bits.push(0);
+    while ((bits.length & 7) !== 0) bits.push(0);
+
+    const dataCw = new Uint8Array(spec.totalData);
+    let cwIdx = 0;
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j += 1) b = (b << 1) | bits[i + j];
+      dataCw[cwIdx++] = b;
+    }
+    const padBytes = [0xec, 0x11];
+    let padIdx = 0;
+    while (cwIdx < spec.totalData) {
+      dataCw[cwIdx++] = padBytes[padIdx & 1];
+      padIdx += 1;
+    }
+
+    const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
+    for (let b = 0; b < spec.g1Blocks; b += 1) {
+      const slice = dataCw.subarray(offset, offset + spec.g1Data);
+      offset += spec.g1Data;
+      dataBlocks.push(slice);
+      ecBlocks.push(agyQrRsEncode(slice, spec.ecPerBlock));
+    }
+
+    const interleaved = [];
+    for (let i = 0; i < spec.g1Data; i += 1) {
+      for (let b = 0; b < spec.g1Blocks; b += 1) interleaved.push(dataBlocks[b][i]);
+    }
+    for (let i = 0; i < spec.ecPerBlock; i += 1) {
+      for (let b = 0; b < spec.g1Blocks; b += 1) interleaved.push(ecBlocks[b][i]);
+    }
+
+    const size = 17 + spec.version * 4;
+    const base = new Uint8Array(size * size);
+    const isFunc = new Uint8Array(size * size);
+    const setFunc = (r, c, v) => {
+      if (r < 0 || r >= size || c < 0 || c >= size) return;
+      base[r * size + c] = v ? 1 : 0;
+      isFunc[r * size + c] = 1;
+    };
+
+    const drawFinder = (topR, leftC) => {
+      for (let dr = -1; dr <= 7; dr += 1) {
+        for (let dc = -1; dc <= 7; dc += 1) {
+          const r = topR + dr;
+          const c = leftC + dc;
+          if (r < 0 || r >= size || c < 0 || c >= size) continue;
+          const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+          const onRing = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+          const inCenter = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+          setFunc(r, c, inOuter && (onRing || inCenter));
+        }
+      }
+    };
+    drawFinder(0, 0);
+    drawFinder(0, size - 7);
+    drawFinder(size - 7, 0);
+
+    // Alignment patterns (skip corners overlapping finder patterns).
+    for (const ar of spec.align) {
+      for (const ac of spec.align) {
+        if ((ar === 6 && ac === 6) || (ar === 6 && ac === size - 7) || (ar === size - 7 && ac === 6)) {
+          continue;
+        }
+        for (let dr = -2; dr <= 2; dr += 1) {
+          for (let dc = -2; dc <= 2; dc += 1) {
+            const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+            setFunc(ar + dr, ac + dc, dark);
+          }
+        }
+      }
+    }
+
+    // Timing patterns.
+    for (let i = 8; i < size - 8; i += 1) {
+      const dark = (i & 1) === 0;
+      if (!isFunc[6 * size + i]) setFunc(6, i, dark);
+      if (!isFunc[i * size + 6]) setFunc(i, 6, dark);
+    }
+
+    // Reserve format info modules + fixed dark module.
+    for (let i = 0; i <= 8; i += 1) {
+      if (i !== 6) {
+        isFunc[8 * size + i] = 1;
+        isFunc[i * size + 8] = 1;
+      }
+    }
+    for (let i = 0; i < 8; i += 1) isFunc[8 * size + (size - 1 - i)] = 1;
+    for (let i = 0; i < 7; i += 1) isFunc[(size - 1 - i) * size + 8] = 1;
+    setFunc(size - 8, 8, 1);
+
+    // Place data + EC bits in zig-zag order from bottom-right.
+    let bitIdx = 0;
+    const totalBits = interleaved.length * 8;
+    let dir = -1;
+    for (let col = size - 1; col > 0; col -= 2) {
+      if (col === 6) col -= 1;
+      for (let step = 0; step < size; step += 1) {
+        const r = dir === -1 ? size - 1 - step : step;
+        for (let j = 0; j < 2; j += 1) {
+          const c = col - j;
+          if (isFunc[r * size + c]) continue;
+          let bit = 0;
+          if (bitIdx < totalBits) {
+            bit = (interleaved[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
+            bitIdx += 1;
+          }
+          base[r * size + c] = bit;
+        }
+      }
+      dir = -dir;
+    }
+
+    const applyMaskAndFormat = (maskId) => {
+      const out = base.slice();
+      for (let r = 0; r < size; r += 1) {
+        for (let c = 0; c < size; c += 1) {
+          if (!isFunc[r * size + c] && agyQrMaskFn(maskId, r, c)) {
+            out[r * size + c] ^= 1;
+          }
+        }
+      }
+      const fmt = agyQrFormatBits(spec.ecBits, maskId);
+      for (let i = 0; i <= 5; i += 1) out[i * size + 8] = (fmt >>> i) & 1;
+      out[7 * size + 8] = (fmt >>> 6) & 1;
+      out[8 * size + 8] = (fmt >>> 7) & 1;
+      out[8 * size + 7] = (fmt >>> 8) & 1;
+      for (let i = 9; i < 15; i += 1) out[8 * size + (14 - i)] = (fmt >>> i) & 1;
+      for (let i = 0; i < 8; i += 1) out[8 * size + (size - 1 - i)] = (fmt >>> i) & 1;
+      for (let i = 8; i < 15; i += 1) out[(size - 1 - (14 - i)) * size + 8] = (fmt >>> i) & 1;
+      return out;
+    };
+
+    let bestMask = 0;
+    let bestScore = Infinity;
+    let bestModules = null;
+    for (let m = 0; m < 8; m += 1) {
+      const candidate = applyMaskAndFormat(m);
+      const score = agyQrPenalty(candidate, size);
+      if (score < bestScore) {
+        bestScore = score;
+        bestMask = m;
+        bestModules = candidate;
+      }
+    }
+
+    return {
+      version: spec.version,
+      ecLevel: spec.ecLevel,
+      mask: bestMask,
+      size,
+      modules: bestModules,
+    };
+  }
+
+  function buildAgyQrSvgElement(text) {
+    const qr = encodeAgyQrMatrix(text);
+    const quiet = 4;
+    const total = qr.size + quiet * 2;
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("xmlns", svgNs);
+    svg.setAttribute("viewBox", `0 0 ${total} ${total}`);
+    svg.setAttribute("width", String(total * 4));
+    svg.setAttribute("height", String(total * 4));
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Device pairing QR code");
+    svg.setAttribute("shape-rendering", "crispEdges");
+    svg.setAttribute("data-qr-version", String(qr.version));
+    svg.setAttribute("data-qr-ec", qr.ecLevel);
+    svg.setAttribute("data-qr-mask", String(qr.mask));
+
+    const bg = document.createElementNS(svgNs, "rect");
+    bg.setAttribute("width", String(total));
+    bg.setAttribute("height", String(total));
+    bg.setAttribute("fill", "#ffffff");
+    svg.appendChild(bg);
+
+    const parts = [];
+    for (let r = 0; r < qr.size; r += 1) {
+      for (let c = 0; c < qr.size; c += 1) {
+        if (qr.modules[r * qr.size + c]) {
+          parts.push(`M${c + quiet} ${r + quiet}h1v1h-1z`);
+        }
+      }
+    }
+    const path = document.createElementNS(svgNs, "path");
+    path.setAttribute("fill", "#000000");
+    path.setAttribute("d", parts.join(""));
+    svg.appendChild(path);
+    return svg;
+  }
+
+  // ---- Bridge Device (QR) modal ----
+  let bridgeDeviceState = {
+    seq: 0,
+    loadingCode: false,
+    loadingDevices: false,
+    revokingId: "",
+    error: "",
+    enrollCode: "",
+    pairCode: "",
+    pairUrl: "",
+    expUnix: 0,
+    devices: [],
+  };
+  let bridgeDeviceKeyHandler = null;
+  let bridgeDeviceTimer = null;
+  let bridgeDeviceCloseTimer = null;
+  let bridgeDeviceCopyTimers = new Set();
+
+  function clearBridgeDeviceTimers() {
+    if (bridgeDeviceTimer) {
+      clearInterval(bridgeDeviceTimer);
+      bridgeDeviceTimer = null;
+    }
+    if (bridgeDeviceCloseTimer) {
+      clearTimeout(bridgeDeviceCloseTimer);
+      bridgeDeviceCloseTimer = null;
+    }
+    for (const t of bridgeDeviceCopyTimers) clearTimeout(t);
+    bridgeDeviceCopyTimers.clear();
+  }
+
+  function closeBridgeDeviceModal(immediate = false) {
+    if (bridgeDeviceKeyHandler) {
+      document.removeEventListener("keydown", bridgeDeviceKeyHandler, true);
+      bridgeDeviceKeyHandler = null;
+    }
+    bridgeDeviceState.seq += 1;
+    clearBridgeDeviceTimers();
+    const backdrop = document.getElementById(BRIDGE_DEVICE_MODAL_BACKDROP_ID);
+    const modal = document.getElementById(BRIDGE_DEVICE_MODAL_ID);
+    if (!backdrop) return;
+    const prefersReduced =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (immediate || prefersReduced) {
+      backdrop.remove();
+      return;
+    }
+    backdrop.classList.add("is-closing");
+    if (modal) modal.classList.add("is-closing");
+    bridgeDeviceCloseTimer = setTimeout(() => {
+      bridgeDeviceCloseTimer = null;
+      backdrop.remove();
+    }, 155);
+  }
+
+  function formatBridgeCountdown(expUnix) {
+    if (!expUnix || !Number.isFinite(expUnix)) return { text: "", expired: false };
+    const remaining = Math.max(0, Math.floor(expUnix - Date.now() / 1000));
+    if (remaining <= 0) return { text: "Code expired", expired: true };
+    const mins = Math.floor(remaining / 60);
+    const secs = remaining % 60;
+    return { text: `Expires in ${mins}:${String(secs).padStart(2, "0")}`, expired: false };
+  }
+
+  function formatBridgePairedTime(pairedAt) {
+    const ts = Number(pairedAt);
+    if (!Number.isFinite(ts) || ts <= 0) return "Paired recently";
+    const ms = ts > 1e12 ? ts : ts * 1000;
+    try {
+      return `Paired ${new Date(ms).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })}`;
+    } catch {
+      return "Paired";
+    }
+  }
+
+  function formatBridgeHttpError(res, data, fallback) {
+    const code = data && typeof data.error === "string" ? data.error : "";
+    if (res && res.status === 429) return "Too many requests. Wait a minute and try again.";
+    if (res && res.status === 401) return "Authentication required to bridge devices from this host.";
+    if (code) return `${fallback} (${code})`;
+    if (res && res.status) return `${fallback} (HTTP ${res.status})`;
+    return fallback;
+  }
+
+  async function copyBridgeText(text, btn, idleLabel) {
+    if (!text) return;
+    let ok = false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    if (btn && btn.isConnected) {
+      btn.textContent = ok ? "Copied" : "Copy failed";
+      const t = setTimeout(() => {
+        bridgeDeviceCopyTimers.delete(t);
+        if (btn.isConnected) btn.textContent = idleLabel;
+      }, 1500);
+      bridgeDeviceCopyTimers.add(t);
+    }
+  }
+
+  function updateBridgeCountdownEl() {
+    const modal = document.getElementById(BRIDGE_DEVICE_MODAL_ID);
+    if (!modal) return;
+    const cdEl = modal.querySelector('[data-testid="agy-bridge-countdown"]');
+    const qrFrame = modal.querySelector(".agy-bridge-qr-frame");
+    const info = formatBridgeCountdown(bridgeDeviceState.expUnix);
+    if (cdEl) {
+      cdEl.textContent = info.text || (bridgeDeviceState.loadingCode ? "Generating code..." : "");
+      cdEl.classList.toggle("is-expired", info.expired);
+    }
+    if (qrFrame) {
+      qrFrame.classList.toggle("is-expired", info.expired && Boolean(bridgeDeviceState.pairUrl));
+    }
+  }
+
+  function renderBridgeDeviceModal() {
+    const modal = document.getElementById(BRIDGE_DEVICE_MODAL_ID);
+    if (!modal) return;
+
+    const errEl = modal.querySelector(".agy-bridge-error");
+    if (errEl) {
+      if (bridgeDeviceState.error) {
+        errEl.textContent = bridgeDeviceState.error;
+        errEl.hidden = false;
+      } else {
+        errEl.textContent = "";
+        errEl.hidden = true;
+      }
+    }
+
+    const qrFrame = modal.querySelector(".agy-bridge-qr-frame");
+    if (qrFrame) {
+      qrFrame.textContent = "";
+      if (bridgeDeviceState.pairUrl) {
+        try {
+          qrFrame.appendChild(buildAgyQrSvgElement(bridgeDeviceState.pairUrl));
+        } catch (err) {
+          const ph = document.createElement("div");
+          ph.className = "agy-bridge-qr-placeholder";
+          ph.textContent = err instanceof Error ? err.message : "QR unavailable";
+          qrFrame.appendChild(ph);
+        }
+      } else {
+        const ph = document.createElement("div");
+        ph.className = "agy-bridge-qr-placeholder";
+        ph.textContent = bridgeDeviceState.loadingCode ? "Generating QR..." : "No active code";
+        qrFrame.appendChild(ph);
+      }
+    }
+
+    const codeEl = modal.querySelector('[data-testid="agy-bridge-pair-code"]');
+    if (codeEl) {
+      codeEl.textContent = bridgeDeviceState.pairCode || "----";
+    }
+    const copyCodeBtn = modal.querySelector('[data-testid="agy-bridge-copy-code"]');
+    if (copyCodeBtn instanceof HTMLButtonElement) {
+      copyCodeBtn.disabled = !bridgeDeviceState.pairCode;
+    }
+    const copyLinkBtn = modal.querySelector('[data-testid="agy-bridge-copy-link"]');
+    if (copyLinkBtn instanceof HTMLButtonElement) {
+      copyLinkBtn.disabled = !bridgeDeviceState.pairUrl;
+    }
+    const newCodeBtn = modal.querySelector('[data-testid="agy-bridge-new-code"]');
+    if (newCodeBtn instanceof HTMLButtonElement) {
+      newCodeBtn.disabled = bridgeDeviceState.loadingCode;
+      newCodeBtn.textContent = bridgeDeviceState.loadingCode ? "Generating..." : "New Code";
+    }
+
+    updateBridgeCountdownEl();
+
+    const countPill = modal.querySelector(".agy-bridge-count-pill");
+    if (countPill) {
+      const n = bridgeDeviceState.devices.length;
+      countPill.textContent = `${n} device${n === 1 ? "" : "s"}`;
+    }
+
+    const listEl = modal.querySelector('[data-testid="agy-bridge-devices-list"]');
+    if (listEl) {
+      listEl.textContent = "";
+      if (bridgeDeviceState.loadingDevices && bridgeDeviceState.devices.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-bridge-empty";
+        empty.textContent = "Loading bridged devices...";
+        listEl.appendChild(empty);
+      } else if (bridgeDeviceState.devices.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-bridge-empty";
+        empty.textContent = "No bridged devices yet.";
+        listEl.appendChild(empty);
+      } else {
+        for (const dev of bridgeDeviceState.devices) {
+          if (!dev || typeof dev !== "object") continue;
+          const row = document.createElement("div");
+          row.className = "agy-bridge-device-row";
+
+          const meta = document.createElement("div");
+          meta.className = "agy-bridge-device-meta";
+          const name = document.createElement("div");
+          name.className = "agy-bridge-device-name";
+          name.textContent = String(dev.label || "Bridged Device");
+          const sub = document.createElement("div");
+          sub.className = "agy-bridge-device-sub";
+          const parts = [formatBridgePairedTime(dev.paired_at)];
+          if (dev.ip_hint) parts.push(String(dev.ip_hint));
+          sub.textContent = parts.join(" - ");
+          meta.appendChild(name);
+          meta.appendChild(sub);
+
+          const devId = String(dev.id || "");
+          const revokeBtn = document.createElement("button");
+          revokeBtn.type = "button";
+          revokeBtn.className = "agy-bridge-btn agy-bridge-btn--danger";
+          revokeBtn.setAttribute("data-testid", "agy-bridge-revoke-btn");
+          const busy = Boolean(devId) && bridgeDeviceState.revokingId === devId;
+          revokeBtn.disabled = !devId || Boolean(bridgeDeviceState.revokingId);
+          revokeBtn.textContent = busy ? "Revoking..." : "Revoke";
+          revokeBtn.addEventListener("click", () => {
+            void revokeBridgeDevice(devId);
+          });
+
+          row.appendChild(meta);
+          row.appendChild(revokeBtn);
+          listEl.appendChild(row);
+        }
+      }
+    }
+  }
+
+  async function fetchBridgePairingCode(runSeq) {
+    bridgeDeviceState.loadingCode = true;
+    bridgeDeviceState.error = "";
+    renderBridgeDeviceModal();
+    try {
+      const res = await fetch("/api/sync/qr-code", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json().catch(() => null);
+      if (runSeq !== bridgeDeviceState.seq) return;
+      if (!res.ok || !data || data.ok !== true || !data.pair_url) {
+        bridgeDeviceState.error = formatBridgeHttpError(res, data, "Could not generate pairing code");
+        return;
+      }
+      bridgeDeviceState.enrollCode = String(data.enroll_code || "");
+      bridgeDeviceState.pairCode = String(data.pair_code || "");
+      bridgeDeviceState.pairUrl = String(data.pair_url || "");
+      const ttl = Number(data.ttl_sec);
+      const exp = Number(data.exp);
+      bridgeDeviceState.expUnix = Number.isFinite(exp) && exp > 0
+        ? exp
+        : Math.floor(Date.now() / 1000) + (Number.isFinite(ttl) && ttl > 0 ? ttl : 300);
+    } catch {
+      if (runSeq !== bridgeDeviceState.seq) return;
+      bridgeDeviceState.error = "Unable to reach the pairing daemon on this host.";
+    } finally {
+      if (runSeq === bridgeDeviceState.seq) {
+        bridgeDeviceState.loadingCode = false;
+        renderBridgeDeviceModal();
+      }
+    }
+  }
+
+  async function fetchBridgeDevices(runSeq) {
+    bridgeDeviceState.loadingDevices = true;
+    renderBridgeDeviceModal();
+    try {
+      const res = await fetch("/api/sync/devices", {
+        method: "GET",
+        credentials: "same-origin",
+      });
+      const data = await res.json().catch(() => null);
+      if (runSeq !== bridgeDeviceState.seq) return;
+      if (!res.ok || !data || data.ok !== true) {
+        if (!bridgeDeviceState.error) {
+          bridgeDeviceState.error = formatBridgeHttpError(res, data, "Could not load bridged devices");
+        }
+        return;
+      }
+      bridgeDeviceState.devices = Array.isArray(data.devices) ? data.devices : [];
+    } catch {
+      if (runSeq !== bridgeDeviceState.seq) return;
+      if (!bridgeDeviceState.error) {
+        bridgeDeviceState.error = "Unable to reach the pairing daemon on this host.";
+      }
+    } finally {
+      if (runSeq === bridgeDeviceState.seq) {
+        bridgeDeviceState.loadingDevices = false;
+        renderBridgeDeviceModal();
+      }
+    }
+  }
+
+  async function revokeBridgeDevice(id) {
+    if (!id) return;
+    const runSeq = bridgeDeviceState.seq;
+    bridgeDeviceState.revokingId = id;
+    bridgeDeviceState.error = "";
+    renderBridgeDeviceModal();
+    try {
+      const res = await fetch("/api/sync/devices/revoke", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json().catch(() => null);
+      if (runSeq !== bridgeDeviceState.seq) return;
+      if (!res.ok || !data || data.ok !== true) {
+        bridgeDeviceState.error = formatBridgeHttpError(res, data, "Could not revoke device");
+        return;
+      }
+      if (Array.isArray(data.devices)) {
+        bridgeDeviceState.devices = data.devices;
+      } else {
+        await fetchBridgeDevices(runSeq);
+      }
+    } catch {
+      if (runSeq !== bridgeDeviceState.seq) return;
+      bridgeDeviceState.error = "Unable to reach the pairing daemon to revoke this device.";
+    } finally {
+      if (runSeq === bridgeDeviceState.seq) {
+        bridgeDeviceState.revokingId = "";
+        renderBridgeDeviceModal();
+      }
+    }
+  }
+
+  function openBridgeDeviceModal() {
+    closeBridgeDeviceModal(true);
+    const runSeq = bridgeDeviceState.seq + 1;
+    bridgeDeviceState = {
+      seq: runSeq,
+      loadingCode: true,
+      loadingDevices: true,
+      revokingId: "",
+      error: "",
+      enrollCode: "",
+      pairCode: "",
+      pairUrl: "",
+      expUnix: 0,
+      devices: [],
+    };
+
+    const backdrop = document.createElement("div");
+    backdrop.id = BRIDGE_DEVICE_MODAL_BACKDROP_ID;
+    backdrop.className = "agy-bridge-device-backdrop";
+    backdrop.setAttribute("data-agy-own", "1");
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) closeBridgeDeviceModal();
+    });
+
+    const modal = document.createElement("div");
+    modal.id = BRIDGE_DEVICE_MODAL_ID;
+    modal.className = "agy-bridge-device-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Bridge Device");
+    modal.setAttribute("data-testid", "agy-bridge-device-modal");
+
+    const header = document.createElement("div");
+    header.className = "agy-bridge-header";
+    const headerText = document.createElement("div");
+    headerText.className = "agy-bridge-header-text";
+    const title = document.createElement("h2");
+    title.className = "agy-bridge-title";
+    title.textContent = "Bridge Device";
+    const subtitle = document.createElement("p");
+    subtitle.className = "agy-bridge-subtitle";
+    subtitle.textContent = "Scan with your phone or enter the one-time code on another browser.";
+    headerText.appendChild(title);
+    headerText.appendChild(subtitle);
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "agy-bridge-close-btn";
+    closeBtn.setAttribute("aria-label", "Close Bridge Device");
+    closeBtn.textContent = "x";
+    closeBtn.addEventListener("click", () => closeBridgeDeviceModal());
+    header.appendChild(headerText);
+    header.appendChild(closeBtn);
+    modal.appendChild(header);
+
+    const body = document.createElement("div");
+    body.className = "agy-bridge-body";
+
+    const errEl = document.createElement("div");
+    errEl.className = "agy-bridge-error";
+    errEl.hidden = true;
+    body.appendChild(errEl);
+
+    const pairCard = document.createElement("div");
+    pairCard.className = "agy-bridge-pair-card";
+    const qrFrame = document.createElement("div");
+    qrFrame.className = "agy-bridge-qr-frame";
+    qrFrame.setAttribute("data-testid", "agy-bridge-device-qr");
+    pairCard.appendChild(qrFrame);
+
+    const pairInfo = document.createElement("div");
+    pairInfo.className = "agy-bridge-pair-info";
+    const codeLabel = document.createElement("div");
+    codeLabel.className = "agy-bridge-label";
+    codeLabel.textContent = "Pairing Code";
+    const codeRow = document.createElement("div");
+    codeRow.className = "agy-bridge-code-row";
+    const codeEl = document.createElement("span");
+    codeEl.className = "agy-bridge-pair-code";
+    codeEl.setAttribute("data-testid", "agy-bridge-pair-code");
+    codeEl.textContent = "----";
+    const copyCodeBtn = document.createElement("button");
+    copyCodeBtn.type = "button";
+    copyCodeBtn.className = "agy-bridge-btn";
+    copyCodeBtn.setAttribute("data-testid", "agy-bridge-copy-code");
+    copyCodeBtn.textContent = "Copy";
+    copyCodeBtn.addEventListener("click", () => {
+      void copyBridgeText(bridgeDeviceState.pairCode, copyCodeBtn, "Copy");
+    });
+    codeRow.appendChild(codeEl);
+    codeRow.appendChild(copyCodeBtn);
+
+    const cdEl = document.createElement("div");
+    cdEl.className = "agy-bridge-countdown";
+    cdEl.setAttribute("data-testid", "agy-bridge-countdown");
+
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "agy-bridge-actions-row";
+    const copyLinkBtn = document.createElement("button");
+    copyLinkBtn.type = "button";
+    copyLinkBtn.className = "agy-bridge-btn";
+    copyLinkBtn.setAttribute("data-testid", "agy-bridge-copy-link");
+    copyLinkBtn.textContent = "Copy Link";
+    copyLinkBtn.addEventListener("click", () => {
+      void copyBridgeText(bridgeDeviceState.pairUrl, copyLinkBtn, "Copy Link");
+    });
+    const newCodeBtn = document.createElement("button");
+    newCodeBtn.type = "button";
+    newCodeBtn.className = "agy-bridge-btn agy-bridge-btn--primary";
+    newCodeBtn.setAttribute("data-testid", "agy-bridge-new-code");
+    newCodeBtn.textContent = "New Code";
+    newCodeBtn.addEventListener("click", () => {
+      void fetchBridgePairingCode(bridgeDeviceState.seq);
+    });
+    actionsRow.appendChild(copyLinkBtn);
+    actionsRow.appendChild(newCodeBtn);
+
+    pairInfo.appendChild(codeLabel);
+    pairInfo.appendChild(codeRow);
+    pairInfo.appendChild(cdEl);
+    pairInfo.appendChild(actionsRow);
+    pairCard.appendChild(pairInfo);
+    body.appendChild(pairCard);
+
+    const devSection = document.createElement("div");
+    devSection.className = "agy-bridge-devices-section";
+    const devHeader = document.createElement("div");
+    devHeader.className = "agy-bridge-devices-header";
+    const devTitle = document.createElement("div");
+    devTitle.className = "agy-bridge-label";
+    devTitle.textContent = "Bridged Devices";
+    const countPill = document.createElement("span");
+    countPill.className = "agy-bridge-count-pill";
+    countPill.textContent = "0 devices";
+    devHeader.appendChild(devTitle);
+    devHeader.appendChild(countPill);
+    const devList = document.createElement("div");
+    devList.className = "agy-bridge-devices-list";
+    devList.setAttribute("data-testid", "agy-bridge-devices-list");
+    devSection.appendChild(devHeader);
+    devSection.appendChild(devList);
+    body.appendChild(devSection);
+
+    modal.appendChild(body);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    bridgeDeviceKeyHandler = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeBridgeDeviceModal();
+      }
+    };
+    document.addEventListener("keydown", bridgeDeviceKeyHandler, true);
+
+    bridgeDeviceTimer = setInterval(updateBridgeCountdownEl, 1000);
+    renderBridgeDeviceModal();
+    void fetchBridgePairingCode(runSeq);
+    void fetchBridgeDevices(runSeq);
   }
 
   function openMenu() {
@@ -28425,6 +29375,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       id === DEV_ENVS_TRIGGER_ID ||
       id === DEV_ENVS_MODAL_BACKDROP_ID ||
       id === DEV_ENVS_MODAL_ID ||
+      id === BRIDGE_DEVICE_MODAL_BACKDROP_ID ||
+      id === BRIDGE_DEVICE_MODAL_ID ||
       id === ACCOUNTS_VIEW_ID ||
       id === MODS_VIEW_ID ||
       id === APPEARANCE_PANEL_ID ||
@@ -28710,7 +29662,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
     const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
     const OWN_POPUP_ROOT_SEL =
-      '[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-account-menu, #agy-browser-tabstrip, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu';
+      '[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-account-menu, #agy-browser-tabstrip, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-bridge-device-modal, #agy-bridge-device-backdrop, #agy-env-scope-menu';
     const STREAMING_CONTENT_SEL = ".prose, .markdown, article";
     const isOwnPopupNode = (node) => {
       if (!node || node.nodeType !== 1) return false;
@@ -29138,7 +30090,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (!(el instanceof HTMLElement)) continue;
       if (
         el.closest(
-          `#${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu, [role='dialog']`
+          `#${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${BRIDGE_DEVICE_MODAL_BACKDROP_ID}, #${BRIDGE_DEVICE_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu, [role='dialog']`
         )
       ) {
         continue;
@@ -30327,6 +31279,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     restoreHiddenNativeSidebarSettings();
     closeAppearanceModal();
     closeDevEnvsModal();
+    closeBridgeDeviceModal(true);
     closeComposerEnvScopeMenu();
     for (const id of [
       MENU_ID,
@@ -30336,6 +31289,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       DEV_ENVS_TRIGGER_ID,
       DEV_ENVS_MODAL_BACKDROP_ID,
       DEV_ENVS_MODAL_ID,
+      BRIDGE_DEVICE_MODAL_BACKDROP_ID,
+      BRIDGE_DEVICE_MODAL_ID,
       CHAT_NOTE_ID,
       SETTINGS_TAB_ID,
       SETTINGS_MODS_TAB_ID,

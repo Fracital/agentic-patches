@@ -2537,11 +2537,19 @@ html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *):not(aside *):
   isolation: isolate;
 }
 
-/* Keep sticky section headers transparent in glass mode so the themed sidebar backdrop shows through. */
+/* Give sticky section headers a frosted opaque sidebar surface in glass mode so scrolled rows pass cleanly behind them. */
 html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-index]:has(> [data-testid="section-header"]),
 html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"],
-html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar,
 html.agy-bg-active.agy-bg-glass [data-testid="bottom-sticky-shelves"] {
+  --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, #09000c) 90%, transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, #09000c) 90%, transparent) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-sidebar, #09000c) 90%, transparent) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  z-index: 4;
+}
+
+html.agy-bg-active.agy-bg-glass [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar {
   --sidebar: transparent !important;
   --color-sidebar: transparent !important;
   background-color: transparent !important;
@@ -2551,11 +2559,13 @@ html.agy-bg-active.agy-bg-glass [data-testid="bottom-sticky-shelves"] {
 
 html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-index]:has(> [data-testid="section-header"]),
 html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-testid="section-header"],
-html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="conversation-list-sidebar"] [data-testid="section-header"] .bg-sidebar,
 html.agy-bg-active.agy-bg-glass:is(.agy-theme-light, .light) [data-testid="bottom-sticky-shelves"] {
-  --sidebar: transparent !important;
-  --color-sidebar: transparent !important;
-  background-color: transparent !important;
+  --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, #f4f4f6) 92%, transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, #f4f4f6) 92%, transparent) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-sidebar, #f4f4f6) 92%, transparent) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  z-index: 4;
 }
 
 /* Neutralize Antigravity's outer .surface-composer 4px/5px --onyx-frame collar and opaque background
@@ -11815,6 +11825,430 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   color: #fbcfe8;
 }
 
+/* Bridge Device (QR) modal */
+#agy-bridge-device-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(5, 0, 10, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: agy-bridge-fade-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+#agy-bridge-device-backdrop.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#agy-bridge-device-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(680px, calc(100vh - 36px));
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--agy-theme-sidebar, #09000c) 88%, #15001c);
+  color: var(--agy-theme-fg, var(--foreground, #f5eef8));
+  border: 1px solid rgba(214, 0, 108, 0.36);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+  animation: agy-bridge-pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1), transform 150ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+#agy-bridge-device-modal.is-closing {
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+  pointer-events: none;
+}
+
+@keyframes agy-bridge-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes agy-bridge-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.agy-bridge-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.agy-bridge-header-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agy-bridge-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--agy-theme-fg, #f8f2fa);
+}
+
+.agy-bridge-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(245, 238, 248, 0.62);
+}
+
+.agy-bridge-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(248, 242, 250, 0.8);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.agy-bridge-close-btn:hover {
+  background: rgba(214, 0, 108, 0.2);
+  border-color: rgba(214, 0, 108, 0.45);
+  color: #fff;
+}
+
+.agy-bridge-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px;
+  overflow-y: auto;
+}
+
+.agy-bridge-error {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(214, 0, 108, 0.16);
+  border: 1px solid rgba(244, 114, 182, 0.42);
+  color: #ffd6e9;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.agy-bridge-pair-card {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.agy-bridge-qr-frame {
+  width: 184px;
+  height: 184px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  transition: opacity 160ms ease;
+}
+
+.agy-bridge-qr-frame.is-expired {
+  opacity: 0.32;
+}
+
+.agy-bridge-qr-frame svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.agy-bridge-qr-placeholder {
+  font-size: 12px;
+  font-weight: 500;
+  color: #5b4860;
+  text-align: center;
+  padding: 8px;
+}
+
+.agy-bridge-pair-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agy-bridge-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(245, 238, 248, 0.56);
+}
+
+.agy-bridge-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-bridge-pair-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(214, 0, 108, 0.38);
+  color: #ffd6eb;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.agy-bridge-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-bridge-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f8f2fa;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.agy-bridge-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.agy-bridge-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.agy-bridge-btn--primary {
+  background: rgba(214, 0, 108, 0.86);
+  border-color: rgba(244, 114, 182, 0.55);
+  color: #ffffff;
+}
+
+.agy-bridge-btn--primary:hover:not(:disabled) {
+  background: rgba(230, 18, 124, 0.96);
+  border-color: rgba(251, 207, 232, 0.7);
+}
+
+.agy-bridge-btn--danger {
+  background: rgba(214, 0, 108, 0.14);
+  border-color: rgba(244, 114, 182, 0.36);
+  color: #fbcfe8;
+}
+
+.agy-bridge-btn--danger:hover:not(:disabled) {
+  background: rgba(214, 0, 108, 0.28);
+  border-color: rgba(244, 114, 182, 0.6);
+  color: #fff;
+}
+
+.agy-bridge-countdown {
+  font-size: 12px;
+  color: rgba(245, 238, 248, 0.68);
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-bridge-countdown.is-expired {
+  color: #f472b6;
+  font-weight: 600;
+}
+
+.agy-bridge-devices-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agy-bridge-devices-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agy-bridge-count-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(245, 238, 248, 0.72);
+}
+
+.agy-bridge-devices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-bridge-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.agy-bridge-device-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agy-bridge-device-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #f8f2fa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-bridge-device-sub {
+  font-size: 11px;
+  color: rgba(245, 238, 248, 0.56);
+}
+
+.agy-bridge-empty {
+  font-size: 12px;
+  color: rgba(245, 238, 248, 0.52);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  text-align: center;
+}
+
+html:is(.agy-theme-light, .light) #agy-bridge-device-backdrop {
+  background: rgba(15, 15, 20, 0.36);
+}
+
+html:is(.agy-theme-light, .light) #agy-bridge-device-modal {
+  background: color-mix(in srgb, var(--agy-theme-sidebar, #f4f4f6) 94%, #ffffff);
+  color: #18181b;
+  border-color: rgba(214, 0, 108, 0.28);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.18);
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-header {
+  border-bottom-color: rgba(0, 0, 0, 0.08);
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-title,
+html:is(.agy-theme-light, .light) .agy-bridge-device-name {
+  color: #18181b;
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-subtitle,
+html:is(.agy-theme-light, .light) .agy-bridge-label,
+html:is(.agy-theme-light, .light) .agy-bridge-countdown,
+html:is(.agy-theme-light, .light) .agy-bridge-device-sub,
+html:is(.agy-theme-light, .light) .agy-bridge-empty {
+  color: rgba(24, 24, 27, 0.65);
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-pair-card,
+html:is(.agy-theme-light, .light) .agy-bridge-device-row {
+  background: rgba(0, 0, 0, 0.03);
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-pair-code {
+  background: rgba(214, 0, 108, 0.08);
+  border-color: rgba(214, 0, 108, 0.3);
+  color: #831843;
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-btn,
+html:is(.agy-theme-light, .light) .agy-bridge-close-btn {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #18181b;
+}
+
+html:is(.agy-theme-light, .light) .agy-bridge-error {
+  color: #831843;
+  background: rgba(214, 0, 108, 0.1);
+}
+
+@media (max-width: 560px) {
+  .agy-bridge-pair-card {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+
+  .agy-bridge-pair-info {
+    width: 100%;
+    align-items: center;
+    text-align: center;
+  }
+
+  .agy-bridge-code-row,
+  .agy-bridge-actions-row {
+    justify-content: center;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #agy-jail-picker-popover,
   #agy-jail-picker-popover [role="menuitem"],
@@ -11839,6 +12273,11 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   [data-agy-usage-cluster="1"] > button,
   #agy-sidebar-usage-toggle-btn,
   #agy-sidebar-usage-backdrop,
+  #agy-bridge-device-backdrop,
+  #agy-bridge-device-modal,
+  .agy-bridge-btn,
+  .agy-bridge-close-btn,
+  .agy-bridge-qr-frame,
   .settings-modal-container,
   [role="dialog"].agy-overlay {
     animation: none !important;
@@ -11849,6 +12288,8 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   #agy-sidebar-usage-backdrop.is-closing,
   #agy-account-menu.is-closing,
   #agy-sidebar-usage-modal.is-closing,
+  #agy-bridge-device-backdrop.is-closing,
+  #agy-bridge-device-modal.is-closing,
   [role="dialog"].is-closing {
     transition: none !important;
   }
