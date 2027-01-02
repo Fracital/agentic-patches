@@ -563,3 +563,229 @@ test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in d
   assert.doesNotMatch(src, /Keep the native Orchestrator icon when Orchestrator is active/);
   assert.match(src, /const orchImgs = orchRow\?\.querySelectorAll\?\.\('img\[data-testid="model-selector-icon"\], img'\)/);
 });
+
+test("streaming coordinator filters suppress mid-stream [tool filter] when visible output or allowed tool call is emitted", () => {
+  // filterOutgoingPartsForCoordinator supports suppressEmptyFallback and onDropped.
+  const dropped = [];
+  const suppressed = personaMod.filterOutgoingPartsForCoordinator(
+    [{ functionCall: { id: "c1", name: "run_command", args: { CommandLine: "id" } } }],
+    true,
+    {
+      suppressEmptyFallback: true,
+      droppedNames: dropped,
+      onDropped: (count, names) => {
+        assert.equal(count, 1);
+        assert.deepEqual(names, ["run_command"]);
+      },
+    }
+  );
+  assert.deepEqual(suppressed, []);
+  assert.deepEqual(dropped, ["run_command"]);
+
+  // anthropicSseEventToGeminiChunk: blocked + allowed tool in same stream -> NO [tool filter] on message_delta.
+  const anthMixedState = { modelVersion: "MiniMax-M4", coordinatorOnly: true };
+  assert.equal(
+    personaMod.anthropicSseEventToGeminiChunk(
+      "content_block_start",
+      { index: 0, content_block: { type: "tool_use", id: "b1", name: "run_command", input: {} } },
+      anthMixedState
+    ),
+    null
+  );
+  assert.equal(
+    personaMod.anthropicSseEventToGeminiChunk("content_block_stop", { index: 0 }, anthMixedState),
+    null
+  );
+  personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_start",
+    { index: 1, content_block: { type: "tool_use", id: "a1", name: "read_board", input: {} } },
+    anthMixedState
+  );
+  const anthAllowedFrame = personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_stop",
+    { index: 1 },
+    anthMixedState
+  );
+  assert.ok(anthAllowedFrame && anthAllowedFrame.includes("read_board"));
+  const anthMixedEnd = personaMod.anthropicSseEventToGeminiChunk(
+    "message_delta",
+    { delta: { stop_reason: "tool_use" } },
+    anthMixedState
+  );
+  assert.ok(anthMixedEnd && !anthMixedEnd.includes("[tool filter]"));
+
+  // anthropicSseEventToGeminiChunk: blocked tool ONLY -> MUST emit [tool filter] naming run_command.
+  const anthBlockedState = { modelVersion: "MiniMax-M4", coordinatorOnly: true };
+  personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_start",
+    { index: 0, content_block: { type: "tool_use", id: "b2", name: "run_command", input: {} } },
+    anthBlockedState
+  );
+  assert.equal(
+    personaMod.anthropicSseEventToGeminiChunk("content_block_stop", { index: 0 }, anthBlockedState),
+    null
+  );
+  const anthBlockedEnd = personaMod.anthropicSseEventToGeminiChunk(
+    "message_delta",
+    { delta: { stop_reason: "tool_use" } },
+    anthBlockedState
+  );
+  assert.ok(anthBlockedEnd && anthBlockedEnd.includes("[tool filter]") && anthBlockedEnd.includes("run_command"));
+
+  // openAIChunkToGeminiSse: blocked + allowed tool in same stream -> NO [tool filter].
+  const oaiMixedState = { modelVersion: "MiniMax-M4", toolCalls: new Map(), coordinatorOnly: true };
+  personaMod.openAIChunkToGeminiSse(
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: "b1", function: { name: "read_file", arguments: "{}" } },
+              { index: 1, id: "a1", function: { name: "post_message", arguments: "{}" } },
+            ],
+          },
+        },
+      ],
+    },
+    oaiMixedState
+  );
+  const oaiMixedEnd = personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    oaiMixedState
+  );
+  assert.ok(oaiMixedEnd && oaiMixedEnd.includes("post_message") && !oaiMixedEnd.includes("[tool filter]"));
+
+  // openAIChunkToGeminiSse: blocked tool + visible text in same stream -> NO [tool filter].
+  const oaiTextState = { modelVersion: "MiniMax-M4", toolCalls: new Map(), coordinatorOnly: true };
+  const oaiTextFrame = personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: { content: "Delegating now." } }] },
+    oaiTextState
+  );
+  assert.ok(oaiTextFrame && oaiTextFrame.includes("Delegating now."));
+  personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: "b2", function: { name: "read_file", arguments: "{}" } }] } }] },
+    oaiTextState
+  );
+  const oaiTextEnd = personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    oaiTextState
+  );
+  assert.ok(oaiTextEnd && !oaiTextEnd.includes("[tool filter]"));
+
+  // openAIChunkToGeminiSse: blocked tool ONLY -> MUST emit [tool filter] naming read_file.
+  const oaiBlockedState = { modelVersion: "MiniMax-M4", toolCalls: new Map(), coordinatorOnly: true };
+  personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: "b3", function: { name: "read_file", arguments: "{}" } }] } }] },
+    oaiBlockedState
+  );
+  const oaiBlockedEnd = personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    oaiBlockedState
+  );
+  assert.ok(oaiBlockedEnd && oaiBlockedEnd.includes("[tool filter]") && oaiBlockedEnd.includes("read_file"));
+
+  // Non-Kali persona with coordinatorOnly: true still strips input tool declarations/config
+  // while keeping isKaliCoordinator() false for non-Kali ids.
+  const nonKaliCoord = { id: "gemini-helper", coordinatorOnly: true, system: "Helper" };
+  assert.equal(personaMod.isKaliCoordinator(nonKaliCoord), false);
+  const nonKaliOut = JSON.parse(
+    personaMod.applyPersonaToGeminiBody(
+      Buffer.from(
+        JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "go" }] }],
+          tools: [{ functionDeclarations: [{ name: "run_command" }, { name: "invoke_subagent" }] }],
+          toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["read_file", "send_message"] } },
+        }),
+        "utf8"
+      ),
+      nonKaliCoord
+    ).toString("utf8")
+  );
+  assert.deepEqual(nonKaliOut.tools[0].functionDeclarations.map((t) => t.name), ["invoke_subagent"]);
+  assert.deepEqual(nonKaliOut.toolConfig.functionCallingConfig.allowedFunctionNames, ["send_message"]);
+});
+
+test("streamAiStudioGenerateContent suppresses mid-stream [tool filter] when visible output follows a blocked tool call", async () => {
+  const makeFakeRes = () => {
+    const chunks = [];
+    return {
+      chunks,
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead() { this.headersSent = true; },
+      write(data) { chunks.push(String(data)); },
+      end() { this.writableEnded = true; },
+      on() {},
+      off() {},
+    };
+  };
+  const makeSseResp = (events) => {
+    const encoder = new TextEncoder();
+    const bodyText = events.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join("");
+    let sent = false;
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "text/event-stream" },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (sent) return { done: true, value: undefined };
+              sent = true;
+              return { done: false, value: encoder.encode(bodyText) };
+            },
+            async cancel() {},
+            releaseLock() {},
+          };
+        },
+      },
+    };
+  };
+
+  // Mixed stream: blocked tool chunk followed by allowed tool chunk and finishReason.
+  const mixedRes = makeFakeRes();
+  await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqBody: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: "go" }] }],
+      tools: [{ functionDeclarations: [{ name: "run_command" }, { name: "invoke_subagent" }] }],
+    }),
+    persona: { id: "gemini-helper", coordinatorOnly: true, system: "Helper" },
+    modelId: "gemini-4-carbon",
+    authMode: "oauth",
+    accessToken: "test-token",
+    res: mixedRes,
+    fetchImpl: async (_url, opts) => {
+      const sent = JSON.parse(opts.body);
+      assert.deepEqual(sent.tools[0].functionDeclarations.map((t) => t.name), ["invoke_subagent"]);
+      return makeSseResp([
+        { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "run_command", args: {} } }] } }] },
+        { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "invoke_subagent", args: {} } }] }, finishReason: "STOP" }] },
+      ]);
+    },
+  });
+  const mixedOut = mixedRes.chunks.join("");
+  assert.ok(mixedOut.includes("invoke_subagent"));
+  assert.ok(!mixedOut.includes("[tool filter]"));
+
+  // Blocked-only stream: must emit [tool filter] naming run_command on finishReason chunk.
+  const blockedRes = makeFakeRes();
+  await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqBody: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "go" }] }] }),
+    persona: { id: "kali-neon", coordinatorOnly: true, system: "Neon" },
+    modelId: "gemini-4-carbon",
+    authMode: "oauth",
+    accessToken: "test-token",
+    res: blockedRes,
+    fetchImpl: async () =>
+      makeSseResp([
+        { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "run_command", args: {} } }] } }] },
+        { candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }] },
+      ]),
+  });
+  const blockedOut = blockedRes.chunks.join("");
+  assert.ok(blockedOut.includes("[tool filter]") && blockedOut.includes("run_command"));
+});

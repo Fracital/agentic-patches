@@ -24,28 +24,85 @@ const MINIMAX_MAX_TPM_COOLDOWN_MS = 15_000;
 const MINIMAX_QUOTA_COOLDOWN_MS = 30 * 60_000;
 const MINIMAX_MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60_000;
 const MINIMAX_AUTH_EXPIRED_COOLDOWN_MS = 60 * 60_000;
+const MINIMAX_SERVER_ERROR_COOLDOWN_MS = 5_000;
+const MINIMAX_TRANSIENT_ERR_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_ABORTED",
+  "ERR_SOCKET_CLOSED",
+  "oauth_timeout",
+  "oauth_network_error",
+  "oauth_refresh_busy",
+]);
 
-function classifyMinimaxError(statusCode, errText = "") {
+function isTransientMinimaxTransportError(err) {
+  if (!err) return false;
+  const code = String(err?.code || err?.cause?.code || "").trim();
+  const name = String(err?.name || "").trim();
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  if (code && MINIMAX_TRANSIENT_ERR_CODES.has(code)) return true;
+  const msg = String(err?.message || err || "");
+  return /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|UND_ERR_[A-Z_]+|socket hang up|fetch failed|network timeout|timed out)\b/i.test(
+    msg
+  );
+}
+
+function isRetryableMinimaxStatus(statusCode) {
+  const s = Number(statusCode);
+  return s === 408 || s === 429 || s === 500 || s === 502 || s === 503 || s === 504 || s === 529;
+}
+
+function classifyMinimaxError(statusCode, errText = "", errObj = null) {
   const text = String(errText || "");
-  if (statusCode === 429) {
+  const s = Number(statusCode) || 0;
+  if (errObj && isTransientMinimaxTransportError(errObj)) {
+    const errCode = String(errObj?.code || errObj?.cause?.code || errObj?.name || "NETWORK_ERROR");
+    return { kind: "network_error", code: errCode, defaultCooldownMs: 0, retryable: true };
+  }
+  if (s === 429) {
     if (/\(1039\)|\brate limit exceeded\s*\(\s*TPM\s*\)/i.test(text)) {
-      return { kind: "tpm_limit", code: "1039", defaultCooldownMs: MINIMAX_TPM_COOLDOWN_MS };
+      return { kind: "tpm_limit", code: "1039", defaultCooldownMs: MINIMAX_TPM_COOLDOWN_MS, retryable: true };
     }
     if (/\(2056\)|Token Plan usage limit reached/i.test(text)) {
-      return { kind: "quota_exhausted", code: "2056", defaultCooldownMs: MINIMAX_QUOTA_COOLDOWN_MS };
+      return { kind: "quota_exhausted", code: "2056", defaultCooldownMs: MINIMAX_QUOTA_COOLDOWN_MS, retryable: true };
     }
-    return { kind: "rate_limit", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS };
+    return { kind: "rate_limit", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS, retryable: true };
   }
-  if (statusCode === 402 || /\(1008\)|insufficient balance/i.test(text)) {
-    return { kind: "quota_exhausted", code: "1008", defaultCooldownMs: MINIMAX_QUOTA_COOLDOWN_MS };
+  if (s === 402 || /\(1008\)|insufficient balance/i.test(text)) {
+    return { kind: "quota_exhausted", code: "1008", defaultCooldownMs: MINIMAX_QUOTA_COOLDOWN_MS, retryable: true };
   }
-  if (statusCode === 401) {
-    return { kind: "auth_error", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS };
+  if (s === 401) {
+    return { kind: "auth_error", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS, retryable: true };
   }
-  if (statusCode === 400 && /\(2013\)/.test(text)) {
-    return { kind: "invalid_params", code: "2013", defaultCooldownMs: 0 };
+  if (s === 403) {
+    return { kind: "auth_forbidden", code: "", defaultCooldownMs: 0, retryable: true };
   }
-  return { kind: "other", code: "", defaultCooldownMs: 0 };
+  if (s === 400 && /\(2013\)/.test(text)) {
+    return { kind: "invalid_params", code: "2013", defaultCooldownMs: 0, retryable: false };
+  }
+  if (s === 400 && isTransientEdgeHtml400(s, text)) {
+    return { kind: "alb_400", code: "ALB_400", defaultCooldownMs: 0, retryable: true };
+  }
+  if (s === 405 && isAliyunWaf405(s, text)) {
+    return { kind: "waf_blocked", code: "WAF_405", defaultCooldownMs: 0, retryable: true };
+  }
+  if (s === 408 || s === 500 || s === 502 || s === 503 || s === 504 || s === 529 || /overloaded_error/i.test(text)) {
+    return { kind: "server_error", code: s ? `HTTP_${s}` : "OVERLOADED", defaultCooldownMs: 0, retryable: true };
+  }
+  if (s === 0 && text && isTransientMinimaxTransportError({ message: text })) {
+    return { kind: "network_error", code: "NETWORK_ERROR", defaultCooldownMs: 0, retryable: true };
+  }
+  return { kind: "other", code: "", defaultCooldownMs: 0, retryable: false };
 }
 
 function getQuotaWindowResetMs(win) {
@@ -303,19 +360,50 @@ function clampSwarmFanoutParts(parts, opts = null) {
   return changed ? out : parts;
 }
 
+function buildCoordinatorToolFilterFallbackText(droppedNames) {
+  const uniqueNames = Array.isArray(droppedNames)
+    ? Array.from(new Set(droppedNames.map((n) => String(n || "").trim()).filter(Boolean)))
+    : [];
+  if (uniqueNames.length > 0) {
+    return `[tool filter] Blocked tool call(s) (${uniqueNames.join(", ")}) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message.`;
+  }
+  return "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message.";
+}
+
+function partsHaveVisibleOutput(parts) {
+  if (!Array.isArray(parts)) return false;
+  return parts.some(
+    (p) =>
+      p &&
+      ((!p.thought && typeof p.text === "string" && p.text.trim().length > 0) ||
+        Boolean(p.functionCall || p.function_call))
+  );
+}
+
 function filterOutgoingPartsForCoordinator(parts, coordinatorOnly, opts = null) {
   if (!Array.isArray(parts) || parts.length === 0) return parts;
   let droppedBlockedCount = 0;
+  const droppedNames = [];
   const filtered = coordinatorOnly
     ? parts.filter((part) => {
         const fc = part && (part.functionCall || part.function_call);
         if (fc && !isCoordinatorToolAllowed(fc.name)) {
           droppedBlockedCount += 1;
+          const rawName = String(fc.name || "").trim();
+          if (rawName) droppedNames.push(rawName);
           return false;
         }
         return true;
       })
     : parts;
+  if (droppedBlockedCount > 0 && opts && typeof opts === "object") {
+    if (Array.isArray(opts.droppedNames) && droppedNames.length > 0) {
+      opts.droppedNames.push(...droppedNames);
+    }
+    if (typeof opts.onDropped === "function") {
+      opts.onDropped(droppedBlockedCount, droppedNames);
+    }
+  }
   let next = clampSwarmFanoutParts(filtered, opts);
   if (opts && typeof opts === "object") {
     if (opts.workspaceRoot || Array.isArray(opts.ledgerEntries)) {
@@ -336,13 +424,11 @@ function filterOutgoingPartsForCoordinator(parts, coordinatorOnly, opts = null) 
       });
     }
   }
-  if (droppedBlockedCount > 0) {
-    const hasVisibleText = next.some((p) => p && !p.thought && typeof p.text === "string" && p.text.trim().length > 0);
-    const hasToolCall = next.some((p) => p && (p.functionCall || p.function_call));
-    if (!hasVisibleText && !hasToolCall) {
+  if (droppedBlockedCount > 0 && !(opts && opts.suppressEmptyFallback === true)) {
+    if (!partsHaveVisibleOutput(next)) {
       next = next.concat([
         {
-          text: "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message.",
+          text: buildCoordinatorToolFilterFallbackText(droppedNames),
         },
       ]);
     }
@@ -1406,7 +1492,8 @@ function filterCoordinatorTools(tools, persona) {
 }
 
 function filterGeminiToolGroupsForCoordinator(toolGroups, persona) {
-  if (!isKaliCoordinator(persona) || !Array.isArray(toolGroups) || toolGroups.length === 0) {
+  const shouldFilter = Boolean(persona?.coordinatorOnly) || isKaliCoordinator(persona);
+  if (!shouldFilter || !Array.isArray(toolGroups) || toolGroups.length === 0) {
     return toolGroups;
   }
   return toolGroups.map((group) => {
@@ -1417,13 +1504,14 @@ function filterGeminiToolGroupsForCoordinator(toolGroups, persona) {
         ? "function_declarations"
         : "";
     if (!key) return group;
-    const nextDecls = filterCoordinatorTools(group[key], persona);
-    return nextDecls === group[key] ? group : { ...group, [key]: nextDecls };
+    const nextDecls = group[key].filter((t) => isCoordinatorToolAllowed(t?.name));
+    return nextDecls.length === group[key].length ? group : { ...group, [key]: nextDecls };
   });
 }
 
 function filterGeminiToolConfigForCoordinator(toolConfig, persona) {
-  if (!isKaliCoordinator(persona) || !toolConfig || typeof toolConfig !== "object") {
+  const shouldFilter = Boolean(persona?.coordinatorOnly) || isKaliCoordinator(persona);
+  if (!shouldFilter || !toolConfig || typeof toolConfig !== "object") {
     return toolConfig;
   }
   const fccKey = toolConfig.functionCallingConfig && typeof toolConfig.functionCallingConfig === "object"
@@ -1996,6 +2084,13 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
   for (const key of ["thinking", "output_config", "reasoning_effort", "tool_choice", "top_k", "top_p", "temperature"]) {
     delete upstreamBody[key];
   }
+  if (protocol === "openai" && !upstreamBody.stream) {
+    delete upstreamBody.stream_options;
+  }
+  if (upstreamBody.max_tokens !== undefined) {
+    const mt = Number(upstreamBody.max_tokens);
+    upstreamBody.max_tokens = Number.isFinite(mt) && mt >= 1 ? Math.floor(mt) : 4096;
+  }
   if (Array.isArray(upstreamBody.system)) {
     upstreamBody.system = upstreamBody.system
       .filter((b) => b && typeof b === "object")
@@ -2099,6 +2194,11 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
         cleaned.push({ role, content: blocks.length > 0 ? blocks : [{ type: "text", text: " " }] });
       }
       upstreamBody.messages = reconcileAnthropicToolBlocks(cleaned);
+      if (!Array.isArray(upstreamBody.messages) || upstreamBody.messages.length === 0) {
+        upstreamBody.messages = [{ role: "user", content: [{ type: "text", text: " " }] }];
+      } else if (upstreamBody.messages[0]?.role !== "user") {
+        upstreamBody.messages.unshift({ role: "user", content: [{ type: "text", text: " " }] });
+      }
     } else {
       const cleaned = [];
       for (const msg of upstreamBody.messages) {
@@ -2130,24 +2230,41 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
         cleaned.push(copy);
       }
       upstreamBody.messages = reconcileOpenAIToolMessages(cleaned);
+      if (!Array.isArray(upstreamBody.messages) || upstreamBody.messages.length === 0) {
+        upstreamBody.messages = [{ role: "user", content: " " }];
+      }
     }
   }
   return upstreamBody;
 }
 
-function writeMinimax2013Diagnostic(upstreamBody, protocol, errText) {
+function writeMinimax2013Diagnostic(upstreamBody, protocol, errText, meta = {}) {
   try {
     const msgs = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages : [];
     const blockTypeSet = new Set();
     const roles = [];
+    let hasCacheControl = false;
     for (const m of msgs) {
       roles.push(String(m?.role || "?"));
       if (Array.isArray(m?.content)) {
         for (const b of m.content) {
-          if (b && typeof b === "object" && b.type) blockTypeSet.add(String(b.type));
+          if (b && typeof b === "object") {
+            if (b.type) blockTypeSet.add(String(b.type));
+            if (b.cache_control) hasCacheControl = true;
+          }
         }
       } else if (typeof m?.content === "string") {
         blockTypeSet.add("string");
+      }
+    }
+    if (Array.isArray(upstreamBody?.system)) {
+      if (upstreamBody.system.some((b) => b && typeof b === "object" && b.cache_control)) {
+        hasCacheControl = true;
+      }
+    }
+    if (Array.isArray(upstreamBody?.tools)) {
+      if (upstreamBody.tools.some((t) => t && typeof t === "object" && t.cache_control)) {
+        hasCacheControl = true;
       }
     }
     const sysLen = typeof upstreamBody?.system === "string"
@@ -2155,29 +2272,42 @@ function writeMinimax2013Diagnostic(upstreamBody, protocol, errText) {
       : Array.isArray(upstreamBody?.system)
         ? upstreamBody.system.reduce((acc, b) => acc + (typeof b?.text === "string" ? b.text.length : 0), 0)
         : 0;
+    const toolChoiceType =
+      typeof upstreamBody?.tool_choice === "string"
+        ? upstreamBody.tool_choice
+        : upstreamBody?.tool_choice && typeof upstreamBody.tool_choice === "object"
+          ? String(upstreamBody.tool_choice.type || "object")
+          : "";
     const summary = {
       at: new Date().toISOString(),
       model: upstreamBody?.model || "",
       protocol,
+      authMode: meta?.authMode || (protocol === "anthropic" ? "oauth" : "api-key"),
       msgCount: msgs.length,
       roles: roles.slice(0, 40),
       blockTypes: Array.from(blockTypeSet),
       toolsCount: Array.isArray(upstreamBody?.tools) ? upstreamBody.tools.length : 0,
       sysLen,
+      maxTokens: Number.isFinite(Number(upstreamBody?.max_tokens)) ? Number(upstreamBody.max_tokens) : null,
+      hasThinking: Boolean(upstreamBody?.thinking),
+      toolChoiceType,
+      hasCacheControl,
       topKeys: upstreamBody && typeof upstreamBody === "object" ? Object.keys(upstreamBody) : [],
       errSnippet: String(errText || "").slice(0, 400),
     };
     console.warn(
       `[MiniMax 400 (2013)] model=${summary.model} protocol=${summary.protocol} msgCount=${summary.msgCount} toolsCount=${summary.toolsCount} sysLen=${summary.sysLen} blockTypes=${summary.blockTypes.join(",")}`
     );
-    const stateBase =
-      process.env.AGY_ACCOUNT_STATE_DIR ||
-      path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agy-account");
-    const diagPath = path.join(stateBase, "minimax-2013-last.json");
-    fs.promises
-      .mkdir(stateBase, { recursive: true, mode: 0o700 })
-      .then(() => fs.promises.writeFile(diagPath, JSON.stringify(summary, null, 2), { mode: 0o600 }))
-      .catch(() => {});
+    if (meta?.writeDisk !== false) {
+      const stateBase =
+        process.env.AGY_ACCOUNT_STATE_DIR ||
+        path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agy-account");
+      const diagPath = path.join(stateBase, "minimax-2013-last.json");
+      fs.promises
+        .mkdir(stateBase, { recursive: true, mode: 0o700 })
+        .then(() => fs.promises.writeFile(diagPath, JSON.stringify(summary, null, 2), { mode: 0o600 }))
+        .catch(() => {});
+    }
     return summary;
   } catch {
     return null;
@@ -2196,10 +2326,12 @@ async function readAndRetryContextWindow({
   initialResp,
   cacheOpts = null,
   onRetry = null,
+  writeDiagDisk = undefined,
 }) {
   let resp = initialResp;
   let lastErrText = "";
   let diagSummary = null;
+  let retryNetworkError = null;
   const stages = [
     { headroom: 0.62, charsPerToken: 2.2, allowTruncateTail: true, maxOutCap: 16384, stripAllThinking: false },
     { headroom: 0.42, charsPerToken: 1.8, allowTruncateTail: true, minKeep: 2, maxOutCap: 8192, stripAllThinking: true },
@@ -2228,7 +2360,13 @@ async function readAndRetryContextWindow({
     lastErrText = await resp.text().catch(() => "");
     if (i === stages.length) {
       if (resp.status === 400 && /\(2013\)/.test(lastErrText)) {
-        diagSummary = writeMinimax2013Diagnostic(upstreamBody, protocol, lastErrText);
+        const shouldWriteDisk =
+          typeof writeDiagDisk === "boolean"
+            ? writeDiagDisk
+            : Boolean(process.env.AGY_ACCOUNT_STATE_DIR) || fetchImpl === fetch;
+        diagSummary = writeMinimax2013Diagnostic(upstreamBody, protocol, lastErrText, {
+          writeDisk: shouldWriteDisk,
+        });
       }
       break;
     }
@@ -2282,11 +2420,14 @@ async function readAndRetryContextWindow({
       };
       if (abortController) retryOpts.signal = abortController.signal;
       resp = await fetchImpl(upstreamUrl, retryOpts);
-    } catch {
+    } catch (err) {
+      if (!isClientAborted()) {
+        retryNetworkError = err;
+      }
       break;
     }
   }
-  return { upstreamResp: resp, lastErrText, diagSummary };
+  return { upstreamResp: resp, lastErrText, diagSummary, retryNetworkError };
 }
 
 const MINIMAX_MODEL_REMAP = {
@@ -3271,6 +3412,13 @@ async function postOAuthForm(endpoint, params, fetchImpl = fetch) {
       timeoutErr.statusCode = 504;
       throw timeoutErr;
     }
+    if (isTransientMinimaxTransportError(err)) {
+      const netErr = new Error(`MiniMax OAuth network error (${endpoint}): ${String(err?.message || err)}`);
+      netErr.code = err?.code || "oauth_network_error";
+      netErr.statusCode = 502;
+      netErr.cause = err;
+      throw netErr;
+    }
     throw err;
   }
   let body = null;
@@ -3421,13 +3569,13 @@ async function refreshMinimaxOAuthToken({ region = "en", refreshToken, fetchImpl
     },
     fetchImpl
   );
-  if (!result.ok) {
+  if (!result.ok || (result.error && !readString(result.body, "access_token"))) {
     const err = new Error(
       readString(result.body, "error_description") ||
         `MiniMax token refresh failed (${result.error || `HTTP ${result.status}`}).`
     );
     err.code = result.error || "oauth_refresh_failed";
-    err.statusCode = result.status || 401;
+    err.statusCode = result.ok ? 400 : result.status || 401;
     throw err;
   }
   return parseOAuthTokenGrant(result.body, refreshToken, now());
@@ -3799,12 +3947,27 @@ function deduplicateAccounts(accounts) {
     const prevFresh = Number(prev.updatedAtMs) || 0;
     const rawExp = Number(raw.expiresAtMs) || 0;
     const prevExp = Number(prev.expiresAtMs) || 0;
-    const newer = rawFresh > prevFresh || rawExp > prevExp ? raw : prev;
+    const takeRawCreds =
+      rawExp > prevExp ||
+      (rawExp === prevExp && rawFresh > prevFresh) ||
+      (Boolean(prev.authExpired) && !raw.authExpired && Boolean(raw.refreshToken || raw.accessToken));
+    const takeRawMeta = rawFresh > prevFresh || rawExp > prevExp;
+    const newer = takeRawMeta ? raw : prev;
     const older = newer === raw ? prev : raw;
+    const credSrc = takeRawCreds ? raw : prev;
     out[idx] = {
       ...older,
       ...newer,
       id: prev.id,
+      accessToken: credSrc.accessToken || "",
+      refreshToken: credSrc.refreshToken || "",
+      apiKey: credSrc.apiKey || "",
+      expiresAtMs: Number(credSrc.expiresAtMs) || 0,
+      scopes: Array.isArray(credSrc.scopes) ? credSrc.scopes : prev.scopes || raw.scopes,
+      audience: credSrc.audience || prev.audience || raw.audience || "",
+      authExpired: Boolean(credSrc.authExpired),
+      authExpiredAtMs: Number(credSrc.authExpiredAtMs) || 0,
+      authExpiredReason: typeof credSrc.authExpiredReason === "string" ? credSrc.authExpiredReason : "",
       email: newer.email || older.email || "",
       userName: newer.userName || older.userName || "",
       accountId: newer.accountId || older.accountId || "",
@@ -3867,6 +4030,7 @@ function createMinimaxLoginManager({
   now = () => Date.now(),
   onTokensUpdated = null,
   refreshMarginMs = DEFAULT_REFRESH_MARGIN_MS,
+  refreshLockTimeoutMs = 8_000,
 } = {}) {
   const resolvedAccountsPath = accountsPath || path.join(path.dirname(authPath), "minimax-accounts.json");
   let activeLogin = null;
@@ -3888,7 +4052,7 @@ function createMinimaxLoginManager({
     let sig = "missing";
     try {
       const st = fs.statSync(resolvedAccountsPath);
-      if (st.isFile()) sig = `${st.mtimeMs}:${st.size}`;
+      if (st.isFile()) sig = `${st.ino}:${st.mtimeMs}:${st.size}`;
     } catch {}
     if (_accountsStoreCache && _accountsStoreCache.sig === sig) {
       return {
@@ -4108,6 +4272,27 @@ function createMinimaxLoginManager({
     return listAccounts();
   }
 
+  function hasUsableAccountCreds(acct) {
+    if (!acct) return false;
+    if (acct.authMode === "api-key") return Boolean(acct.apiKey);
+    return Boolean(acct.accessToken || acct.refreshToken);
+  }
+
+  function pickBestPooledAccount(accounts, excludeId, nowMs) {
+    const candidates = accounts.filter(
+      (a) => a.id !== excludeId && a.inPool !== false && hasUsableAccountCreds(a)
+    );
+    return (
+      candidates.find(
+        (a) => !a.authExpired && (Number(a.cooldownUntilMs) || 0) <= nowMs && !isQuotaExhausted(a, nowMs)
+      ) ||
+      candidates.find((a) => !a.authExpired && !isQuotaExhausted(a, nowMs)) ||
+      candidates.find((a) => !a.authExpired) ||
+      candidates[0] ||
+      null
+    );
+  }
+
   function setAccountInPool(id, inPool) {
     const store = ensureMigrated();
     const target = store.accounts.find((a) => a.id === id);
@@ -4118,7 +4303,7 @@ function createMinimaxLoginManager({
     }
     target.inPool = Boolean(inPool);
     if (!target.inPool && store.activeId === target.id) {
-      const next = store.accounts.find((a) => a.id !== target.id && a.inPool !== false);
+      const next = pickBestPooledAccount(store.accounts, target.id, now());
       store.activeId = next?.id || "";
     }
     writeAccountsStore(store);
@@ -4166,12 +4351,22 @@ function createMinimaxLoginManager({
         const fallback = Math.max(MINIMAX_QUOTA_COOLDOWN_MS, Number.isFinite(durationMs) ? durationMs : 0);
         cooldownUntilMs = nowMs + fallback;
       }
+    } else if (reason === "rate_limit") {
+      const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MINIMAX_TPM_COOLDOWN_MS;
+      cooldownUntilMs = nowMs + Math.min(DEFAULT_COOLDOWN_MS, Math.max(5_000, requested));
     } else {
       const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MINIMAX_TPM_COOLDOWN_MS;
       cooldownUntilMs = nowMs + Math.min(MINIMAX_MAX_TPM_COOLDOWN_MS, Math.max(5_000, requested));
     }
-    target.cooldownUntilMs = cooldownUntilMs;
-    target.cooldownReason = reason || "rate_limit";
+    // Preserve auth_expired state and reason so lower-severity cooldowns cannot mask dead credentials.
+    if (target.authExpired && reason !== "auth_expired") {
+      const existingUntil = Number(target.cooldownUntilMs) || 0;
+      target.cooldownUntilMs = Math.max(existingUntil, cooldownUntilMs);
+      if (!target.cooldownReason) target.cooldownReason = "auth_expired";
+    } else {
+      target.cooldownUntilMs = cooldownUntilMs;
+      target.cooldownReason = reason || "rate_limit";
+    }
     if (reason === "auth_expired") {
       target.authExpired = true;
       target.authExpiredAtMs = nowMs;
@@ -4181,16 +4376,7 @@ function createMinimaxLoginManager({
         "HTTP 401";
     }
     if (store.activeId === target.id) {
-      const nextHealthy =
-        store.accounts.find(
-          (a) =>
-            a.id !== target.id &&
-            a.inPool !== false &&
-            !a.authExpired &&
-            (Number(a.cooldownUntilMs) || 0) <= nowMs &&
-            !isQuotaExhausted(a, nowMs)
-        ) ||
-        store.accounts.find((a) => a.id !== target.id && a.inPool !== false && !a.authExpired);
+      const nextHealthy = pickBestPooledAccount(store.accounts, target.id, nowMs);
       if (nextHealthy) {
         store.activeId = nextHealthy.id;
       }
@@ -4274,6 +4460,35 @@ function createMinimaxLoginManager({
     return listAccounts();
   }
 
+const OAUTH_EXPLICIT_AUTH_REJECT_CODES = new Set([
+  "invalid_grant",
+  "unauthorized_client",
+  "invalid_token",
+  "access_denied",
+  "invalid_client",
+]);
+
+const OAUTH_TRANSIENT_CODES = new Set([
+  "temporarily_unavailable",
+  "server_error",
+  "slow_down",
+  "oauth_timeout",
+  "oauth_network_error",
+  "oauth_refresh_busy",
+  "invalid_json_response",
+]);
+
+function isExplicitOAuthAuthReject(err) {
+  if (!err) return false;
+  const code = String(err?.code || "").trim().toLowerCase();
+  if (code && OAUTH_TRANSIENT_CODES.has(code)) return false;
+  if (isTransientMinimaxTransportError(err)) return false;
+  if (code && OAUTH_EXPLICIT_AUTH_REJECT_CODES.has(code)) return true;
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  if (status === 401) return true;
+  return false;
+}
+
   async function acquireAccountRefreshLock(lockPath, timeoutMs = 8_000, staleMs = 20_000) {
     const deadline = Date.now() + timeoutMs;
     while (true) {
@@ -4338,7 +4553,7 @@ function createMinimaxLoginManager({
     const refreshTask = (async () => {
       let lockFd = null;
       try {
-        lockFd = await acquireAccountRefreshLock(lockPath);
+        lockFd = await acquireAccountRefreshLock(lockPath, refreshLockTimeoutMs);
         const recheckStore = ensureMigrated(account.region || "en");
         const freshTarget = recheckStore.accounts.find((a) => a.id === account.id) || null;
         if (!force && freshTarget) {
@@ -4353,14 +4568,39 @@ function createMinimaxLoginManager({
             return { ...freshTarget };
           }
         }
+        // Never send a single-use refresh token while another live process still holds the lock.
+        if (lockFd === null && fs.existsSync(lockPath)) {
+          const busyErr = new Error("MiniMax OAuth refresh lock is busy; retry shortly.");
+          busyErr.code = "oauth_refresh_busy";
+          busyErr.statusCode = 503;
+          throw busyErr;
+        }
         const tokenToUse = freshTarget?.refreshToken || account.refreshToken;
         if (!tokenToUse) return null;
-        const refreshed = await refreshMinimaxOAuthToken({
-          region: freshTarget?.region || account.region || "en",
-          refreshToken: tokenToUse,
-          fetchImpl,
-          now,
-        });
+        let refreshed;
+        try {
+          refreshed = await refreshMinimaxOAuthToken({
+            region: freshTarget?.region || account.region || "en",
+            refreshToken: tokenToUse,
+            fetchImpl,
+            now,
+          });
+        } catch (err) {
+          // Another host or process may have rotated this single-use refresh token while our request was in flight.
+          const latestStore = ensureMigrated(account.region || "en");
+          const latest = latestStore.accounts.find((a) => a.id === account.id) || null;
+          if (
+            latest &&
+            latest.refreshToken &&
+            latest.refreshToken !== tokenToUse &&
+            !latest.authExpired &&
+            latest.accessToken &&
+            Number(latest.expiresAtMs) > now()
+          ) {
+            return { ...latest };
+          }
+          throw err;
+        }
         const updatedAt = now();
         const freshStore = ensureMigrated(account.region || "en");
         const target = freshStore.accounts.find((a) => a.id === account.id) || account;
@@ -4381,22 +4621,29 @@ function createMinimaxLoginManager({
         if (freshStore.accounts.includes(target)) {
           writeAccountsStore(freshStore);
         }
-        writeMinimaxOAuthStore(authPath, {
-          version: 1,
-          source: target.source || "agentic-patches",
-          region: resolveMinimaxRegion(target.region),
-          accessToken: target.accessToken,
-          refreshToken: target.refreshToken,
-          tokenType: "Bearer",
-          expiresAtMs: target.expiresAtMs,
-          scopes: target.scopes,
-          audience: target.audience,
-          subject: target.subject,
-          accountId: target.accountId,
-          email: target.email,
-          userName: target.userName,
-          updatedAtMs: target.updatedAtMs,
-        });
+        // Only mirror into the legacy single-account authPath when this account is active
+        // or no other pooled account exists, so refreshing an unpooled account cannot clobber it.
+        const shouldMirrorLegacy =
+          target.id === freshStore.activeId ||
+          !freshStore.accounts.some((a) => a.id !== target.id && a.inPool !== false && !a.authExpired);
+        if (shouldMirrorLegacy) {
+          writeMinimaxOAuthStore(authPath, {
+            version: 1,
+            source: target.source || "agentic-patches",
+            region: resolveMinimaxRegion(target.region),
+            accessToken: target.accessToken,
+            refreshToken: target.refreshToken,
+            tokenType: "Bearer",
+            expiresAtMs: target.expiresAtMs,
+            scopes: target.scopes,
+            audience: target.audience,
+            subject: target.subject,
+            accountId: target.accountId,
+            email: target.email,
+            userName: target.userName,
+            updatedAtMs: target.updatedAtMs,
+          });
+        }
         if (typeof onTokensUpdated === "function") {
           try {
             onTokensUpdated({ id: target.id, email: target.email, expiresAtMs: target.expiresAtMs });
@@ -4420,7 +4667,6 @@ function createMinimaxLoginManager({
     const candidates = store.accounts.filter(
       (a) =>
         a &&
-        a.inPool !== false &&
         a.authMode === "oauth" &&
         !a.authExpired &&
         Boolean(a.refreshToken) &&
@@ -4475,7 +4721,7 @@ function createMinimaxLoginManager({
       const authExpired =
         Boolean(acct.authExpired) ||
         (cooling && acct.cooldownReason === "auth_expired") ||
-        (acct.authMode === "oauth" && !acct.accessToken && !acct.refreshToken);
+        !hasUsableAccountCreds(acct);
       if (cooling) {
         coolingCount += 1;
         if (acct.cooldownReason === "quota_exhausted") sawQuotaExhausted = true;
@@ -4502,19 +4748,24 @@ function createMinimaxLoginManager({
           ? MINIMAX_QUOTA_COOLDOWN_MS
           : DEFAULT_COOLDOWN_MS;
     const reason =
-      readyCount > 0
-        ? ""
-        : authExpiredCount > 0 && coolingCount === authExpiredCount && exhaustedCount === 0
-          ? "auth_expired"
-          : sawQuotaExhausted && !sawTpmLimit
-            ? "quota_exhausted"
-            : sawTpmLimit && !sawQuotaExhausted
-              ? "tpm_limit"
-              : coolingCount > 0
-                ? "rate_limit"
-                : exhaustedCount > 0
-                  ? "quota_exhausted"
-                  : "";
+      pooled.length === 0
+        ? "no_pooled_accounts"
+        : readyCount > 0
+          ? ""
+          : authExpiredCount === pooled.length ||
+              (authExpiredCount > 0 && coolingCount === authExpiredCount && exhaustedCount === 0)
+            ? "auth_expired"
+            : sawQuotaExhausted && !sawTpmLimit
+              ? "quota_exhausted"
+              : sawTpmLimit && !sawQuotaExhausted
+                ? "tpm_limit"
+                : coolingCount > 0
+                  ? "rate_limit"
+                  : exhaustedCount > 0
+                    ? "quota_exhausted"
+                    : authExpiredCount > 0
+                      ? "auth_expired"
+                      : "";
     return {
       totalPooled: pooled.length,
       readyCount,
@@ -4564,15 +4815,7 @@ function createMinimaxLoginManager({
           const refreshed = await refreshAccountIfNeeded(acct, store, true);
           if (refreshed) recovered.push(refreshed);
         } catch (err) {
-          const isExplicitAuthReject =
-            err?.code === "invalid_grant" ||
-            err?.code === "unauthorized_client" ||
-            err?.code === "invalid_token" ||
-            err?.status === 400 ||
-            err?.statusCode === 400 ||
-            err?.status === 401 ||
-            err?.statusCode === 401;
-          if (isExplicitAuthReject) {
+          if (isExplicitOAuthAuthReject(err)) {
             markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, {
               reason: "auth_expired",
               errorCode: err?.code || "HTTP_401",
@@ -4614,30 +4857,26 @@ function createMinimaxLoginManager({
         const refreshed = await refreshAccountIfNeeded(acct, store);
         if (refreshed) {
           out.push(refreshed);
-        } else if (acct.authMode === "oauth" && Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs) {
+        } else if (
+          acct.authMode === "oauth" &&
+          ((!acct.accessToken && !acct.refreshToken) ||
+            (Number(acct.expiresAtMs) > 0 && Number(acct.expiresAtMs) <= nowMs))
+        ) {
           markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, {
             reason: "auth_expired",
             errorCode: "missing_refresh_token",
-            detail: "OAuth access token expired and no refresh token is stored",
+            detail: "OAuth credentials are missing or expired with no refresh token stored",
           });
         }
       } catch (err) {
-        const isInvalidGrant =
-          err?.code === "invalid_grant" ||
-          err?.code === "unauthorized_client" ||
-          err?.code === "invalid_token" ||
-          err?.status === 400 ||
-          err?.statusCode === 400 ||
-          err?.status === 401 ||
-          err?.statusCode === 401;
-        if (isInvalidGrant) {
+        if (isExplicitOAuthAuthReject(err)) {
           markAccountCooldown(acct.id, MINIMAX_AUTH_EXPIRED_COOLDOWN_MS, {
             reason: "auth_expired",
             errorCode: err?.code || "HTTP_401",
             detail: err?.message || "",
           });
         } else {
-          // Do not permanently poison an account as auth_expired on transient network/timeout/5xx errors.
+          // Do not permanently poison an account as auth_expired on transient network/timeout/5xx/400-transient errors.
           markAccountCooldown(acct.id, 15_000, {
             reason: "rate_limit",
             errorCode: err?.code || "oauth_refresh_transient",
@@ -5111,10 +5350,11 @@ function applyPersonaToGeminiBody(reqBody, persona) {
     }
   }
 
-  if (isKaliCoordinator(persona) && Array.isArray(target.tools) && target.tools.length > 0) {
+  const stripCoordinatorTools = Boolean(persona?.coordinatorOnly) || isKaliCoordinator(persona);
+  if (stripCoordinatorTools && Array.isArray(target.tools) && target.tools.length > 0) {
     target.tools = filterGeminiToolGroupsForCoordinator(target.tools, persona);
   }
-  if (isKaliCoordinator(persona)) {
+  if (stripCoordinatorTools) {
     if (target.toolConfig) {
       target.toolConfig = filterGeminiToolConfigForCoordinator(target.toolConfig, persona);
     }
@@ -6093,7 +6333,20 @@ function buildGeminiUsageMetadata(
 
 function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
   if (!state.toolBlocks) state.toolBlocks = new Map();
+  if (!Array.isArray(state.droppedCoordinatorToolNames)) state.droppedCoordinatorToolNames = [];
   if (!payload || typeof payload !== "object") return null;
+
+  const recordDropped = (count, names) => {
+    state.droppedCoordinatorToolCount = (state.droppedCoordinatorToolCount || 0) + count;
+    if (Array.isArray(names)) {
+      for (const n of names) {
+        if (n && !state.droppedCoordinatorToolNames.includes(n)) {
+          state.droppedCoordinatorToolNames.push(n);
+        }
+      }
+    }
+  };
+  const filterOpts = { suppressEmptyFallback: true, onDropped: recordDropped };
 
   const evType = eventType || payload.type || "";
 
@@ -6144,7 +6397,8 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
       let parts = [];
       if (res.emitText) parts.push({ text: res.emitText });
       for (const fc of res.toolCalls) parts.push({ functionCall: fc });
-      parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
+      parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly), filterOpts);
+      if (partsHaveVisibleOutput(parts)) state.emittedVisibleOutput = true;
       return parts.length > 0 ? makeGeminiSseFrame(parts, extraStart) : null;
     }
     return null;
@@ -6167,7 +6421,8 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
       let parts = [];
       if (res.emitText) parts.push({ text: res.emitText });
       for (const fc of res.toolCalls) parts.push({ functionCall: fc });
-      parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
+      parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly), filterOpts);
+      if (partsHaveVisibleOutput(parts)) state.emittedVisibleOutput = true;
       return parts.length > 0 ? makeGeminiSseFrame(parts, extraBase) : null;
     }
     if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
@@ -6193,9 +6448,10 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
       }
       const origName = state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tb.name) : tb.name;
       if (state.coordinatorOnly && !isCoordinatorToolAllowed(origName)) {
-        state.droppedCoordinatorToolCount = (state.droppedCoordinatorToolCount || 0) + 1;
+        recordDropped(1, [origName]);
         return null;
       }
+      state.emittedVisibleOutput = true;
       return makeGeminiSseFrame(
         [
           {
@@ -6213,7 +6469,8 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     let parts = [];
     if (flushed.emitText) parts.push({ text: flushed.emitText });
     for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
-    parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
+    parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly), filterOpts);
+    if (partsHaveVisibleOutput(parts)) state.emittedVisibleOutput = true;
     return parts.length > 0 ? makeGeminiSseFrame(parts, extraBase) : null;
   }
 
@@ -6250,20 +6507,17 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     let parts = [];
     if (flushed.emitText) parts.push({ text: flushed.emitText });
     for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
-    parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
-    if (parts.some((p) => p && !p.thought && typeof p.text === "string" && p.text.trim().length > 0)) {
+    parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly), filterOpts);
+    if (partsHaveVisibleOutput(parts)) {
       state.emittedVisibleOutput = true;
     }
-    if (parts.some((p) => p && (p.functionCall || p.function_call))) {
-      state.emittedVisibleOutput = true;
-    }
-    if (parts.length === 0) {
+    if (state.coordinatorOnly && state.droppedCoordinatorToolCount > 0 && !state.emittedVisibleOutput) {
       parts.push({
-        text:
-          state.coordinatorOnly && state.droppedCoordinatorToolCount > 0 && !state.emittedVisibleOutput
-            ? "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message."
-            : "",
+        text: buildCoordinatorToolFilterFallbackText(state.droppedCoordinatorToolNames),
       });
+      state.emittedVisibleOutput = true;
+    } else if (parts.length === 0) {
+      parts.push({ text: "" });
     }
     return makeGeminiSseFrame(parts, { finishReason, usageMetadata: usage, ...extraBase });
   }
@@ -6547,6 +6801,18 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
 
 function openAIChunkToGeminiSse(chunkObj, state = {}) {
   if (!state.toolCalls) state.toolCalls = new Map();
+  if (!Array.isArray(state.droppedCoordinatorToolNames)) state.droppedCoordinatorToolNames = [];
+  const recordDropped = (count, names) => {
+    state.droppedCoordinatorToolCount = (state.droppedCoordinatorToolCount || 0) + count;
+    if (Array.isArray(names)) {
+      for (const n of names) {
+        if (n && !state.droppedCoordinatorToolNames.includes(n)) {
+          state.droppedCoordinatorToolNames.push(n);
+        }
+      }
+    }
+  };
+  const filterOpts = { suppressEmptyFallback: true, onDropped: recordDropped };
   if (typeof chunkObj?.model === "string" && chunkObj.model.trim()) {
     state.modelVersion = normalizeMinimaxModelId(chunkObj.model.trim());
   }
@@ -6610,7 +6876,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
       }
       const origName = state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tc.name) : tc.name;
       if (state.coordinatorOnly && !isCoordinatorToolAllowed(origName)) {
-        state.droppedCoordinatorToolCount = (state.droppedCoordinatorToolCount || 0) + 1;
+        recordDropped(1, [origName]);
         continue;
       }
       parts.push({
@@ -6622,7 +6888,10 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
       });
     }
     state.toolCalls.clear();
-    const filteredFinishParts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
+    const filteredFinishParts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly), filterOpts);
+    if (partsHaveVisibleOutput(filteredFinishParts)) {
+      state.emittedVisibleOutput = true;
+    }
     const thinkTok = Number(chunkObj.usage?.completion_tokens_details?.reasoning_tokens) || 0;
     const usage = chunkObj.usage
       ? {
@@ -6643,17 +6912,15 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
       };
     }
     const finishReason = choice.finish_reason === "length" ? "MAX_TOKENS" : "STOP";
-    const finalParts =
-      filteredFinishParts.length > 0
-        ? filteredFinishParts
-        : [
-            {
-              text:
-                state.coordinatorOnly && state.droppedCoordinatorToolCount > 0 && !state.emittedVisibleOutput
-                  ? "[tool filter] Blocked tool call(s) were filtered out; no output text or allowed tool call remained. Delegate execution to a worker using invoke_subagent or send_message."
-                  : "",
-            },
-          ];
+    let finalParts = filteredFinishParts.slice();
+    if (state.coordinatorOnly && state.droppedCoordinatorToolCount > 0 && !state.emittedVisibleOutput) {
+      finalParts.push({
+        text: buildCoordinatorToolFilterFallbackText(state.droppedCoordinatorToolNames),
+      });
+      state.emittedVisibleOutput = true;
+    } else if (finalParts.length === 0) {
+      finalParts = [{ text: "" }];
+    }
     return makeGeminiSseFrame(finalParts, {
       finishReason,
       usageMetadata: usage,
@@ -6661,7 +6928,10 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
     });
   }
 
-  const filteredParts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
+  const filteredParts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly), filterOpts);
+  if (partsHaveVisibleOutput(filteredParts)) {
+    state.emittedVisibleOutput = true;
+  }
   if (filteredParts.length === 0) return null;
   return makeGeminiSseFrame(filteredParts, extraBase);
 }
@@ -7262,6 +7532,10 @@ async function handleMinimaxProxyRequest({
   enableWafStageCache = fetchImpl === fetch,
   onDebugError = null,
   attempt = 1,
+  requestTimeoutMs = 90_000,
+  streamIdleTimeoutMs = 120_000,
+  maxTransientRetries = 1,
+  transientRetryDelayMs = 250,
 }) {
   const emitDebugError = (info) => {
     if (typeof onDebugError !== "function") return null;
@@ -7330,7 +7604,7 @@ async function handleMinimaxProxyRequest({
     });
     toolCompat.applyAnthropicPromptCaching(upstreamBody);
     headers = profile.headers;
-  } else if (apiKey) {
+  } else if (authMode !== "oauth" && apiKey) {
     protocol = "openai";
     const base = String(apiBaseUrl || endpoints.apiBaseUrl).replace(/\/+$/, "");
     const profile = toolCompat.getWireProfile("minimax-code", {
@@ -7358,13 +7632,22 @@ async function handleMinimaxProxyRequest({
     });
     headers = profile.headers;
   } else {
-    res.writeHead(401, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        error: "MiniMax account is not signed in. Sign in with MiniMax in Settings -> Accounts.",
-      })
-    );
-    return { statusCode: 401 };
+    const errMsg =
+      authMode === "oauth"
+        ? "MiniMax OAuth account is missing an access token. Re-authenticate in Settings -> Accounts."
+        : "MiniMax account is not signed in. Sign in with MiniMax in Settings -> Accounts.";
+    const skip401 = Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(401);
+    if (!skip401 && !res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: errMsg, errorKind: "auth_error", errorCode: "missing_access_token" }));
+    }
+    return {
+      statusCode: 401,
+      retryable: true,
+      errorKind: "auth_error",
+      errorCode: "missing_access_token",
+      error: errMsg,
+    };
   }
 
   const abortController = typeof AbortController === "function" ? new AbortController() : null;
@@ -7386,6 +7669,53 @@ async function handleMinimaxProxyRequest({
     else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
+  const fetchWithTtfbTimeout = async (url, fetchOpts, timeoutMs) => {
+    const useTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof AbortController === "function";
+    if (!useTimeout) {
+      if (abortController) fetchOpts.signal = abortController.signal;
+      return fetchImpl(url, fetchOpts);
+    }
+    const localAc = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => {
+      try {
+        localAc.abort();
+      } catch {}
+    };
+    if (abortController) {
+      if (abortController.signal.aborted) {
+        onParentAbort();
+      } else {
+        abortController.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const timeoutErr = new Error(`MiniMax upstream TTFB timeout (${timeoutMs}ms)`);
+      timeoutErr.name = "TimeoutError";
+      timeoutErr.code = "UND_ERR_HEADERS_TIMEOUT";
+      try {
+        localAc.abort(timeoutErr);
+      } catch {}
+    }, timeoutMs);
+    try {
+      return await fetchImpl(url, { ...fetchOpts, signal: localAc.signal });
+    } catch (err) {
+      if (timedOut) {
+        const timeoutErr = new Error(`MiniMax upstream TTFB timeout (${timeoutMs}ms)`);
+        timeoutErr.name = "TimeoutError";
+        timeoutErr.code = "UND_ERR_HEADERS_TIMEOUT";
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (abortController) {
+        abortController.signal.removeEventListener("abort", onParentAbort);
+      }
+    }
+  };
+
   let upstreamResp;
   const wafCacheKey = enableWafStageCache
     ? getWafSessionCacheKey({ conversationId, modelId: resolvedModelId, upstreamBody })
@@ -7400,22 +7730,85 @@ async function handleMinimaxProxyRequest({
   const useGzipInitial =
     protocol === "anthropic" && (forceGzip || (fetchImpl === fetch && rawBodyStr.length >= 4096));
   const initialEncoded = encodeMinimaxRequestBody(rawBodyStr, headers, { useGzip: useGzipInitial });
-  try {
-    const fetchOpts = {
-      method: "POST",
-      headers: initialEncoded.headers,
-      body: initialEncoded.body,
-    };
-    if (abortController) fetchOpts.signal = abortController.signal;
-    upstreamResp = await fetchImpl(upstreamUrl, fetchOpts);
-  } catch (err) {
+  const maxRetries = Math.max(0, Math.min(2, Number(maxTransientRetries) || 0));
+  let lastFetchErr = null;
+  for (let tryIdx = 0; tryIdx <= maxRetries; tryIdx += 1) {
+    const isRetry = tryIdx > 0;
+    const reqEncoded = isRetry
+      ? encodeMinimaxRequestBody(
+          rawBodyStr,
+          {
+            ...headers,
+            ...(protocol === "anthropic" ? { "X-Mavis-Session-Id": crypto.randomBytes(8).toString("hex") } : {}),
+            Connection: "close",
+          },
+          { useGzip: false }
+        )
+      : initialEncoded;
+    try {
+      upstreamResp = await fetchWithTtfbTimeout(
+        upstreamUrl,
+        {
+          method: "POST",
+          headers: reqEncoded.headers,
+          body: reqEncoded.body,
+        },
+        requestTimeoutMs
+      );
+      lastFetchErr = null;
+      const st = Number(upstreamResp?.status || 0);
+      const isTransient5xx = st === 502 || st === 503 || st === 504 || st === 529;
+      if (isTransient5xx && tryIdx < maxRetries && !clientAborted) {
+        try {
+          await upstreamResp.text().catch(() => "");
+        } catch {}
+        emitDebugError({
+          statusCode: st,
+          code: `MINIMAX_TRANSIENT_${st}_RETRY`,
+          error: `MiniMax upstream returned transient HTTP ${st}; retrying uncompressed (${tryIdx + 1}/${maxRetries})`,
+          detail: "",
+          phase: "retry",
+          attempt,
+          retryable: true,
+        });
+        if (transientRetryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, transientRetryDelayMs));
+        }
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastFetchErr = err;
+      if (!clientAborted && isTransientMinimaxTransportError(err) && tryIdx < maxRetries) {
+        emitDebugError({
+          statusCode: err?.name === "TimeoutError" ? 504 : 502,
+          code: err?.code || err?.name || "MINIMAX_NETWORK_RETRY",
+          error: `MiniMax upstream transient transport error; retrying uncompressed (${tryIdx + 1}/${maxRetries})`,
+          detail: String(err?.message || err),
+          phase: "retry",
+          attempt,
+          retryable: true,
+        });
+        if (transientRetryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, transientRetryDelayMs));
+        }
+        continue;
+      }
+      break;
+    }
+  }
+  const handleNetworkError = (err, prefix = "MiniMax upstream network error") => {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    const errMsg = `MiniMax upstream network error: ${String(err?.message || err)}`;
-    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+    const isTimeout = err?.name === "TimeoutError" || String(err?.code || "").includes("TIMEOUT");
+    const netStatus = isTimeout ? 504 : 502;
+    const classified = classifyMinimaxError(0, "", err);
+    const errMsg = `${prefix}: ${String(err?.message || err)}`;
+    const skipList = Array.isArray(skipWriteOnStatus) ? skipWriteOnStatus : [];
+    if (!skipList.includes(netStatus) && !skipList.includes(502)) {
       const ev = emitDebugError({
-        statusCode: 502,
-        code: err?.code || "MINIMAX_NETWORK_ERROR",
+        statusCode: netStatus,
+        code: err?.code || (isTimeout ? "MINIMAX_TIMEOUT" : "MINIMAX_NETWORK_ERROR"),
         error: errMsg,
         detail: String(err?.message || err),
         phase: "network",
@@ -7423,21 +7816,42 @@ async function handleMinimaxProxyRequest({
         retryable: true,
       });
       if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-        res.writeHead(502, {
+        res.writeHead(netStatus, {
           "Content-Type": "application/json",
           ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
         });
-        res.end(JSON.stringify({ error: errMsg }));
+        res.end(
+          JSON.stringify({
+            error: errMsg,
+            errorKind: classified.kind,
+            errorCode: classified.code,
+          })
+        );
       }
     }
-    return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
+    return {
+      statusCode: netStatus,
+      retryable: true,
+      networkError: true,
+      errorKind: classified.kind,
+      errorCode: classified.code,
+      error: errMsg,
+      detail: String(err?.message || err),
+    };
+  };
+
+  if (lastFetchErr) {
+    return handleNetworkError(lastFetchErr);
   }
+
+  const timedFetch = (u, o) => fetchWithTtfbTimeout(u, { ...o }, requestTimeoutMs);
+  const shouldWriteDiagDisk = Boolean(process.env.AGY_ACCOUNT_STATE_DIR) || fetchImpl === fetch;
 
   let lastErrText = "";
   let lastDiagSummary = null;
   if (!upstreamResp.ok) {
     const retried = await readAndRetryContextWindow({
-      fetchImpl,
+      fetchImpl: timedFetch,
       upstreamUrl,
       headers,
       upstreamBody,
@@ -7446,6 +7860,7 @@ async function handleMinimaxProxyRequest({
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
+      writeDiagDisk: shouldWriteDiagDisk,
       onRetry: (r) =>
         emitDebugError({
           statusCode: r.statusCode,
@@ -7458,6 +7873,9 @@ async function handleMinimaxProxyRequest({
           diag: { stage: r.stage, structuralSanitize: r.structuralSanitize },
         }),
     });
+    if (retried.retryNetworkError && !clientAborted) {
+      return handleNetworkError(retried.retryNetworkError, "MiniMax upstream network error during retry");
+    }
     upstreamResp = retried.upstreamResp;
     lastErrText = retried.lastErrText;
     lastDiagSummary = retried.diagSummary || null;
@@ -7498,13 +7916,15 @@ async function handleMinimaxProxyRequest({
     };
     const albRetryEncoded = encodeMinimaxRequestBody(rawBodyStr, albRetryHeaders, { useGzip: false });
     try {
-      const albRetryOpts = {
-        method: "POST",
-        headers: albRetryEncoded.headers,
-        body: albRetryEncoded.body,
-      };
-      if (abortController) albRetryOpts.signal = abortController.signal;
-      upstreamResp = await fetchImpl(upstreamUrl, albRetryOpts);
+      upstreamResp = await fetchWithTtfbTimeout(
+        upstreamUrl,
+        {
+          method: "POST",
+          headers: albRetryEncoded.headers,
+          body: albRetryEncoded.body,
+        },
+        requestTimeoutMs
+      );
       if (!upstreamResp.ok) {
         try {
           lastErrText = await upstreamResp.text();
@@ -7516,28 +7936,7 @@ async function handleMinimaxProxyRequest({
         console.warn(`[MiniMax ALB 400] recovered model=${resolvedModelId} account=${accountId || "?"}`);
       }
     } catch (err) {
-      cleanupListeners();
-      if (clientAborted) return { statusCode: 499, aborted: true };
-      const errMsg = `MiniMax upstream network error: ${String(err?.message || err)}`;
-      if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
-        const ev = emitDebugError({
-          statusCode: 502,
-          code: err?.code || "MINIMAX_NETWORK_ERROR",
-          error: errMsg,
-          detail: String(err?.message || err),
-          phase: "network",
-          attempt,
-          retryable: true,
-        });
-        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-          res.writeHead(502, {
-            "Content-Type": "application/json",
-            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
-          });
-          res.end(JSON.stringify({ error: errMsg }));
-        }
-      }
-      return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
+      return handleNetworkError(err, "MiniMax upstream network error");
     }
   }
 
@@ -7594,16 +7993,18 @@ async function handleMinimaxProxyRequest({
       const retryEncoded = encodeMinimaxRequestBody(retryBodyStr, retryHeaders, {
         useGzip: useGzipRetry,
       });
-      const wafRetryOpts = {
-        method: "POST",
-        headers: retryEncoded.headers,
-        body: retryEncoded.body,
-      };
-      if (abortController) wafRetryOpts.signal = abortController.signal;
-      let resp = await fetchImpl(upstreamUrl, wafRetryOpts);
+      let resp = await fetchWithTtfbTimeout(
+        upstreamUrl,
+        {
+          method: "POST",
+          headers: retryEncoded.headers,
+          body: retryEncoded.body,
+        },
+        requestTimeoutMs
+      );
       if (!resp.ok) {
         const retriedAfterWaf = await readAndRetryContextWindow({
-          fetchImpl,
+          fetchImpl: timedFetch,
           upstreamUrl,
           headers: retryHeaders,
           upstreamBody: woundBody,
@@ -7612,6 +8013,7 @@ async function handleMinimaxProxyRequest({
           abortController,
           isClientAborted: () => clientAborted,
           initialResp: resp,
+          writeDiagDisk: shouldWriteDiagDisk,
         });
         resp = retriedAfterWaf.upstreamResp;
         lastErrText = retriedAfterWaf.lastErrText;
@@ -7657,28 +8059,7 @@ async function handleMinimaxProxyRequest({
         }
       }
     } catch (err) {
-      cleanupListeners();
-      if (clientAborted) return { statusCode: 499, aborted: true };
-      const errMsg = `MiniMax upstream network error: ${String(err?.message || err)}`;
-      if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
-        const ev = emitDebugError({
-          statusCode: 502,
-          code: err?.code || "MINIMAX_NETWORK_ERROR",
-          error: errMsg,
-          detail: String(err?.message || err),
-          phase: "network",
-          attempt,
-          retryable: true,
-        });
-        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-          res.writeHead(502, {
-            "Content-Type": "application/json",
-            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
-          });
-          res.end(JSON.stringify({ error: errMsg }));
-        }
-      }
-      return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
+      return handleNetworkError(err, "MiniMax upstream network error");
     }
   }
 
@@ -7686,18 +8067,18 @@ async function handleMinimaxProxyRequest({
     const errText = lastErrText;
     const wafBlocked = isAliyunWaf405(upstreamResp.status, errText);
     const transientAlb400 = isTransientEdgeHtml400(upstreamResp.status, errText);
+    const classified = classifyMinimaxError(upstreamResp.status, errText);
+    const retryAfterHeader =
+      typeof upstreamResp.headers?.get === "function" ? upstreamResp.headers.get("retry-after") : "";
+    const parsedHeaderMs = parseRetryAfterMs(retryAfterHeader);
+    const retryAfterMs =
+      parsedHeaderMs !== undefined
+        ? parsedHeaderMs
+        : classified.defaultCooldownMs > 0
+          ? classified.defaultCooldownMs
+          : undefined;
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
-      const retryAfterHeader =
-        typeof upstreamResp.headers?.get === "function" ? upstreamResp.headers.get("retry-after") : "";
-      const classified = classifyMinimaxError(upstreamResp.status, errText);
-      const parsedHeaderMs = parseRetryAfterMs(retryAfterHeader);
-      const retryAfterMs =
-        parsedHeaderMs !== undefined
-          ? parsedHeaderMs
-          : classified.defaultCooldownMs > 0
-            ? classified.defaultCooldownMs
-            : undefined;
       return {
         statusCode: upstreamResp.status,
         retryable: true,
@@ -7705,6 +8086,7 @@ async function handleMinimaxProxyRequest({
         errorKind: classified.kind,
         errorCode: classified.code,
         ...(wafBlocked ? { wafBlocked: true } : {}),
+        ...(transientAlb400 ? { transientAlb400: true } : {}),
         error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
         detail: wafBlocked
           ? "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model."
@@ -7720,7 +8102,7 @@ async function handleMinimaxProxyRequest({
         detail: errText.slice(0, 600),
         phase: "fatal",
         attempt,
-        retryable: false,
+        retryable: true,
         diag: { upstreamStatus: 405, wafBlocked: true },
       });
       if (!res.writableEnded && !res.destroyed) {
@@ -7733,10 +8115,21 @@ async function handleMinimaxProxyRequest({
             error: errMsg,
             wafBlocked: true,
             upstreamStatus: 405,
+            errorKind: classified.kind,
+            errorCode: classified.code,
           })
         );
       }
-      return { statusCode: 503, wafBlocked: true, upstreamStatus: 405, error: errMsg, detail: errText.slice(0, 600) };
+      return {
+        statusCode: 503,
+        retryable: true,
+        wafBlocked: true,
+        upstreamStatus: 405,
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        error: errMsg,
+        detail: errText.slice(0, 600),
+      };
     }
     if (transientAlb400) {
       const errMsg = "MiniMax upstream ALB returned transient HTTP 400 HTML. Retry.";
@@ -7747,7 +8140,7 @@ async function handleMinimaxProxyRequest({
         detail: errText.slice(0, 600),
         phase: "fatal",
         attempt,
-        retryable: false,
+        retryable: true,
         diag: { upstreamStatus: 400, transientAlb400: true },
       });
       if (!res.writableEnded && !res.destroyed) {
@@ -7760,21 +8153,32 @@ async function handleMinimaxProxyRequest({
             error: errMsg,
             upstreamStatus: 400,
             transientAlb400: true,
+            errorKind: classified.kind,
+            errorCode: classified.code,
           })
         );
       }
-      return { statusCode: 503, transientAlb400: true, upstreamStatus: 400, error: errMsg, detail: errText.slice(0, 600) };
+      return {
+        statusCode: 503,
+        retryable: true,
+        transientAlb400: true,
+        upstreamStatus: 400,
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        error: errMsg,
+        detail: errText.slice(0, 600),
+      };
     }
     const status = upstreamResp.status || 502;
     const errMsg = `MiniMax upstream returned HTTP ${upstreamResp.status}`;
     const ev = emitDebugError({
       statusCode: status,
-      code: `HTTP_${status}`,
+      code: classified.code ? `HTTP_${status}_${classified.code}` : `HTTP_${status}`,
       error: errMsg,
       detail: errText.slice(0, 600),
       phase: "fatal",
       attempt,
-      retryable: false,
+      retryable: Boolean(classified.retryable),
       diag: lastDiagSummary || null,
     });
     if (!res.writableEnded && !res.destroyed) {
@@ -7786,11 +8190,22 @@ async function handleMinimaxProxyRequest({
         JSON.stringify({
           error: errMsg,
           detail: errText.slice(0, 600),
+          ...(classified.kind && classified.kind !== "other" ? { errorKind: classified.kind } : {}),
+          ...(classified.code ? { errorCode: classified.code } : {}),
           ...(lastDiagSummary ? { diag: lastDiagSummary } : {}),
         })
       );
     }
-    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600), diag: lastDiagSummary };
+    return {
+      statusCode: status,
+      retryable: Boolean(classified.retryable),
+      retryAfterMs,
+      errorKind: classified.kind,
+      errorCode: classified.code,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      diag: lastDiagSummary,
+    };
   }
 
   const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
@@ -7868,6 +8283,7 @@ async function handleMinimaxProxyRequest({
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
+  let wroteAnyData = false;
 
   const handleSseLine = (line) => {
     if (clientAborted || res.destroyed || res.writableEnded) return;
@@ -7893,7 +8309,31 @@ async function handleMinimaxProxyRequest({
       protocol === "anthropic"
         ? anthropicSseEventToGeminiChunk(currentEvent, payload, state)
         : openAIChunkToGeminiSse(payload, state);
-    if (frame && !res.destroyed && !res.writableEnded) res.write(frame);
+    if (frame && !res.destroyed && !res.writableEnded) {
+      wroteAnyData = true;
+      res.write(frame);
+    }
+  };
+
+  const readChunkWithIdleTimeout = async (reader, idleMs) => {
+    const useIdle = Number.isFinite(idleMs) && idleMs > 0;
+    if (!useIdle) return reader.read();
+    let timer = null;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const timeoutErr = new Error(`MiniMax stream idle timeout (${idleMs}ms)`);
+            timeoutErr.name = "TimeoutError";
+            timeoutErr.code = "UND_ERR_BODY_TIMEOUT";
+            reject(timeoutErr);
+          }, idleMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   };
 
   try {
@@ -7901,7 +8341,7 @@ async function handleMinimaxProxyRequest({
       const reader = upstreamResp.body.getReader();
       try {
         while (!clientAborted) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readChunkWithIdleTimeout(reader, streamIdleTimeoutMs);
           if (done || clientAborted) break;
           buffer += decoder.decode(value, { stream: true });
           let nlIdx;
@@ -7918,6 +8358,9 @@ async function handleMinimaxProxyRequest({
       } catch (err) {
         if (!clientAborted) {
           state.streamError = String(err?.message || err);
+          if (err?.name === "TimeoutError" || String(err?.code || "").includes("TIMEOUT")) {
+            await reader.cancel().catch(() => {});
+          }
         }
       } finally {
         reader.releaseLock();
@@ -7937,7 +8380,7 @@ async function handleMinimaxProxyRequest({
         detail: String(state.streamError),
         phase: "stream",
         attempt,
-        retryable: false,
+        retryable: !wroteAnyData,
       });
     }
     if (state.usage && usageLogPath !== null) {
@@ -7963,6 +8406,7 @@ async function handleMinimaxProxyRequest({
     statusCode: state.streamError ? 500 : clientAborted ? 499 : 200,
     aborted: clientAborted,
     streamError: state.streamError || null,
+    wroteAnyData,
     usage: state.usage || null,
     modelVersion: state.modelVersion || resolvedModelId,
   };
@@ -11895,10 +12339,11 @@ async function handleAiStudioProxyRequest({
       }
     }
   }
-  if (isKaliCoordinator(persona) && Array.isArray(payload.tools)) {
+  const stripCoordinatorTools = Boolean(persona?.coordinatorOnly) || isKaliCoordinator(persona);
+  if (stripCoordinatorTools && Array.isArray(payload.tools)) {
     payload.tools = filterGeminiToolGroupsForCoordinator(payload.tools, persona);
   }
-  if (isKaliCoordinator(persona)) {
+  if (stripCoordinatorTools) {
     if (payload.toolConfig) {
       payload.toolConfig = filterGeminiToolConfigForCoordinator(payload.toolConfig, persona);
     }
@@ -12281,6 +12726,45 @@ async function handleAiStudioProxyRequest({
   let buffer = "";
   let streamError = null;
   let latestUsage = null;
+  let streamEmittedVisibleOutput = false;
+  let streamDroppedToolCount = 0;
+  const streamDroppedToolNames = [];
+  const filterStreamCandidateParts = (candidates) => {
+    if (!coordinatorOnly || !Array.isArray(candidates)) return;
+    for (const cand of candidates) {
+      if (!cand || typeof cand !== "object") continue;
+      if (Array.isArray(cand.content?.parts)) {
+        cand.content.parts = filterOutgoingPartsForCoordinator(cand.content.parts, true, {
+          suppressEmptyFallback: true,
+          onDropped: (count, names) => {
+            streamDroppedToolCount += count;
+            if (Array.isArray(names)) {
+              for (const name of names) {
+                if (name && !streamDroppedToolNames.includes(name)) {
+                  streamDroppedToolNames.push(name);
+                }
+              }
+            }
+          },
+        });
+        if (partsHaveVisibleOutput(cand.content.parts)) {
+          streamEmittedVisibleOutput = true;
+        }
+      }
+      if (cand.finishReason && streamDroppedToolCount > 0 && !streamEmittedVisibleOutput) {
+        if (!cand.content || typeof cand.content !== "object") {
+          cand.content = { role: "model", parts: [] };
+        }
+        if (!Array.isArray(cand.content.parts)) {
+          cand.content.parts = [];
+        }
+        cand.content.parts = cand.content.parts.concat([
+          { text: buildCoordinatorToolFilterFallbackText(streamDroppedToolNames) },
+        ]);
+        streamEmittedVisibleOutput = true;
+      }
+    }
+  };
   const handleSseLine = (line) => {
     if (clientAborted || res.destroyed || res.writableEnded) return;
     const trimmed = line.replace(/\r$/, "");
@@ -12298,7 +12782,7 @@ async function handleAiStudioProxyRequest({
     }
     const chunkUsage = extractUsageMetadata(wrapped);
     if (chunkUsage) latestUsage = chunkUsage;
-    filterCandidateParts(wrapped.response?.candidates);
+    filterStreamCandidateParts(wrapped.response?.candidates);
     normalizeCandidateToolCalls(wrapped.response?.candidates);
     res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
   };
@@ -13536,7 +14020,11 @@ module.exports = {
   parseRetryAfterMs,
   MINIMAX_TPM_COOLDOWN_MS,
   MINIMAX_QUOTA_COOLDOWN_MS,
+  MINIMAX_SERVER_ERROR_COOLDOWN_MS,
+  isTransientMinimaxTransportError,
+  isRetryableMinimaxStatus,
   classifyMinimaxError,
+  writeMinimax2013Diagnostic,
   isQuotaExhausted,
   THINKING_LEVELS,
   normalizeThinkingLevel,

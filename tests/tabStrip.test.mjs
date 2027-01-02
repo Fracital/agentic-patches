@@ -3184,7 +3184,7 @@ test("syncRightClusterClearance sets --agy-right-cluster-w, stamps colliding hea
 
   env.api.syncRightClusterClearance(shell);
 
-  assert.equal(env.document.documentElement.style.getPropertyValue("--agy-right-cluster-w"), "60px");
+  assert.equal(env.document.documentElement.style.getPropertyValue("--agy-right-cluster-w"), "56px");
   assert.equal(collidingHeader.getAttribute("data-agy-right-cluster-clear"), "1");
   assert.equal(safeHeader.getAttribute("data-agy-right-cluster-clear"), null);
 

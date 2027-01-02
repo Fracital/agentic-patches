@@ -331,3 +331,93 @@ test("onTokensUpdated fires after refresh and refreshExpiringAccounts rotates to
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("refreshExpiringAccounts also refreshes unpooled (inPool: false) OAuth accounts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-unpooled-refresh-"));
+  const fakeNow = 1_800_000_000_000;
+  try {
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: path.join(dir, "minimax-auth.json"),
+      accountsPath: path.join(dir, "minimax-accounts.json"),
+      now: () => fakeNow,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: "tok-backup-fresh",
+          refresh_token: "ref-backup-fresh",
+          token_type: "Bearer",
+          expires_in: 43200,
+        }),
+      }),
+    });
+    const backup = mgr.addOrUpdateAccount({
+      email: "backup@example.com",
+      label: "backup@example.com",
+      accessToken: "tok-backup-old",
+      refreshToken: "ref-backup-old",
+      expiresAtMs: fakeNow + 30 * 60_000,
+      inPool: false,
+    });
+
+    const results = await mgr.refreshExpiringAccounts("en", 4 * 60 * 60_000);
+    assert.deepEqual(
+      results.map((r) => ({ id: r.id, ok: r.ok })),
+      [{ id: backup.id, ok: true }]
+    );
+    const exported = mgr.exportAccountsBundle();
+    const after = exported.accounts.find((a) => a.id === backup.id);
+    assert.equal(after.inPool, false);
+    assert.equal(after.accessToken, "tok-backup-fresh");
+    assert.equal(after.refreshToken, "ref-backup-fresh");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("refreshAccountIfNeeded recovers when another host rotated single-use refresh token on disk mid-flight", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-midflight-rotate-"));
+  const fakeNow = 1_800_000_000_000;
+  const accountsPath = path.join(dir, "minimax-accounts.json");
+  let fetchCalls = 0;
+  try {
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: path.join(dir, "minimax-auth.json"),
+      accountsPath,
+      now: () => fakeNow,
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        // Simulate another host writing a newly rotated token while our refresh call is in flight.
+        const store = JSON.parse(fs.readFileSync(accountsPath, "utf8"));
+        store.accounts[0].accessToken = "tok-remote-host";
+        store.accounts[0].refreshToken = "ref-remote-host";
+        store.accounts[0].expiresAtMs = fakeNow + 12 * 3_600_000;
+        store.accounts[0].authExpired = false;
+        fs.writeFileSync(accountsPath, JSON.stringify(store, null, 2));
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: "invalid_grant", error_description: "refresh token already used" }),
+        };
+      },
+    });
+    const acct = mgr.addOrUpdateAccount({
+      email: "shared@example.com",
+      label: "shared@example.com",
+      accessToken: "tok-old",
+      refreshToken: "ref-old",
+      expiresAtMs: fakeNow + 10 * 60_000,
+      inPool: true,
+    });
+
+    const recovered = await mgr.forceRefreshAccount(acct.id);
+    assert.equal(fetchCalls, 1);
+    assert.ok(recovered);
+    assert.equal(recovered.id, acct.id);
+    assert.equal(recovered.accessToken, "tok-remote-host");
+    assert.equal(recovered.refreshToken, "ref-remote-host");
+    assert.equal(recovered.authExpired, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

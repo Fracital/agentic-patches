@@ -607,26 +607,68 @@
   }
 
   function extractRowAgeText(row) {
-    if (!row || typeof row.querySelectorAll !== "function") return { ageText: "", updatedAt: 0 };
+    if (!row || typeof row.querySelectorAll !== "function") return { ageText: "", updatedAt: 0, ageEl: null };
     try {
       const timeEl = row.querySelector?.("time[datetime]");
       if (timeEl) {
         const dt = Date.parse(timeEl.getAttribute?.("datetime") || "");
         if (Number.isFinite(dt) && dt > 0) {
-          return { ageText: formatCompactAge(dt), updatedAt: dt };
+          return { ageText: formatCompactAge(dt), updatedAt: dt, ageEl: timeEl };
         }
       }
       const spans = row.querySelectorAll("span, time, small");
       for (let i = spans.length - 1; i >= 0; i -= 1) {
         const txt = String(spans[i]?.textContent || "").trim();
         if (/^(?:now|\d+[smhdw]|\d+mo)$/i.test(txt)) {
-          return { ageText: txt.toLowerCase(), updatedAt: 0 };
+          return { ageText: txt.toLowerCase(), updatedAt: 0, ageEl: spans[i] };
         }
       }
     } catch (_err) {
       // Ignore DOM scan errors in synthetic DOMs.
     }
-    return { ageText: "", updatedAt: 0 };
+    return { ageText: "", updatedAt: 0, ageEl: null };
+  }
+
+  function extractRowTitleExcluding(row, excludedEl) {
+    if (!row) return "";
+    if (!excludedEl) return String(row.textContent || "");
+    const parts = [];
+    const visit = (node) => {
+      if (!node || node === excludedEl) return;
+      if (node.nodeType === 3) {
+        parts.push(String(node.nodeValue ?? node.textContent ?? ""));
+        return;
+      }
+      const kids = node.childNodes;
+      if (kids && kids.length > 0) {
+        for (let i = 0; i < kids.length; i += 1) visit(kids[i]);
+        return;
+      }
+      const children = node.children;
+      if (children && children.length > 0) {
+        for (let i = 0; i < children.length; i += 1) visit(children[i]);
+        return;
+      }
+      parts.push(String(node.textContent || ""));
+    };
+    visit(row);
+    const joined = parts.join("").replace(/\s+/g, " ").trim();
+    return joined || String(row.textContent || "");
+  }
+
+  function stripTrailingAgeFromTitle(title, ageText = "") {
+    const clean = String(title || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "";
+    const age = String(ageText || "").trim().toLowerCase();
+    if (!age || !/^(?:now|\d+[smhdw]|\d+mo)$/i.test(age)) return clean;
+    const escaped = age.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Require whitespace before "now" so titles like "snow" are never truncated.
+    const suffixRe =
+      age === "now"
+        ? new RegExp(`\\s+${escaped}$`, "i")
+        : new RegExp(`(?:\\s+|(?<=[^\\s\\d]))${escaped}$`, "i");
+    const stripped = clean.replace(suffixRe, "").trim();
+    return stripped || clean;
   }
 
   function createBrowserController() {
@@ -2000,7 +2042,7 @@
       let oRect = null;
       try {
         const candidates = document.querySelectorAll(
-          'div.absolute.right-0.top-0, [class*="absolute"][class*="right-0"][class*="top-0"]'
+          'div.absolute.right-0.top-0, [class*="absolute"][class*="right-0"][class*="top-0"], div.absolute.right-0'
         );
         for (const el of candidates) {
           if (!el || el.id === ROOT_ID) continue;
@@ -2032,7 +2074,12 @@
           ? shell.getBoundingClientRect()
           : null;
       const baseRight = sRect && sRect.right > 0 ? sRect.right : (typeof window.innerWidth === "number" ? window.innerWidth : oRect.right);
-      const clearance = Math.ceil(baseRight - oRect.left + 8);
+      const btnCount =
+        typeof overlay.querySelectorAll === "function"
+          ? overlay.querySelectorAll("button").length
+          : 0;
+      const minClearance = btnCount >= 2 ? btnCount * 32 + 12 : 0;
+      const clearance = Math.max(Math.ceil(baseRight - oRect.left + 4), minClearance);
       if (clearance > 0) {
         const val = `${clearance}px`;
         if (lastRightClusterW !== val) {
@@ -2099,6 +2146,18 @@
         }
       } catch (_err) {
         // Ignore selector errors in minimal synthetic DOMs.
+      }
+
+      /* Keep only outermost colliding containers so padding-right is never applied twice. */
+      for (const node of Array.from(colliding)) {
+        let cur = node.parentElement;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          if (colliding.has(cur)) {
+            colliding.delete(node);
+            break;
+          }
+          cur = cur.parentElement;
+        }
       }
 
       try {
@@ -2645,13 +2704,18 @@
         seen.add(id);
 
         const lsConv = lsById.get(id);
-        const rawTitle =
+        const rowAge = extractRowAgeText(row);
+        const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || knownPinnedTabs.get(id)?.updatedAt || 0);
+        const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
+        const attrTitle =
           (link && (link.getAttribute?.("aria-label") || link.getAttribute?.("title"))) ||
           row.getAttribute?.("aria-label") ||
           row.getAttribute?.("title") ||
-          row.textContent ||
           "";
-        const cleanedTitle = rawTitle.replace(/\s+/g, " ").trim();
+        // Exclude the age badge element before falling back to row.textContent so "lil xan" + "now" never glues into "lil xannow".
+        const rawTitle = attrTitle || extractRowTitleExcluding(row, rowAge.ageEl);
+        // Sidebar row.textContent can glue the age badge directly onto the title (e.g. "lil xan4m").
+        const cleanedTitle = stripTrailingAgeFromTitle(rawTitle, rowAge.ageText || ageText);
         let title = cleanedTitle;
         if (isRealTitle(cleanedTitle)) {
           if (cacheTabTitle(id, cleanedTitle)) cacheDirty = true;
@@ -2659,7 +2723,7 @@
           title = lsConv.title;
           if (cacheTabTitle(id, lsConv.title)) cacheDirty = true;
         } else {
-          title = titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`;
+          title = stripTrailingAgeFromTitle(titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`, ageText);
         }
         const isRunning = Boolean(
           lsConv?.running ||
@@ -2697,9 +2761,6 @@
               isInsidePinnedSidebarSection(row) ||
               knownPinnedTabs.has(id))
         );
-        const rowAge = extractRowAgeText(row);
-        const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || knownPinnedTabs.get(id)?.updatedAt || 0);
-        const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
         const folderPath = extractFolderHint(row) || lsConv?.projectId || "";
         tabs.push({
           id,
@@ -2737,20 +2798,22 @@
           if (!id || seen.has(id)) continue;
           seen.add(id);
 
+          const lsConv = lsById.get(id);
+          const known = knownPinnedTabs.get(id);
+          const rowAge = extractRowAgeText(el);
+          const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || known?.updatedAt || 0);
+          const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
           const rawTitle =
             el.getAttribute?.("title") ||
             el.getAttribute?.("aria-label") ||
-            el.textContent ||
-            "";
-          const cleanedTitle = rawTitle.replace(/\s+/g, " ").trim();
+            extractRowTitleExcluding(el, rowAge.ageEl);
+          const cleanedTitle = stripTrailingAgeFromTitle(rawTitle, rowAge.ageText || ageText);
           let title = cleanedTitle;
           if (isRealTitle(cleanedTitle)) {
             if (cacheTabTitle(id, cleanedTitle)) cacheDirty = true;
           } else {
-            title = titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`;
+            title = stripTrailingAgeFromTitle(titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`, ageText);
           }
-          const lsConv = lsById.get(id);
-          const known = knownPinnedTabs.get(id);
           const isRunning = Boolean(
             lsConv?.running ||
               el.getAttribute?.("data-running") === "true" ||
@@ -2786,9 +2849,6 @@
                 isInsidePinnedSidebarSection(el) ||
                 Boolean(known))
           );
-          const rowAge = extractRowAgeText(el);
-          const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || known?.updatedAt || 0);
-          const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
           const folderPath = extractFolderHint(el) || lsConv?.projectId || known?.folderPath || "";
           tabs.push({
             id,
@@ -4693,12 +4753,12 @@
       }
 
       const status = getTabStatusDescriptor(tab);
-      const nextTooltip = status.label ? `${tab.title || tab.id} (${status.label})` : tab.title || tab.id;
+      const displayTitle = stripTrailingAgeFromTitle(tab.title || tab.id, status.ageLabel);
+      const nextTooltip = status.label ? `${displayTitle} (${status.label})` : displayTitle;
       if (tabEl.title !== nextTooltip) tabEl.title = nextTooltip;
 
       if (titleEl && inlineRenameConvId !== tab.id) {
-        const nextTitleText = tab.title || tab.id;
-        if (titleEl.textContent !== nextTitleText) titleEl.textContent = nextTitleText;
+        if (titleEl.textContent !== displayTitle) titleEl.textContent = displayTitle;
       }
 
       if (!entry.pinned && entry.statusKind !== status.kind) {
@@ -4754,7 +4814,8 @@
       tabEl.dataset.splitPane = inSplitView ? "1" : "0";
       if (pinned) tabEl.dataset.pinned = "1";
       const status = getTabStatusDescriptor(tab);
-      tabEl.title = status.label ? `${tab.title || tab.id} (${status.label})` : tab.title || tab.id;
+      const displayTitle = stripTrailingAgeFromTitle(tab.title || tab.id, status.ageLabel);
+      tabEl.title = status.label ? `${displayTitle} (${status.label})` : displayTitle;
       if (tab.hasTasks) tabEl.dataset.hasTasks = "1";
 
       let titleEl = null;
@@ -4764,12 +4825,12 @@
       if (pinned) {
         const mono = document.createElement("span");
         mono.className = "agy-tab-monogram";
-        mono.textContent = getMonogram(tab.title || tab.id);
+        mono.textContent = getMonogram(displayTitle);
         tabEl.appendChild(mono);
       } else {
         titleEl = document.createElement("span");
         titleEl.className = "agy-tab-title";
-        titleEl.textContent = tab.title || tab.id;
+        titleEl.textContent = displayTitle;
         tabEl.appendChild(titleEl);
         statusEl = createTabStatusElement(status);
         if (statusEl) tabEl.appendChild(statusEl);
@@ -5352,8 +5413,18 @@
         updateScrollIndicators();
       }, { passive: true });
 
+      const scrollFadeLeftEl = document.createElement("div");
+      scrollFadeLeftEl.className = "agy-tabstrip-scroll-fade agy-tabstrip-scroll-fade--left";
+      scrollFadeLeftEl.setAttribute("aria-hidden", "true");
+
+      const scrollFadeRightEl = document.createElement("div");
+      scrollFadeRightEl.className = "agy-tabstrip-scroll-fade agy-tabstrip-scroll-fade--right";
+      scrollFadeRightEl.setAttribute("aria-hidden", "true");
+
       viewportEl.appendChild(scrollLeftBtn);
       viewportEl.appendChild(tabsTrack);
+      viewportEl.appendChild(scrollFadeLeftEl);
+      viewportEl.appendChild(scrollFadeRightEl);
       viewportEl.appendChild(scrollRightBtn);
       viewportEl.appendChild(newBtn);
 
@@ -7758,10 +7829,166 @@
     formatCompactAge,
   };
 
+  function installDarkmatterWordmarkLogo() {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    try {
+      if (window.__dmWordmarkLogoObserver && typeof window.__dmWordmarkLogoObserver.disconnect === "function") {
+        window.__dmWordmarkLogoObserver.disconnect();
+      }
+    } catch {}
+
+    const LOGO_SRC = "/brand/svg/darkmatter-logo.svg";
+    let applying = false;
+    let scheduled = false;
+
+    function isChevronTriggerNode(node) {
+      if (!node || node.nodeType !== 1) return false;
+      if (node.getAttribute?.("data-dm-logo-img") === "1") return false;
+      if (node.getAttribute?.("data-dm-logo-chevron") === "1") return true;
+      const ariaPopup = node.getAttribute?.("aria-haspopup") || "";
+      if (ariaPopup === "menu" || ariaPopup === "listbox" || ariaPopup === "true") return true;
+      const meta = [
+        typeof node.className === "string" ? node.className : (node.getAttribute?.("class") || ""),
+        node.getAttribute?.("aria-label") || "",
+        node.getAttribute?.("title") || "",
+        node.getAttribute?.("data-testid") || "",
+      ].join(" ");
+      if (/\b(?:chevron|caret|dropdown|menu-trigger)\b/i.test(meta)) return true;
+      const tag = node.tagName ? node.tagName.toUpperCase() : "";
+      if (tag === "SVG") {
+        const useEl = node.querySelector?.("use");
+        const href = useEl?.getAttribute?.("href") || useEl?.getAttribute?.("xlink:href") || "";
+        if (/#csg-icon-77\b/.test(href)) return true;
+      }
+      return false;
+    }
+
+    function isWordmarkAlreadyPatched(el) {
+      if (!el || el.getAttribute("data-dm-logo") !== "1") return false;
+      const children = el.childNodes;
+      if (!children || children.length < 1) return false;
+      let hasLogoImg = false;
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i];
+        if (!child) continue;
+        if (child.nodeType === 3) {
+          if (child.nodeValue && child.nodeValue.trim()) return false;
+          continue;
+        }
+        if (child.nodeType !== 1) return false;
+        const tag = child.tagName ? child.tagName.toUpperCase() : "";
+        if (
+          !hasLogoImg &&
+          tag === "IMG" &&
+          child.getAttribute("data-dm-logo-img") === "1" &&
+          child.getAttribute("src") === LOGO_SRC
+        ) {
+          hasLogoImg = true;
+          continue;
+        }
+        if (child.getAttribute("data-dm-logo-chevron") === "1") {
+          continue;
+        }
+        return false;
+      }
+      return hasLogoImg;
+    }
+
+    function applyWordmarkLogo() {
+      if (applying) return;
+      applying = true;
+      try {
+        const nodes = document.querySelectorAll('[data-testid="sidebar-header-wordmark"]');
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i];
+          if (!el) continue;
+          if (el.parentElement && el.parentElement.getAttribute("data-dm-logo-wrap") !== "1") {
+            el.parentElement.setAttribute("data-dm-logo-wrap", "1");
+          }
+          if (isWordmarkAlreadyPatched(el)) continue;
+
+          const preservedChevrons = [];
+          const existing = el.childNodes;
+          for (let j = 0; j < existing.length; j += 1) {
+            const child = existing[j];
+            if (isChevronTriggerNode(child)) {
+              child.setAttribute?.("data-dm-logo-chevron", "1");
+              preservedChevrons.push(child);
+            }
+          }
+
+          while (el.firstChild) {
+            el.removeChild(el.firstChild);
+          }
+          const img = document.createElement("img");
+          img.setAttribute("src", LOGO_SRC);
+          img.setAttribute("width", "22");
+          img.setAttribute("height", "22");
+          img.setAttribute("alt", "Darkmatter");
+          img.setAttribute("data-dm-logo-img", "1");
+          img.setAttribute(
+            "style",
+            "display:block;width:22px;height:22px;flex-shrink:0;"
+          );
+          el.appendChild(img);
+          for (let j = 0; j < preservedChevrons.length; j += 1) {
+            el.appendChild(preservedChevrons[j]);
+          }
+          el.setAttribute("data-dm-logo", "1");
+          if (el.getAttribute("aria-label") !== "Darkmatter") {
+            el.setAttribute("aria-label", "Darkmatter");
+          }
+          if (el.style) {
+            el.style.display = "inline-flex";
+            el.style.alignItems = "center";
+            el.style.justifyContent = "center";
+            el.style.lineHeight = "0";
+            if (preservedChevrons.length > 0) {
+              el.style.gap = "2px";
+            }
+          }
+        }
+      } catch {}
+      applying = false;
+    }
+
+    function scheduleApply() {
+      if (applying || scheduled) return;
+      scheduled = true;
+      const run = () => {
+        scheduled = false;
+        applyWordmarkLogo();
+      };
+      if (typeof queueMicrotask === "function") {
+        queueMicrotask(run);
+      } else {
+        setTimeout(run, 0);
+      }
+    }
+
+    applyWordmarkLogo();
+    if (document.readyState === "loading" && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", applyWordmarkLogo, { once: true });
+    }
+    if (typeof MutationObserver === "function") {
+      try {
+        const obs = new MutationObserver(() => {
+          scheduleApply();
+        });
+        const root = document.documentElement || document.body;
+        if (root) {
+          obs.observe(root, { childList: true, subtree: true, characterData: true });
+        }
+        window.__dmWordmarkLogoObserver = obs;
+      } catch {}
+    }
+  }
+
   if (typeof window !== "undefined") {
     try { window.__agyTabStrip?.destroy?.({ preserveLayout: true }); } catch {}
     window.__agyTabStripGeneration = (Number(window.__agyTabStripGeneration) || 0) + 1;
     window.__agyTabStrip = createBrowserController();
+    installDarkmatterWordmarkLogo();
   }
   if (typeof module !== "undefined" && module.exports) {
     module.exports = pureApi;

@@ -20,32 +20,51 @@ const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
 const freebuffProvider = require("./freebuffProvider.js");
 const realBrowserAuth = require("./realBrowserAuth.js");
-const systemPromptPreamble = require("./systemPromptPreamble.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedCosBridge = null;
 let loadedToolCompat = null;
+let loadedSystemPromptPreamble = null;
+let loadedOrchestratorPolicer = null;
 let loadedMtimeKey = "";
 let lastStatCheckMs = 0;
 let personaModGeneration = 0;
+let lastHotReloadError = null;
 
 function readFileStatSig(filePath) {
   try {
     const st = fs.statSync(filePath);
-    return `${st.mtimeMs}:${st.size}`;
+    return `${st.ino || 0}:${st.mtimeMs}:${st.size}`;
   } catch {
     return "missing";
   }
 }
 
 function readPersonaModMtimeKey() {
-  const pmStat = fs.statSync(personaModPath);
+  const pmKey = readFileStatSig(personaModPath);
   const tcKey = readFileStatSig(toolCompatPath);
   const cgKey = readFileStatSig(chatgptCosPath);
   const cbKey = readFileStatSig(cosBridgePath);
   const spKey = readFileStatSig(systemPromptPreamblePath);
   const opKey = readFileStatSig(orchestratorPolicerPath);
-  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}:${cgKey}:${cbKey}:${spKey}:${opKey}`;
+  return `${pmKey}:${tcKey}:${cgKey}:${cbKey}:${spKey}:${opKey}`;
+}
+
+function tryReloadCompanionModule(modPath, prevMod, label) {
+  const prevCache = require.cache[modPath];
+  delete require.cache[modPath];
+  try {
+    const fresh = require(modPath);
+    return { mod: fresh, ok: true, error: null };
+  } catch (err) {
+    if (prevCache) {
+      require.cache[modPath] = prevCache;
+    }
+    try {
+      console.error(`[accountProxy] failed to reload ${label}; keeping previous module:`, err?.message || err);
+    } catch {}
+    return { mod: prevMod, ok: false, error: err };
+  }
 }
 
 function reloadPersonaModIfChanged(force = false) {
@@ -59,44 +78,82 @@ function reloadPersonaModIfChanged(force = false) {
     if (!force && loadedPersonaMod && key === loadedMtimeKey) {
       return loadedPersonaMod;
     }
-    delete require.cache[toolCompatPath];
-    delete require.cache[chatgptCosPath];
-    delete require.cache[cosBridgePath];
-    delete require.cache[systemPromptPreamblePath];
-    delete require.cache[orchestratorPolicerPath];
+    const pmPrevCache = require.cache[personaModPath];
+    const spPrevCache = require.cache[systemPromptPreamblePath];
+    const opPrevCache = require.cache[orchestratorPolicerPath];
+    const tcPrevCache = require.cache[toolCompatPath];
+    const cgPrevCache = require.cache[chatgptCosPath];
+    const cbPrevCache = require.cache[cosBridgePath];
+
+    const spRes = tryReloadCompanionModule(systemPromptPreamblePath, loadedSystemPromptPreamble, "systemPromptPreamble.js");
+    const opRes = tryReloadCompanionModule(orchestratorPolicerPath, loadedOrchestratorPolicer, "orchestratorPolicer.js");
+    const tcRes = tryReloadCompanionModule(toolCompatPath, loadedToolCompat, "toolCompat.js");
+    const cgRes = tryReloadCompanionModule(chatgptCosPath, loadedChatgptCos, "chatgptCos.js");
+    const cbRes = tryReloadCompanionModule(cosBridgePath, loadedCosBridge, "cosBridge.js");
+
     delete require.cache[personaModPath];
-    const fresh = require(personaModPath);
-    let freshCg = null;
-    let freshCb = null;
-    let freshTc = null;
+    let fresh;
     try {
-      freshCg = require(chatgptCosPath);
-    } catch (cgErr) {
-      try { console.error("[accountProxy] failed to load chatgptCos.js:", cgErr?.message || cgErr); } catch {}
+      fresh = require(personaModPath);
+    } catch (pmErr) {
+      if (pmPrevCache) require.cache[personaModPath] = pmPrevCache;
+      if (spPrevCache) require.cache[systemPromptPreamblePath] = spPrevCache;
+      if (opPrevCache) require.cache[orchestratorPolicerPath] = opPrevCache;
+      if (tcPrevCache) require.cache[toolCompatPath] = tcPrevCache;
+      if (cgPrevCache) require.cache[chatgptCosPath] = cgPrevCache;
+      if (cbPrevCache) require.cache[cosBridgePath] = cbPrevCache;
+      lastHotReloadError = pmErr;
+      if (!loadedPersonaMod) throw pmErr;
+      try {
+        console.error("[accountProxy] failed to reload personaMod.js; keeping previous module:", pmErr?.message || pmErr);
+      } catch {}
+      return loadedPersonaMod;
     }
-    try {
-      freshCb = require(cosBridgePath);
-    } catch (cbErr) {
-      try { console.error("[accountProxy] failed to load cosBridge.js:", cbErr?.message || cbErr); } catch {}
-    }
-    try {
-      freshTc = require(toolCompatPath);
-    } catch (tcErr) {
-      try { console.error("[accountProxy] failed to load toolCompat.js:", tcErr?.message || tcErr); } catch {}
-    }
+
     loadedPersonaMod = fresh;
-    loadedChatgptCos = freshCg;
-    loadedCosBridge = freshCb;
-    loadedToolCompat = freshTc;
-    loadedMtimeKey = key;
+    loadedSystemPromptPreamble = spRes.mod;
+    loadedOrchestratorPolicer = opRes.mod;
+    loadedToolCompat = tcRes.mod;
+    loadedChatgptCos = cgRes.mod;
+    loadedCosBridge = cbRes.mod;
+    const allOk = spRes.ok && opRes.ok && tcRes.ok && cgRes.ok && cbRes.ok;
+    if (allOk) {
+      loadedMtimeKey = key;
+      lastHotReloadError = null;
+    } else {
+      lastHotReloadError = spRes.error || opRes.error || tcRes.error || cgRes.error || cbRes.error || null;
+    }
     personaModGeneration += 1;
   } catch (err) {
+    lastHotReloadError = err;
     if (!loadedPersonaMod) throw err;
   }
   return loadedPersonaMod;
 }
 
 reloadPersonaModIfChanged(true);
+
+const systemPromptPreamble = new Proxy(
+  {},
+  {
+    get(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedSystemPromptPreamble ? loadedSystemPromptPreamble[prop] : undefined;
+    },
+    has(_t, prop) {
+      reloadPersonaModIfChanged();
+      return Boolean(loadedSystemPromptPreamble && prop in loadedSystemPromptPreamble);
+    },
+    ownKeys() {
+      reloadPersonaModIfChanged();
+      return loadedSystemPromptPreamble ? Reflect.ownKeys(loadedSystemPromptPreamble) : [];
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedSystemPromptPreamble ? Object.getOwnPropertyDescriptor(loadedSystemPromptPreamble, prop) : undefined;
+    },
+  }
+);
 
 const toolCompat = new Proxy(
   {},
@@ -4131,6 +4188,7 @@ class AccountProxyManager {
     this.statusSeq = 0;
     this.remoteSyncTimer = null;
     this.minimaxRefreshTimer = null;
+    this.minimaxRefreshInitTimer = null;
     this.listeners = new Set();
     this.fallbackHistory = [];
     this.debugErrors = [];
@@ -4184,6 +4242,7 @@ class AccountProxyManager {
     this.suspended = new Map();
     this.cooldowns = new Map();
     this.modelCooldowns = new Map();
+    this.modelCooldownSources = new Map();
     if (typeof saved?.autoSwitch === "boolean") {
       this.autoSwitch = saved.autoSwitch;
     }
@@ -4244,9 +4303,10 @@ class AccountProxyManager {
     }
     if (saved?.cooldowns && typeof saved.cooldowns === "object") {
       const now = Date.now();
+      const maxUntil = now + MAX_QUOTA_COOLDOWN_MS;
       for (const [k, v] of Object.entries(saved.cooldowns)) {
-        if (typeof v === "number" && v > now && PROFILE_NAME_RE.test(k)) {
-          this.cooldowns.set(k, v);
+        if (typeof v === "number" && Number.isFinite(v) && v > now && PROFILE_NAME_RE.test(k)) {
+          this.cooldowns.set(k, Math.min(v, maxUntil));
         }
       }
     }
@@ -4254,22 +4314,70 @@ class AccountProxyManager {
       const now = Date.now();
       const maxUntil = now + MAX_QUOTA_COOLDOWN_MS;
       for (const [k, v] of Object.entries(saved.modelCooldowns)) {
-        if (typeof v === "number" && v > now && k.includes("::")) {
+        if (typeof v === "number" && Number.isFinite(v) && v > now && k.includes("::")) {
           this.modelCooldowns.set(k, Math.min(v, maxUntil));
+        }
+      }
+    }
+    if (saved?.modelCooldownSources && typeof saved.modelCooldownSources === "object") {
+      for (const [k, v] of Object.entries(saved.modelCooldownSources)) {
+        if (
+          this.modelCooldowns.has(k) &&
+          (v === "upstream_429" || v === "quota_sync" || v === "manual")
+        ) {
+          this.modelCooldownSources.set(k, v);
         }
       }
     }
   }
 
+  pruneExpiredCooldowns(now = Date.now()) {
+    let pruned = false;
+    for (const [k, v] of this.suspended.entries()) {
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= now) {
+        this.suspended.delete(k);
+        pruned = true;
+      }
+    }
+    for (const [k, v] of this.cooldowns.entries()) {
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= now) {
+        this.cooldowns.delete(k);
+        pruned = true;
+      }
+    }
+    for (const [k, v] of this.modelCooldowns.entries()) {
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= now) {
+        this.modelCooldowns.delete(k);
+        this.modelCooldownSources.delete(k);
+        pruned = true;
+      }
+    }
+    for (const k of [...this.modelCooldownSources.keys()]) {
+      if (!this.modelCooldowns.has(k)) {
+        this.modelCooldownSources.delete(k);
+        pruned = true;
+      }
+    }
+    return pruned;
+  }
+
   buildProxyStateSnapshot() {
     const now = Date.now();
+    this.pruneExpiredCooldowns(now);
     const cooldownObj = {};
     for (const [k, v] of this.cooldowns.entries()) {
       if (v > now) cooldownObj[k] = v;
     }
     const modelCooldownObj = {};
+    const modelCooldownSourcesObj = {};
     for (const [k, v] of this.modelCooldowns.entries()) {
-      if (v > now) modelCooldownObj[k] = v;
+      if (v > now) {
+        modelCooldownObj[k] = v;
+        const src = this.modelCooldownSources.get(k);
+        if (src === "upstream_429" || src === "quota_sync" || src === "manual") {
+          modelCooldownSourcesObj[k] = src;
+        }
+      }
     }
     return {
       autoSwitch: this.autoSwitch,
@@ -4281,6 +4389,7 @@ class AccountProxyManager {
       suspended: Object.fromEntries([...this.suspended].filter(([, v]) => v > now)),
       cooldowns: cooldownObj,
       modelCooldowns: modelCooldownObj,
+      modelCooldownSources: modelCooldownSourcesObj,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -4705,7 +4814,10 @@ class AccountProxyManager {
   getCooldownUntil(name) {
     const until = this.cooldowns.get(name) || 0;
     if (until <= Date.now()) {
-      this.cooldowns.delete(name);
+      if (until > 0) {
+        this.cooldowns.delete(name);
+        this.scheduleSaveProxyState();
+      }
       return 0;
     }
     return until;
@@ -4734,6 +4846,7 @@ class AccountProxyManager {
       if (until > 0) {
         this.modelCooldowns.delete(key);
         this.modelCooldownSources.delete(key);
+        this.scheduleSaveProxyState();
       }
       return 0;
     }
@@ -6512,20 +6625,33 @@ class AccountProxyManager {
   }
 
   scheduleMinimaxRefreshTimer() {
+    if (this.minimaxRefreshInitTimer) {
+      clearTimeout(this.minimaxRefreshInitTimer);
+      this.minimaxRefreshInitTimer = null;
+    }
     if (this.minimaxRefreshTimer) {
       clearInterval(this.minimaxRefreshTimer);
       this.minimaxRefreshTimer = null;
     }
     if (!this.started || !this.isDaemon) return;
-    // Proactive OAuth refresh must run in daemon mode regardless of remoteSync state.
-    this.minimaxRefreshTimer = setInterval(() => {
+    // Remote-sync followers skip proactive refresh so they do not race the authoritative host on single-use refresh tokens.
+    if (this.getAgenticConfig()?.remoteSync?.enabled) return;
+    const refreshMarginMs = 4 * 60 * 60_000;
+    const runRefresh = () => {
+      if (!this.started || this.getAgenticConfig()?.remoteSync?.enabled) return;
       try {
         const mgr = this.getMinimaxLoginManager();
         if (typeof mgr?.refreshExpiringAccounts === "function") {
-          void mgr.refreshExpiringAccounts(this.getPersonaSettings().region, 60 * 60_000).catch(() => {});
+          void mgr.refreshExpiringAccounts(this.getPersonaSettings().region, refreshMarginMs).catch(() => {});
         }
       } catch {}
-    }, 10 * 60_000);
+    };
+    this.minimaxRefreshInitTimer = setTimeout(() => {
+      this.minimaxRefreshInitTimer = null;
+      runRefresh();
+    }, 15_000);
+    this.minimaxRefreshInitTimer.unref?.();
+    this.minimaxRefreshTimer = setInterval(runRefresh, 10 * 60_000);
     this.minimaxRefreshTimer.unref?.();
   }
 
@@ -6610,8 +6736,16 @@ class AccountProxyManager {
       const preferredApiPort =
         Number.isInteger(envApiPort) && envApiPort > 0 && envApiPort <= 65535 ? envApiPort : 0;
 
+      const serverRuntime = {
+        activeMgr: this,
+        inFlightRequests: 0,
+        drainWaiters: new Set(),
+      };
+      this._serverRuntime = serverRuntime;
+
       const safeHandleProxyRequest = (upstream, req, res) => {
-        Promise.resolve(this.handleProxyRequest(upstream, req, res)).catch((err) => {
+        const targetMgr = serverRuntime.activeMgr || this;
+        Promise.resolve(targetMgr.handleProxyRequest(upstream, req, res)).catch((err) => {
           try {
             if (!res.headersSent && !res.writableEnded && !res.destroyed) {
               const payload = JSON.stringify({
@@ -6630,14 +6764,25 @@ class AccountProxyManager {
       };
 
       const trackRequestLifecycle = (upstream, req, res) => {
-        this._inFlightRequests = (this._inFlightRequests || 0) + 1;
+        const curMgr = serverRuntime.activeMgr || this;
+        serverRuntime.inFlightRequests += 1;
+        curMgr._inFlightRequests = serverRuntime.inFlightRequests;
         let done = false;
         const onDone = () => {
           if (done) return;
           done = true;
-          this._inFlightRequests = Math.max(0, (this._inFlightRequests || 0) - 1);
-          if (this._inFlightRequests === 0 && this._drainWaiters && this._drainWaiters.size > 0) {
-            for (const fn of [...this._drainWaiters]) {
+          serverRuntime.inFlightRequests = Math.max(0, serverRuntime.inFlightRequests - 1);
+          const latestMgr = serverRuntime.activeMgr || this;
+          latestMgr._inFlightRequests = serverRuntime.inFlightRequests;
+          if (serverRuntime.inFlightRequests === 0 && serverRuntime.drainWaiters.size > 0) {
+            for (const fn of [...serverRuntime.drainWaiters]) {
+              try {
+                fn();
+              } catch {}
+            }
+          }
+          if (serverRuntime.inFlightRequests === 0 && latestMgr._drainWaiters && latestMgr._drainWaiters.size > 0) {
+            for (const fn of [...latestMgr._drainWaiters]) {
               try {
                 fn();
               } catch {}
@@ -6727,14 +6872,17 @@ class AccountProxyManager {
     }
   }
 
-  async stop(opts = {}) {
-    const gracefulDrainMs = Math.max(0, Number(opts?.gracefulDrainMs) || 0);
+  stopBackgroundTimers() {
     if (this._proxyStateSaveTimer) {
       this.saveProxyState();
     }
     if (this.remoteSyncTimer) {
       clearInterval(this.remoteSyncTimer);
       this.remoteSyncTimer = null;
+    }
+    if (this.minimaxRefreshInitTimer) {
+      clearTimeout(this.minimaxRefreshInitTimer);
+      this.minimaxRefreshInitTimer = null;
     }
     if (this.minimaxRefreshTimer) {
       clearInterval(this.minimaxRefreshTimer);
@@ -6744,11 +6892,80 @@ class AccountProxyManager {
       clearInterval(this.decoupledHealTimer);
       this.decoupledHealTimer = null;
     }
+  }
+
+  adoptRuntimeFrom(oldMgr) {
+    if (!oldMgr) return this;
+    // Flush pending state writes on the previous manager before transferring ownership.
+    if (typeof oldMgr.stopBackgroundTimers === "function") {
+      oldMgr.stopBackgroundTimers();
+    } else if (oldMgr._proxyStateSaveTimer && typeof oldMgr.saveProxyState === "function") {
+      oldMgr.saveProxyState();
+    }
+    this.cloudCodeServer = oldMgr.cloudCodeServer;
+    this.apiServer = oldMgr.apiServer;
+    this.cloudCodePort = oldMgr.cloudCodePort;
+    this.apiServerPort = oldMgr.apiServerPort;
+    this.port = oldMgr.port;
+    this.isDaemon = oldMgr.isDaemon;
+    this.started = oldMgr.started;
+    this.startPromise = oldMgr.startPromise;
+    this.syncHub = oldMgr.syncHub || null;
+    if (oldMgr.quotaCache) this.quotaCache = oldMgr.quotaCache;
+    if (oldMgr.lastGoodAvailableModels) this.lastGoodAvailableModels = oldMgr.lastGoodAvailableModels;
+    if (oldMgr.planCache instanceof Map) this.planCache = oldMgr.planCache;
+    if (Array.isArray(oldMgr.fallbackHistory)) this.fallbackHistory = oldMgr.fallbackHistory;
+    if (Array.isArray(oldMgr.debugErrors)) this.debugErrors = oldMgr.debugErrors;
+    if (Number.isFinite(oldMgr.debugErrorSeq)) this.debugErrorSeq = oldMgr.debugErrorSeq;
+    if (oldMgr.pinnedOrchestratorModels instanceof Map) {
+      this.pinnedOrchestratorModels = oldMgr.pinnedOrchestratorModels;
+    }
+    if (oldMgr.thoughtSignatureCache instanceof Map) {
+      this.thoughtSignatureCache = oldMgr.thoughtSignatureCache;
+    }
+    if (oldMgr._serverRuntime) {
+      this._serverRuntime = oldMgr._serverRuntime;
+      this._serverRuntime.activeMgr = this;
+      this._inFlightRequests = this._serverRuntime.inFlightRequests || 0;
+    } else {
+      this._inFlightRequests = oldMgr._inFlightRequests || 0;
+    }
+    this.loadProxyState();
+    this.invalidateResponseCaches();
+    this.invalidateAvailableModelsCache();
+    this.invalidateHolywispEnvsCache();
+    this.resetPersonaManagersIfReloaded({ force: false });
+    if (this.syncHub) {
+      this.syncHub.accountManager = this;
+    }
+    if (this.started && !this.decoupledHealTimer) {
+      this.decoupledHealTimer = setInterval(() => {
+        try {
+          ensureDecoupledSessionToken({ force: false });
+        } catch {}
+      }, 15_000);
+      this.decoupledHealTimer.unref?.();
+    }
+    this.scheduleMinimaxRefreshTimer();
+    this.scheduleRemoteSyncTimer();
+    oldMgr.started = false;
+    oldMgr.startPromise = null;
+    oldMgr.cloudCodeServer = null;
+    oldMgr.apiServer = null;
+    return this;
+  }
+
+  async stop(opts = {}) {
+    const gracefulDrainMs = Math.max(0, Number(opts?.gracefulDrainMs) || 0);
+    this.stopBackgroundTimers();
     const closeServer = (srv) =>
       new Promise((resolve) => {
         if (!srv) return resolve();
         let settled = false;
         let drainTimer = null;
+        const runtime = this._serverRuntime;
+        const getInFlight = () =>
+          runtime ? runtime.inFlightRequests || 0 : this._inFlightRequests || 0;
         const finish = () => {
           if (settled) return;
           settled = true;
@@ -6756,6 +6973,7 @@ class AccountProxyManager {
             clearTimeout(drainTimer);
             drainTimer = null;
           }
+          if (runtime?.drainWaiters) runtime.drainWaiters.delete(onDrained);
           if (this._drainWaiters) this._drainWaiters.delete(onDrained);
           resolve();
         };
@@ -6765,10 +6983,11 @@ class AccountProxyManager {
         srv.close(() => finish());
         if (gracefulDrainMs > 0) {
           srv.closeIdleConnections?.();
-          if ((this._inFlightRequests || 0) <= 0) {
+          if (getInFlight() <= 0) {
             srv.closeIdleConnections?.();
-          } else if (this._drainWaiters) {
-            this._drainWaiters.add(onDrained);
+          } else {
+            if (runtime?.drainWaiters) runtime.drainWaiters.add(onDrained);
+            if (this._drainWaiters) this._drainWaiters.add(onDrained);
           }
           drainTimer = setTimeout(() => {
             srv.closeAllConnections?.();
@@ -7413,6 +7632,29 @@ class AccountProxyManager {
       if (earliest > nowMs) return earliest;
     }
     return 0;
+  }
+
+  clearCachedModelExhausted(profileName, modelId) {
+    if (!profileName || !modelId) return false;
+    const accounts = this.quotaCache?.data?.accounts;
+    if (!Array.isArray(accounts)) return false;
+    const acct = accounts.find((a) => a && a.name === profileName);
+    if (!acct || !Array.isArray(acct.models)) return false;
+    const cleanModel = String(modelId).trim().replace(/^models\//, "").toLowerCase();
+    if (!cleanModel) return false;
+    let cleared = false;
+    for (const m of acct.models) {
+      if (
+        m &&
+        String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel &&
+        m.remainingFraction === 0
+      ) {
+        m.remainingFraction = null;
+        m.resetTime = null;
+        cleared = true;
+      }
+    }
+    return cleared;
   }
 
   markCachedModelExhausted(profileName, modelId, resetUntilMs) {
@@ -8152,8 +8394,24 @@ class AccountProxyManager {
     }
   }
 
-  resetPersonaManagersIfReloaded() {
-    reloadPersonaModIfChanged();
+  reloadHotModules(opts = {}) {
+    const force = Boolean(opts?.force);
+    const prevGen = personaModGeneration;
+    reloadPersonaModIfChanged(force);
+    const changed = personaModGeneration !== prevGen;
+    if (changed || force) {
+      this.resetPersonaManagersIfReloaded({ force: false });
+    }
+    return {
+      ok: !lastHotReloadError,
+      changed,
+      generation: personaModGeneration,
+      error: lastHotReloadError ? String(lastHotReloadError?.message || lastHotReloadError) : null,
+    };
+  }
+
+  resetPersonaManagersIfReloaded(opts = {}) {
+    reloadPersonaModIfChanged(Boolean(opts?.force));
     if (this._personaModGen !== personaModGeneration) {
       try { this.minimaxLoginManager?.cancelLogin?.(); } catch {}
       try { this.tokenmaxxingManager?.cancelLogin?.(); } catch {}
@@ -11575,41 +11833,74 @@ class AccountProxyManager {
       if (mmAccounts.length === 0) {
         return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No MiniMax account configured" }) };
       }
-      const acct = mmAccounts[0];
-      await personaMod.handleMinimaxProxyRequest({
-        reqUrl: req?.url || "/v1internal:generateContent",
-        reqBody: reqBuf,
-        reqObj: payloadObj,
-        persona,
-        modelId: candidate.modelId,
-        authMode: acct.authMode,
-        accessToken: acct.accessToken || "",
-        apiKey: acct.apiKey || "",
-        region: acct.region || pSettings?.region || "en",
-        apiBaseUrl: acct.apiBaseUrl || pSettings?.apiBaseUrl || "",
-        req,
-        res: captureRes,
-        thinkingLevel: pSettings?.thinkingLevel || "",
-        useMinimaxCodePrompt: pSettings?.useMinimaxCodePrompt !== false,
-        useMinimaxCodeToolDefs: pSettings?.useMinimaxCodeToolDefs !== false,
-        conversationId: conversationId || "",
-        accountId: acct.id || "",
-        role: requestRole || "direct",
-        skipWriteOnStatus: [],
-        onDebugError: this.makeDebugErrorEmitter({
-          conversationId: conversationId || "",
-          provider: candidate.provider || "minimax",
-          backend: "minimax",
-          model: candidate.modelId || "",
-          account: acct.id || "",
-        }),
-      });
-      return {
-        statusCode: captureRes.statusCode,
-        headers: captureRes.headers,
-        rawBody: captureRes.getText(),
-        rawBuffer: captureRes.getBuffer(),
-      };
+      let lastRes = null;
+      for (let i = 0; i < mmAccounts.length; i += 1) {
+        const acct = mmAccounts[i];
+        const isLast = i === mmAccounts.length - 1;
+        const attemptCapture = this.createCaptureResponse();
+        let mmRes = null;
+        try {
+          mmRes = await personaMod.handleMinimaxProxyRequest({
+            reqUrl: req?.url || "/v1internal:generateContent",
+            reqBody: reqBuf,
+            reqObj: payloadObj,
+            persona,
+            modelId: candidate.modelId,
+            authMode: acct.authMode,
+            accessToken: acct.accessToken || "",
+            apiKey: acct.apiKey || "",
+            region: acct.region || pSettings?.region || "en",
+            apiBaseUrl: acct.apiBaseUrl || pSettings?.apiBaseUrl || "",
+            req,
+            res: attemptCapture,
+            thinkingLevel: pSettings?.thinkingLevel || "",
+            useMinimaxCodePrompt: pSettings?.useMinimaxCodePrompt !== false,
+            useMinimaxCodeToolDefs: pSettings?.useMinimaxCodeToolDefs !== false,
+            conversationId: conversationId || "",
+            accountId: acct.id || "",
+            role: requestRole || "direct",
+            skipWriteOnStatus: MINIMAX_SKIP_WRITE_STATUSES,
+            attempt: i + 1,
+            onDebugError: this.makeDebugErrorEmitter({
+              conversationId: conversationId || "",
+              provider: candidate.provider || "minimax",
+              backend: "minimax",
+              model: candidate.modelId || "",
+              account: acct.id || "",
+            }),
+          });
+        } catch (err) {
+          mmRes = {
+            statusCode: 502,
+            retryable: true,
+            networkError: true,
+            errorCode: err?.code ? String(err.code) : "NETWORK_ERROR",
+            detail: String(err?.message || err),
+          };
+        }
+        const rawBuf = attemptCapture.getBuffer();
+        lastRes = {
+          statusCode: attemptCapture.statusCode || Number(mmRes?.statusCode) || 502,
+          headers: attemptCapture.headers || {},
+          rawBody: rawBuf.length > 0 ? attemptCapture.getText() : JSON.stringify({ error: mmRes?.detail || `MiniMax HTTP ${mmRes?.statusCode || 502}` }),
+          rawBuffer: rawBuf,
+        };
+        if (attemptCapture.statusCode === 200 || (!mmRes?.retryable && !isTransientMinimaxResult(mmRes))) {
+          return lastRes;
+        }
+        if ((mmRes?.statusCode === 429 || mmRes?.statusCode === 401 || mmRes?.statusCode === 402) && acct.id && acct.id !== "__legacy_key__") {
+          try {
+            loginMgr.markAccountCooldown(acct.id, mmRes.retryAfterMs, {
+              reason: mmRes.statusCode === 401 ? "auth_expired" : mmRes.errorKind || "",
+              errorCode: mmRes.errorCode || "",
+            });
+          } catch {}
+        }
+        if (!isLast && isTransientMinimaxResult(mmRes)) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      return lastRes || { statusCode: 502, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "MiniMax fallback failed" }) };
     }
 
     if (backend === "claude") {
@@ -13404,13 +13695,17 @@ class AccountProxyManager {
     }
 
     if (earlyPath === "/_agy/hot-reload" && req.method === "POST") {
-      reloadPersonaModIfChanged(true);
-      this.resetPersonaManagersIfReloaded();
-      res.writeHead(200, {
+      const reloadRes = this.reloadHotModules({ force: true });
+      this.loadProxyState();
+      this.invalidateResponseCaches();
+      this.invalidateAvailableModelsCache();
+      this.invalidateHolywispEnvsCache();
+      this.emitStateChange(false);
+      res.writeHead(reloadRes.ok ? 200 : 500, {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": "*",
       });
-      res.end(JSON.stringify({ ok: true, generation: personaModGeneration }));
+      res.end(JSON.stringify(reloadRes));
       return;
     }
 
@@ -14054,40 +14349,58 @@ class AccountProxyManager {
               return;
             }
             let authFailedCount = 0;
+            const minimaxTransientRetries = new Map();
+            const callMinimaxSafe = async (acct, accessToken, attemptNum) => {
+              try {
+                return await personaMod.handleMinimaxProxyRequest({
+                  reqUrl: req.url || "/",
+                  reqBody,
+                  reqObj: parsedReqObj,
+                  persona: minimaxPersona,
+                  modelId: parsedVariant.modelId,
+                  authMode: acct.authMode,
+                  accessToken,
+                  apiKey: acct.apiKey || "",
+                  region: acct.region || pSettings.region,
+                  apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
+                  req,
+                  res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
+                  thinkingLevel: pSettings.thinkingLevel,
+                  useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
+                  useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
+                  conversationId,
+                  accountId: acct.id || "",
+                  role: requestRole,
+                  skipWriteOnStatus: MINIMAX_SKIP_WRITE_STATUSES,
+                  attempt: attemptNum,
+                  onDebugError: this.makeDebugErrorEmitter({
+                    conversationId,
+                    provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                    backend: "minimax",
+                    model: parsedVariant.modelId,
+                    account: acct.id || "",
+                  }),
+                });
+              } catch (err) {
+                return {
+                  statusCode: 502,
+                  retryable: true,
+                  networkError: true,
+                  errorCode: err?.code ? String(err.code) : "NETWORK_ERROR",
+                  errorKind: "network_error",
+                  detail: String(err?.message || err),
+                };
+              }
+            };
             for (let i = 0; i < candidates.length; i += 1) {
               if (res.destroyed || res.writableEnded) return;
               const acct = candidates[i];
               const isLast = i === candidates.length - 1;
               let accessToken = acct.accessToken || "";
-              let result = await personaMod.handleMinimaxProxyRequest({
-                reqUrl: req.url || "/",
-                reqBody,
-                reqObj: parsedReqObj,
-                persona: minimaxPersona,
-                modelId: parsedVariant.modelId,
-                authMode: acct.authMode,
-                accessToken,
-                apiKey: acct.apiKey || "",
-                region: acct.region || pSettings.region,
-                apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
-                req,
-                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
-                thinkingLevel: pSettings.thinkingLevel,
-                useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
-                useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
-                conversationId,
-                accountId: acct.id || "",
-                role: requestRole,
-                skipWriteOnStatus: !isLast ? [429, 401, 402] : acct.authMode === "oauth" ? [429, 401, 402] : [],
-                attempt: i + 1,
-                onDebugError: this.makeDebugErrorEmitter({
-                  conversationId,
-                  provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
-                  backend: "minimax",
-                  model: parsedVariant.modelId,
-                  account: acct.id || "",
-                }),
-              });
+              const prevTransientCount = minimaxTransientRetries.get(acct.id || String(i)) || 0;
+              let result = await callMinimaxSafe(acct, accessToken, i + 1 + prevTransientCount);
+              let refreshErr = null;
+              let refreshedTokenTried = false;
               if (
                 !res.destroyed &&
                 !res.writableEnded &&
@@ -14111,47 +14424,55 @@ class AccountProxyManager {
                       error: "MiniMax OAuth 401; refreshed token and retrying",
                       detail: result.detail || "",
                       phase: "retry",
-                      attempt: i + 1,
+                      attempt: i + 1 + prevTransientCount,
                       retryable: true,
                     });
                     accessToken = refreshed.accessToken;
-                    result = await personaMod.handleMinimaxProxyRequest({
-                      reqUrl: req.url || "/",
-                      reqBody,
-                      reqObj: parsedReqObj,
-                      persona: minimaxPersona,
-                      modelId: parsedVariant.modelId,
-                      authMode: acct.authMode,
+                    refreshedTokenTried = true;
+                    result = await callMinimaxSafe(
+                      { ...acct, region: refreshed.region || acct.region },
                       accessToken,
-                      apiKey: acct.apiKey || "",
-                      region: refreshed.region || acct.region || pSettings.region,
-                      apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
-                      req,
-                      res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
-                      thinkingLevel: pSettings.thinkingLevel,
-                      useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
-                      useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
-                      conversationId,
-                      accountId: acct.id || "",
-                      role: requestRole,
-                      skipWriteOnStatus: isLast ? [] : [429, 401, 402],
-                      attempt: i + 1,
-                      onDebugError: this.makeDebugErrorEmitter({
-                        conversationId,
-                        provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
-                        backend: "minimax",
-                        model: parsedVariant.modelId,
-                        account: acct.id || "",
-                      }),
-                    });
+                      i + 1 + prevTransientCount
+                    );
                   }
-                } catch {}
+                } catch (err) {
+                  refreshErr = err;
+                }
               }
-              if (result?.statusCode === 401) {
+              const isExplicitRefreshReject = Boolean(
+                refreshErr &&
+                  (refreshErr.code === "invalid_grant" ||
+                    refreshErr.code === "unauthorized_client" ||
+                    refreshErr.code === "access_denied" ||
+                    refreshErr.status === 400 ||
+                    refreshErr.statusCode === 400 ||
+                    refreshErr.status === 401 ||
+                    refreshErr.statusCode === 401)
+              );
+              const isTransientOAuth401 =
+                result?.statusCode === 401 &&
+                acct.authMode === "oauth" &&
+                acct.id &&
+                acct.id !== "__legacy_key__" &&
+                !refreshedTokenTried &&
+                !isExplicitRefreshReject;
+              if (result?.statusCode === 401 && !isTransientOAuth401) {
                 authFailedCount += 1;
               }
+              const isTransientResult = Boolean(
+                !res.writableEnded &&
+                  !res.headersSent &&
+                  !result?.aborted &&
+                  isTransientMinimaxResult(result)
+              );
+              const canRetryMinimaxSameAccount = Boolean(
+                isLast &&
+                  isTransientResult &&
+                  prevTransientCount < MINIMAX_TRANSIENT_MAX_RETRIES
+              );
               if (
                 !result?.retryable &&
+                !isTransientResult &&
                 (res.writableEnded || result?.statusCode === 200) &&
                 i > 0 &&
                 acct.id &&
@@ -14162,12 +14483,19 @@ class AccountProxyManager {
                   loginMgr.setActiveAccount(acct.id);
                 } catch {}
               }
-              if (result?.retryable && !isLast) {
+              if ((result?.retryable || isTransientResult) && !isLast) {
                 if ((result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 402) && acct.id && acct.id !== "__legacy_key__") {
-                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
-                    reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
-                    errorCode: result.errorCode || "",
-                  });
+                  if (isTransientOAuth401) {
+                    loginMgr.markAccountCooldown(acct.id, 15_000, {
+                      reason: "rate_limit",
+                      errorCode: refreshErr?.code || result.errorCode || "oauth_refresh_transient",
+                    });
+                  } else {
+                    loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
+                      reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
+                      errorCode: result.errorCode || "",
+                    });
+                  }
                 }
                 this.recordDebugError({
                   conversationId,
@@ -14180,17 +14508,52 @@ class AccountProxyManager {
                   error: `MiniMax HTTP ${result.statusCode || 502}; rotating to next account`,
                   detail: result.detail || "",
                   phase: "retry",
-                  attempt: i + 1,
+                  attempt: i + 1 + prevTransientCount,
                   retryable: true,
                 });
+                if (isTransientResult) {
+                  const stillConnected = await this.waitWithDisconnectAbort(res, 200);
+                  if (!stillConnected) return;
+                }
                 continue;
               }
-              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+              if (canRetryMinimaxSameAccount) {
+                const retryKey = acct.id || String(i);
+                const nextRetryNum = prevTransientCount + 1;
+                minimaxTransientRetries.set(retryKey, nextRetryNum);
+                const backoffMs = nextRetryNum === 1 ? 400 : 1_000;
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                  backend: "minimax",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result?.statusCode || 502,
+                  code: result?.errorCode ? `MINIMAX_TRANSIENT_${result.errorCode}` : "MINIMAX_TRANSIENT_RETRY",
+                  error: `MiniMax transient error (HTTP ${result?.statusCode || 502}); retrying same account (${nextRetryNum}/${MINIMAX_TRANSIENT_MAX_RETRIES}) after ${backoffMs}ms`,
+                  detail: result?.detail || "",
+                  phase: "retry",
+                  attempt: i + 1 + prevTransientCount,
+                  retryable: true,
+                });
+                const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
+                if (!stillConnected) return;
+                i -= 1;
+                continue;
+              }
+              if ((result?.retryable || isTransientResult) && isLast && !res.writableEnded && !res.headersSent) {
                 if ((result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 402) && acct.id && acct.id !== "__legacy_key__") {
-                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
-                    reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
-                    errorCode: result.errorCode || "",
-                  });
+                  if (isTransientOAuth401) {
+                    loginMgr.markAccountCooldown(acct.id, 15_000, {
+                      reason: "rate_limit",
+                      errorCode: refreshErr?.code || result.errorCode || "oauth_refresh_transient",
+                    });
+                  } else {
+                    loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
+                      reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
+                      errorCode: result.errorCode || "",
+                    });
+                  }
                 }
                 if (!triedFreebuff && this.getFallbackConfig().enabled) {
                   const handled = await tryFreebuffForMinimax("spillover");
@@ -15853,17 +16216,23 @@ class AccountProxyManager {
           return;
         }
         this._nativeConsecutiveTransportErrors = (this._nativeConsecutiveTransportErrors || 0) + 1;
+        const netDiag = attempt.networkDiag || null;
+        const staleReusedSocket =
+          Boolean(netDiag?.reusedSocket) && isTransientReusedSocketError(netDiag?.errorCode);
         if (
-          this._nativeConsecutiveTransportErrors >= 2 &&
-          Date.now() - (this._lastAgentEvictAtMs || 0) >= 5_000
+          staleReusedSocket ||
+          (this._nativeConsecutiveTransportErrors >= 2 &&
+            Date.now() - (this._lastAgentEvictAtMs || 0) >= 5_000)
         ) {
           evictIdleNativeHttpsSockets(NATIVE_HTTPS_AGENT);
           this._lastAgentEvictAtMs = Date.now();
+          if (staleReusedSocket) {
+            forceFreshNativeSocket = true;
+          }
         }
         const prevNetRetries = transientRetried.get(profileName) || 0;
         const canRetrySameAccountOnNetErr = !hasMoreCandidates && prevNetRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
         const attemptNumber = idx + 1 + prevNetRetries;
-        const netDiag = attempt.networkDiag || null;
         if (hasMoreCandidates) {
           this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
         }
@@ -16315,6 +16684,9 @@ class AccountProxyManager {
         if (nativeRequestedModel && this.clearModelCooldown(profileName, nativeRequestedModel)) {
           stateChanged = true;
         }
+        if (nativeRequestedModel) {
+          this.clearCachedModelExhausted(profileName, nativeRequestedModel);
+        }
         if (this.suspended.has(profileName)) {
           this.suspended.delete(profileName);
           stateChanged = true;
@@ -16466,9 +16838,30 @@ class AccountProxyManager {
         reqBody?.length || 0,
         opts?.timeoutMs
       );
-      const connectTimeoutMs = Math.min(NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS, upstreamTimeoutMs);
+      const explicitConnectMs =
+        Number.isFinite(opts?.connectTimeoutMs) && opts.connectTimeoutMs > 0
+          ? Math.round(opts.connectTimeoutMs)
+          : NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS;
+      const connectTimeoutMs = Math.min(explicitConnectMs, upstreamTimeoutMs);
+      const firstChunkTimeoutMs =
+        Number.isFinite(opts?.firstChunkTimeoutMs) && opts.firstChunkTimeoutMs > 0
+          ? Math.min(Math.round(opts.firstChunkTimeoutMs), upstreamTimeoutMs)
+          : upstreamTimeoutMs;
       const startedAtMs = Date.now();
       let stage = "connect";
+      let reusedSocket = false;
+      let connectTimer = null;
+      let firstChunkTimer = null;
+      const clearStageTimers = () => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        if (firstChunkTimer) {
+          clearTimeout(firstChunkTimer);
+          firstChunkTimer = null;
+        }
+      };
       const buildNetworkDiag = (err = null, overrideStage = null) => ({
         stage: overrideStage || stage,
         host: targetUrl.host,
@@ -16478,8 +16871,15 @@ class AccountProxyManager {
         timeoutMs: upstreamTimeoutMs,
         elapsedMs: Math.max(0, Date.now() - startedAtMs),
         reqBodyBytes: reqBody?.length || 0,
+        reusedSocket,
         errorCode: err?.code ? String(err.code) : "",
       });
+
+      const origSettle = settle;
+      const settleWithCleanup = (value) => {
+        clearStageTimers();
+        origSettle(value);
+      };
 
       const agent =
         opts?.agent !== undefined
@@ -16501,6 +16901,10 @@ class AccountProxyManager {
         },
         (upRes) => {
           activeUpRes = upRes;
+          if (connectTimer) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+          }
           stage = "first_chunk";
           if (settled) {
             abortBoth();
@@ -16522,7 +16926,7 @@ class AccountProxyManager {
             Boolean(opts?.rejectEmptyBody);
 
           if (!mustInspectBody) {
-            settle({
+            settleWithCleanup({
               statusCode,
               headers: resHeaders,
               initialRawBuffer: null,
@@ -16539,6 +16943,24 @@ class AccountProxyManager {
           // can be retried transparently on another profile.
           const chunks = [];
           let totalBytes = 0;
+
+          if (firstChunkTimeoutMs > 0 && Number.isFinite(firstChunkTimeoutMs)) {
+            firstChunkTimer = setTimeout(() => {
+              firstChunkTimer = null;
+              if (settled) return;
+              const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+              const timeoutErr = new Error(
+                `Upstream first-chunk timeout after ${elapsedMs}ms (limit=${firstChunkTimeoutMs}ms, stage=first_chunk, host=${targetUrl.host})`
+              );
+              timeoutErr.code = "ETIMEDOUT";
+              abortBoth();
+              settleWithCleanup({
+                networkError: timeoutErr.message,
+                networkDiag: buildNetworkDiag(timeoutErr, "first_chunk"),
+              });
+            }, firstChunkTimeoutMs);
+            firstChunkTimer.unref?.();
+          }
 
           const detachInspectListeners = () => {
             upRes.removeListener("data", onData);
@@ -16562,7 +16984,7 @@ class AccountProxyManager {
               statusCode < 300 &&
               rawBuf.length === 0
             ) {
-              settle({
+              settleWithCleanup({
                 networkError: `Upstream returned HTTP ${statusCode} with empty body (host=${targetUrl.host}, elapsed=${elapsedMs}ms)`,
                 networkDiag: buildNetworkDiag(null, "empty_body"),
               });
@@ -16571,7 +16993,7 @@ class AccountProxyManager {
             if (!ended) {
               upRes.pause();
             }
-            settle({
+            settleWithCleanup({
               statusCode,
               headers: resHeaders,
               initialRawBuffer: rawBuf,
@@ -16584,6 +17006,10 @@ class AccountProxyManager {
           };
 
           const onData = (chunk) => {
+            if (firstChunkTimer) {
+              clearTimeout(firstChunkTimer);
+              firstChunkTimer = null;
+            }
             chunks.push(chunk);
             totalBytes += chunk.length;
             if (isSse && statusCode >= 200 && statusCode < 300) {
@@ -16606,7 +17032,7 @@ class AccountProxyManager {
           const onEnd = () => finishInspection(true);
           const onErr = (err) => {
             detachInspectListeners();
-            settle({
+            settleWithCleanup({
               networkError: err?.message || "upstream read error",
               networkDiag: buildNetworkDiag(err),
             });
@@ -16617,7 +17043,7 @@ class AccountProxyManager {
             if (chunks.length > 0) {
               finishInspection(true);
             } else {
-              settle({
+              settleWithCleanup({
                 networkError: "upstream closed prematurely",
                 networkDiag: buildNetworkDiag(null),
               });
@@ -16634,29 +17060,67 @@ class AccountProxyManager {
       // Attach error handler immediately so early abortBoth()/upReq.destroy() calls
       // (for example when clientRes is already closed) cannot emit an unhandled ECONNRESET.
       upReq.on("error", (err) => {
-        settle({
+        settleWithCleanup({
           networkError: err?.message || "upstream connection failed",
           networkDiag: buildNetworkDiag(err),
         });
       });
 
+      const clearConnectTimer = () => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+      };
+
       upReq.on("socket", (socket) => {
         if (!socket) return;
         if (!socket.connecting) {
+          reusedSocket = true;
           stage = "headers";
-        } else {
-          const onConnected = () => {
-            if (stage === "connect") stage = "headers";
-          };
-          socket.once("connect", onConnected);
-          socket.once("secureConnect", onConnected);
+          return;
         }
+        const isHttps = targetUrl.protocol === "https:";
+        // Arm a bounded connect/TLS timer so hung TCP SYNs or TLS handshakes fail fast
+        // instead of waiting for the full 240s-600s generation read timeout.
+        if (connectTimeoutMs > 0 && Number.isFinite(connectTimeoutMs)) {
+          clearConnectTimer();
+          connectTimer = setTimeout(() => {
+            connectTimer = null;
+            if (settled) return;
+            const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+            const timeoutErr = new Error(
+              `Upstream ${stage} timeout after ${elapsedMs}ms (connectLimit=${connectTimeoutMs}ms, stage=${stage}, host=${targetUrl.host})`
+            );
+            timeoutErr.code = "ETIMEDOUT";
+            upReq.destroy(timeoutErr);
+          }, connectTimeoutMs);
+          connectTimer.unref?.();
+        }
+        const onTcpConnect = () => {
+          if (isHttps) {
+            if (stage === "connect") stage = "tls_handshake";
+          } else {
+            if (stage === "connect") stage = "headers";
+            clearConnectTimer();
+          }
+        };
+        const onSecureConnect = () => {
+          if (stage === "connect" || stage === "tls_handshake") stage = "headers";
+          clearConnectTimer();
+        };
+        socket.once("connect", onTcpConnect);
+        if (isHttps) {
+          socket.once("secureConnect", onSecureConnect);
+        }
+        socket.once("close", clearConnectTimer);
+        socket.once("error", clearConnectTimer);
       });
 
       if (clientRes) {
         if (clientRes.destroyed || clientRes.writableEnded) {
           abortBoth();
-          settle({ networkError: "Client disconnected" });
+          settleWithCleanup({ networkError: "Client disconnected" });
           return;
         }
         clientRes.on("close", onClientClose);
@@ -16665,7 +17129,7 @@ class AccountProxyManager {
       upReq.setTimeout(upstreamTimeoutMs, () => {
         const elapsedMs = Math.max(0, Date.now() - startedAtMs);
         const limitLabel =
-          stage === "connect"
+          stage === "connect" || stage === "tls_handshake"
             ? `connectLimit=${connectTimeoutMs}ms, responseLimit=${upstreamTimeoutMs}ms`
             : `limit=${upstreamTimeoutMs}ms`;
         const timeoutErr = new Error(
@@ -18932,6 +19396,31 @@ function executeFallbackChainWithDeadline(opts) {
 }
 
 const SHORT_RATE_LIMIT_MAX_RETRIES = 2; // 1 initial attempt + 2 retries = 3 total attempts on the same account/model
+const MINIMAX_TRANSIENT_MAX_RETRIES = 2;
+const MINIMAX_SKIP_WRITE_STATUSES = Object.freeze([429, 401, 402, 405, 408, 500, 502, 503, 504, 529]);
+const MINIMAX_TRANSIENT_STATUSES = new Set([405, 408, 500, 502, 503, 504, 529]);
+const TRANSIENT_REUSED_SOCKET_CODES = new Set([
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ERR_SOCKET_CLOSED",
+  "ERR_STREAM_PREMATURE_CLOSE",
+  "UND_ERR_SOCKET",
+]);
+
+function isTransientReusedSocketError(code = "") {
+  return TRANSIENT_REUSED_SOCKET_CODES.has(String(code || "").trim().toUpperCase());
+}
+
+function isTransientMinimaxResult(result) {
+  if (!result || typeof result !== "object") return false;
+  if (result.aborted) return false;
+  if (result.networkError || result.wafBlocked) return true;
+  const code = Number(result.statusCode || 0);
+  if (MINIMAX_TRANSIENT_STATUSES.has(code)) return true;
+  if (code === 429 && result.errorKind === "rate_limit") return true;
+  return false;
+}
 const NATIVE_UNHEALTHY_COOLDOWN_MS = 60_000;
 const NATIVE_NETWORK_BACKOFF_BASE_MS = 1_500;
 const NATIVE_NETWORK_BACKOFF_MAX_MS = 15_000;
@@ -19859,7 +20348,20 @@ function httpRequest(urlStr, opts = {}) {
     const u = new URL(urlStr);
     const mod = u.protocol === "https:" ? https : http;
     let onAbort = null;
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 10_000;
+    const connectTimeoutMs = Math.min(
+      Number.isFinite(opts.connectTimeoutMs) && opts.connectTimeoutMs > 0 ? opts.connectTimeoutMs : 8_000,
+      timeoutMs
+    );
+    let connectTimer = null;
+    const clearConnectTimer = () => {
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+    };
     const cleanupAbort = () => {
+      clearConnectTimer();
       if (signal && onAbort) {
         try {
           signal.removeEventListener("abort", onAbort);
@@ -19894,8 +20396,10 @@ function httpRequest(urlStr, opts = {}) {
         method: opts.method || "GET",
         headers: opts.headers || {},
         agent,
+        timeout: timeoutMs,
       },
       (res) => {
+        clearConnectTimer();
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
@@ -19918,6 +20422,22 @@ function httpRequest(urlStr, opts = {}) {
         });
       }
     );
+    req.on("socket", (socket) => {
+      if (!socket || !socket.connecting) return;
+      const isHttps = u.protocol === "https:";
+      clearConnectTimer();
+      connectTimer = setTimeout(() => {
+        connectTimer = null;
+        if (settled) return;
+        const err = new Error(`Connect timeout after ${connectTimeoutMs}ms (${u.host})`);
+        err.code = "ETIMEDOUT";
+        req.destroy(err);
+      }, connectTimeoutMs);
+      connectTimer.unref?.();
+      socket.once(isHttps ? "secureConnect" : "connect", clearConnectTimer);
+      socket.once("close", clearConnectTimer);
+      socket.once("error", clearConnectTimer);
+    });
     req.on("error", settleReject);
     if (signal) {
       onAbort = () => {
@@ -19930,8 +20450,10 @@ function httpRequest(urlStr, opts = {}) {
       };
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    req.setTimeout(opts.timeoutMs || 10_000, () => {
-      req.destroy(new Error("Request timeout"));
+    req.setTimeout(timeoutMs, () => {
+      const err = new Error("Request timeout");
+      err.code = "ETIMEDOUT";
+      req.destroy(err);
     });
     if (opts.body) req.write(opts.body);
     req.end();
@@ -21118,6 +21640,11 @@ module.exports = {
   parseQuotaResetInfo,
   SHORT_MODEL_RATE_LIMIT_MAX_MS,
   SHORT_RATE_LIMIT_MAX_RETRIES,
+  MINIMAX_TRANSIENT_MAX_RETRIES,
+  MINIMAX_SKIP_WRITE_STATUSES,
+  isTransientMinimaxResult,
+  isTransientReusedSocketError,
+  readFileStatSig,
   computeShortRateLimitBackoffMs,
   NATIVE_UNHEALTHY_COOLDOWN_MS,
   NATIVE_NETWORK_BACKOFF_BASE_MS,

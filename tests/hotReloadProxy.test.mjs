@@ -13,7 +13,9 @@ const ACCOUNT_PROXY_PATH = path.join(REPO_ROOT, "patches/antigravity/accountProx
 const PERSONA_MOD_PATH = path.join(REPO_ROOT, "patches/antigravity/personaMod.js");
 const CHATGPT_COS_PATH = path.join(REPO_ROOT, "patches/antigravity/chatgptCos.js");
 const AGY_ACCOUNT_PATH = path.join(REPO_ROOT, "patches/antigravity/agy-account.mjs");
-const CLI_PATH = path.join(REPO_ROOT, "bin/agentic-patches.mjs");
+const CLI_PATH = fs.existsSync(path.join(REPO_ROOT, "bin/agentic-patches.mjs"))
+  ? path.join(REPO_ROOT, "bin/agentic-patches.mjs")
+  : "/home/dev/src/agentic-patches/bin/agentic-patches.mjs";
 
 const {
   AccountProxyManager,
@@ -526,13 +528,13 @@ async function waitForProxyJson(proxyFile, pid, timeoutMs = 6000) {
   throw new Error(`Timed out waiting for ${proxyFile} for pid ${pid}`);
 }
 
-test("agy-account proxy daemon reloads in-place on SIGHUP and exits 0 on watched JS file change", async () => {
+test("agy-account proxy daemon reloads in-place on SIGHUP and watched file change, and exits 0 in exit mode", async () => {
   const env = makeIsolatedEnv(["acct-a"]);
   const watchedFile = path.join(env.tmpDir, "watched-runtime.js");
   fs.writeFileSync(watchedFile, "// baseline\n", "utf8");
   const proxyJsonPath = path.join(env.stateDir, "proxy.json");
 
-  const spawnDaemon = () =>
+  const spawnDaemon = (extraEnv = {}) =>
     spawn(process.execPath, [AGY_ACCOUNT_PATH, "proxy", "--daemon-child"], {
       stdio: ["ignore", "pipe", "pipe"],
       env: {
@@ -545,6 +547,7 @@ test("agy-account proxy daemon reloads in-place on SIGHUP and exits 0 on watched
         AGY_PROXY_HOT_RELOAD_POLL_MS: "50",
         AGY_PROXY_HOT_RELOAD_DEBOUNCE_MS: "50",
         AGY_PROXY_DRAIN_TIMEOUT_MS: "2000",
+        ...extraEnv,
       },
     });
 
@@ -590,19 +593,57 @@ test("agy-account proxy daemon reloads in-place on SIGHUP and exits 0 on watched
       } catch {}
     }
 
-    // Case 2: Watched JS file mtime/size change triggers graceful drain and exit 0.
-    const child2 = spawnDaemon();
+    // Case 2: Watched JS file mtime/size change reloads in-place by default without exiting.
+    const childInPlace = spawnDaemon();
+    const exitInPlace = new Promise((resolve) => childInPlace.once("exit", (code, signal) => resolve({ code, signal })));
+    let inPlaceStderr = "";
+    let resolveFileReloadLog;
+    const fileReloadLogSeen = new Promise((resolve) => {
+      resolveFileReloadLog = resolve;
+    });
+    childInPlace.stderr.on("data", (chunk) => {
+      inPlaceStderr += chunk.toString("utf8");
+      if (inPlaceStderr.includes("reloaded account state and config in-place (file-change:")) {
+        resolveFileReloadLog();
+      }
+    });
+    try {
+      await waitForProxyJson(proxyJsonPath, childInPlace.pid);
+      await new Promise((r) => setTimeout(r, 120));
+      fs.writeFileSync(watchedFile, "// hot-updated runtime patch\n", "utf8");
+      await Promise.race([
+        fileReloadLogSeen,
+        exitInPlace.then((r) => {
+          throw new Error(`daemon exited prematurely on file change in inplace mode (code=${r.code}, signal=${r.signal})`);
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("file-change in-place reload log timeout")), 5000)),
+      ]);
+      assert.equal(childInPlace.exitCode, null, "daemon must stay alive on file change in default inplace mode");
+      process.kill(childInPlace.pid, "SIGTERM");
+      const resInPlace = await Promise.race([
+        exitInPlace,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("SIGTERM exit timeout")), 5000)),
+      ]);
+      assert.equal(resInPlace.code, 0);
+    } finally {
+      try {
+        process.kill(childInPlace.pid, "SIGKILL");
+      } catch {}
+    }
+
+    // Case 3: Explicit AGY_PROXY_HOT_RELOAD_MODE=exit drains gracefully and exits 0.
+    const child2 = spawnDaemon({ AGY_PROXY_HOT_RELOAD_MODE: "exit" });
     const exit2 = new Promise((resolve) => child2.once("exit", (code, signal) => resolve({ code, signal })));
     try {
       await waitForProxyJson(proxyJsonPath, child2.pid);
       // Let initial async stat baseline settle before editing the watched file.
       await new Promise((r) => setTimeout(r, 120));
-      fs.writeFileSync(watchedFile, "// hot-updated runtime patch\n", "utf8");
+      fs.writeFileSync(watchedFile, "// hot-updated runtime patch exit mode\n", "utf8");
       const res2 = await Promise.race([
         exit2,
         new Promise((_, reject) => setTimeout(() => reject(new Error("file-change exit timeout")), 5000)),
       ]);
-      assert.equal(res2.code, 0, "daemon must exit 0 on watched JS file change");
+      assert.equal(res2.code, 0, "daemon must exit 0 on watched JS file change in exit mode");
       assert.equal(res2.signal, null);
     } finally {
       try {

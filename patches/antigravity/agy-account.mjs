@@ -25,6 +25,8 @@ export const HOT_RELOAD_WATCH_FILES = [
   "toolCompat.js",
 ];
 
+const EXTRA_HOT_RELOAD_WATCH_FILES = ["cosBridge.js"];
+
 const DEFAULT_HOT_RELOAD_POLL_MS = 2000;
 const DEFAULT_HOT_RELOAD_DEBOUNCE_MS = 250;
 const DEFAULT_HOT_RELOAD_DRAIN_MS = 10_000;
@@ -47,13 +49,16 @@ export function resolveHotReloadWatchFiles(baseDir = path.dirname(fileURLToPath(
       .filter(Boolean)
       .map((p) => path.resolve(p));
   }
-  return HOT_RELOAD_WATCH_FILES.map((name) => path.join(baseDir, name));
+  return [...HOT_RELOAD_WATCH_FILES, ...EXTRA_HOT_RELOAD_WATCH_FILES].map((name) =>
+    path.join(baseDir, name)
+  );
 }
 
 export function createHotReloadWatcher({
   files = resolveHotReloadWatchFiles(),
   pollIntervalMs = DEFAULT_HOT_RELOAD_POLL_MS,
   debounceMs = DEFAULT_HOT_RELOAD_DEBOUNCE_MS,
+  continuous = false,
   onChange = () => {},
 } = {}) {
   const targetFiles = [...new Set((Array.isArray(files) ? files : []).filter(Boolean))];
@@ -110,10 +115,17 @@ export function createHotReloadWatcher({
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
           if (stopped || triggered) return;
-          triggered = true;
-          stop();
+          const changedFiles = [...pendingChanged];
+          pendingChanged.clear();
+          if (!continuous) {
+            triggered = true;
+            stop();
+          }
           try {
-            onChange({ changedFiles: [...pendingChanged] });
+            const ret = onChange({ changedFiles });
+            if (ret && typeof ret.catch === "function") {
+              ret.catch(() => {});
+            }
           } catch {}
         }, settleMs);
         debounceTimer.unref?.();
@@ -298,15 +310,87 @@ async function runProxySubcommand(mgr, argv) {
   await new Promise((resolve) => {
     let shuttingDown = false;
     let watcher = null;
-    const reloadInPlace = (reason = "SIGHUP") => {
-      if (shuttingDown) return;
+    let activeMgr = mgr;
+    let activeUnsub = unsub;
+    let reloadMode = String(process.env.AGY_PROXY_HOT_RELOAD_MODE || "inplace").trim().toLowerCase();
+    if (reloadMode !== "exit") reloadMode = "inplace";
+    const accountProxyPath = require.resolve("./accountProxy.js");
+
+    const swapAccountProxyInPlace = (reason = "file-change:accountProxy.js") => {
+      if (shuttingDown) return false;
+      const prevCache = require.cache[accountProxyPath];
+      delete require.cache[accountProxyPath];
+      let freshMod;
       try {
-        mgr.loadProxyState?.();
-        mgr.invalidateResponseCaches?.();
-        mgr.invalidateAvailableModelsCache?.();
-        mgr.invalidateHolywispEnvsCache?.();
-        mgr.resetPersonaManagersIfReloaded?.();
-        mgr.emitStateChange?.(false);
+        freshMod = require(accountProxyPath);
+      } catch (err) {
+        if (prevCache) require.cache[accountProxyPath] = prevCache;
+        try {
+          console.error(`[agy-account] failed to reload accountProxy.js in-place (${reason}); keeping active module on port ${activeMgr.port}: ${err?.message || err}`);
+        } catch {}
+        return false;
+      }
+      if (
+        !freshMod ||
+        typeof freshMod.AccountProxyManager !== "function" ||
+        typeof freshMod.AccountProxyManager.prototype.adoptRuntimeFrom !== "function"
+      ) {
+        if (prevCache) require.cache[accountProxyPath] = prevCache;
+        try {
+          console.error(`[agy-account] reloaded accountProxy.js lacks adoptRuntimeFrom (${reason}); keeping active module on port ${activeMgr.port}`);
+        } catch {}
+        return false;
+      }
+      try {
+        const nextMgr = new freshMod.AccountProxyManager();
+        nextMgr.adoptRuntimeFrom(activeMgr);
+        try {
+          activeUnsub?.();
+        } catch {}
+        activeMgr = nextMgr;
+        activeUnsub = activeMgr.onStateChange((status) => {
+          hub.broadcastAccount(status);
+        });
+        hub.updateProxyPort(activeMgr.port);
+        activeMgr.emitStateChange?.(false);
+        console.error(`[agy-account] hot-reloaded accountProxy.js in-place without dropping port ${activeMgr.port} (${reason})`);
+        return true;
+      } catch (err) {
+        if (prevCache) require.cache[accountProxyPath] = prevCache;
+        try {
+          console.error(`[agy-account] failed to adopt runtime into reloaded accountProxy.js (${reason}); keeping active module on port ${activeMgr.port}: ${err?.message || err}`);
+        } catch {}
+        return false;
+      }
+    };
+
+    const reloadInPlace = (reason = "SIGHUP", changedFiles = []) => {
+      if (shuttingDown) return;
+      const touchedAccountProxy = changedFiles.some((f) => {
+        try {
+          return path.resolve(f) === path.resolve(accountProxyPath);
+        } catch {
+          return path.basename(String(f || "")) === "accountProxy.js";
+        }
+      });
+      if (touchedAccountProxy) {
+        swapAccountProxyInPlace(reason);
+        return;
+      }
+      try {
+        if (typeof activeMgr.reloadHotModules === "function") {
+          const reloadRes = activeMgr.reloadHotModules({ force: true });
+          if (reloadRes && reloadRes.ok === false) {
+            console.error(`[agy-account] partial in-place module reload (${reason}); kept last-good modules: ${reloadRes.error || "unknown error"}`);
+          }
+        } else {
+          activeMgr.resetPersonaManagersIfReloaded?.({ force: true });
+        }
+        activeMgr.loadProxyState?.();
+        activeMgr.invalidateResponseCaches?.();
+        activeMgr.invalidateAvailableModelsCache?.();
+        activeMgr.invalidateHolywispEnvsCache?.();
+        activeMgr.emitStateChange?.(false);
         console.error(`[agy-account] reloaded account state and config in-place (${reason})`);
       } catch (err) {
         try {
@@ -324,7 +408,7 @@ async function runProxySubcommand(mgr, argv) {
       process.off("SIGTERM", onSig);
       process.off("SIGHUP", onReloadSig);
       try {
-        unsub();
+        activeUnsub?.();
       } catch {}
       if (gracefulDrainMs > 0) {
         try {
@@ -333,7 +417,7 @@ async function runProxySubcommand(mgr, argv) {
       }
       await Promise.all([
         hub.stop().catch(() => {}),
-        mgr.stop({ gracefulDrainMs }).catch(() => {}),
+        activeMgr.stop({ gracefulDrainMs }).catch(() => {}),
       ]);
       resolve();
     };
@@ -351,9 +435,14 @@ async function runProxySubcommand(mgr, argv) {
       files: resolveHotReloadWatchFiles(),
       pollIntervalMs,
       debounceMs,
+      continuous: reloadMode !== "exit",
       onChange: ({ changedFiles }) => {
         const names = changedFiles.map((f) => path.basename(f)).join(",");
-        void shutdown({ gracefulDrainMs: drainTimeoutMs, reason: `file-change:${names}` });
+        if (reloadMode === "exit") {
+          void shutdown({ gracefulDrainMs: drainTimeoutMs, reason: `file-change:${names}` });
+          return;
+        }
+        reloadInPlace(`file-change:${names}`, changedFiles);
       },
     });
   });

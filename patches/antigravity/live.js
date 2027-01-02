@@ -127,6 +127,11 @@
       "dm_b64_simd",
       "dm_ansi_simd",
       "dm_md_simd",
+      "dm_url_simd",
+      "dm_diff_simd",
+      "dm_chacha20_simd",
+      "dm_varint_simd",
+      "dm_lz4_simd",
     ];
     const WASM_BASE = "/wasm/";
     const PAGE_SIZE = 65536;
@@ -503,6 +508,294 @@
       return -1;
     }
 
+    function toBytes(input) {
+      if (input instanceof Uint8Array) return input;
+      if (input instanceof ArrayBuffer) return new Uint8Array(input);
+      if (ArrayBuffer.isView(input)) {
+        return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      }
+      if (input && typeof input.length === "number" && typeof input !== "string") {
+        return Uint8Array.from(input);
+      }
+      return encodeUtf8(input);
+    }
+
+    function urlFindQuery(str) {
+      const s = String(str == null ? "" : str);
+      const sb = encodeUtf8(s);
+      const rec = records.dm_url_simd;
+      if (rec.loaded && typeof rec.exports.url_find_query === "function") {
+        const base = ensureArena(rec, sb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          return rec.exports.url_find_query(base, sb.length);
+        }
+      }
+      for (let i = 0; i < sb.length; i += 1) {
+        const b = sb[i];
+        if (b === 35) return -1; // '#'
+        if (b === 63) return i; // '?'
+      }
+      return -1;
+    }
+
+    function pathIsSafe(str) {
+      const s = String(str == null ? "" : str);
+      const sb = encodeUtf8(s);
+      const rec = records.dm_url_simd;
+      if (rec.loaded && typeof rec.exports.path_is_safe === "function") {
+        const base = ensureArena(rec, sb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          return rec.exports.path_is_safe(base, sb.length) !== 0;
+        }
+      }
+      for (let i = 0; i < sb.length; i += 1) {
+        if (sb[i] < 0x20 || sb[i] === 0x5c || sb[i] === 0x7f) return false;
+      }
+      if (s.includes("..")) {
+        const parts = s.split("/");
+        for (const p of parts) {
+          if (p === "..") return false;
+        }
+      }
+      return true;
+    }
+
+    function commonPrefix(a, b) {
+      const ab = toBytes(a);
+      const bb = toBytes(b);
+      const rec = records.dm_diff_simd;
+      if (rec.loaded && typeof rec.exports.common_prefix === "function") {
+        const bOff = align16(ab.length);
+        const base = ensureArena(rec, bOff + bb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(ab, base);
+          view.set(bb, base + bOff);
+          return rec.exports.common_prefix(base, ab.length, base + bOff, bb.length);
+        }
+      }
+      const n = Math.min(ab.length, bb.length);
+      let i = 0;
+      while (i < n && ab[i] === bb[i]) i += 1;
+      return i;
+    }
+
+    function jsChaCha20Block(state) {
+      const x = new Uint32Array(state);
+      const rotl = (v, n) => ((v << n) | (v >>> (32 - n))) >>> 0;
+      const qr = (a, b, c, d) => {
+        x[a] = (x[a] + x[b]) >>> 0; x[d] = rotl(x[d] ^ x[a], 16);
+        x[c] = (x[c] + x[d]) >>> 0; x[b] = rotl(x[b] ^ x[c], 12);
+        x[a] = (x[a] + x[b]) >>> 0; x[d] = rotl(x[d] ^ x[a], 8);
+        x[c] = (x[c] + x[d]) >>> 0; x[b] = rotl(x[b] ^ x[c], 7);
+      };
+      for (let i = 0; i < 10; i += 1) {
+        qr(0, 4, 8, 12); qr(1, 5, 9, 13); qr(2, 6, 10, 14); qr(3, 7, 11, 15);
+        qr(0, 5, 10, 15); qr(1, 6, 11, 12); qr(2, 7, 8, 13); qr(3, 4, 9, 14);
+      }
+      const out = new Uint8Array(64);
+      const dv = new DataView(out.buffer);
+      for (let i = 0; i < 16; i += 1) {
+        dv.setUint32(i * 4, (x[i] + state[i]) >>> 0, true);
+      }
+      return out;
+    }
+
+    function chacha20Xor(key, nonce, counter, input) {
+      const kb = toBytes(key);
+      const nb = toBytes(nonce);
+      const ib = toBytes(input);
+      if (kb.length !== 32 || nb.length !== 12) {
+        throw new Error("chacha20Xor requires 32-byte key and 12-byte nonce");
+      }
+      const ctr = (Number(counter) || 0) >>> 0;
+      const rec = records.dm_chacha20_simd;
+      if (rec.loaded && typeof rec.exports.chacha20_xor === "function") {
+        const keyOff = 0;
+        const nonceOff = 32;
+        const inOff = 48;
+        const outOff = inOff + align16(ib.length);
+        const base = ensureArena(rec, outOff + ib.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(kb, base + keyOff);
+          view.set(nb, base + nonceOff);
+          view.set(ib, base + inOff);
+          rec.exports.chacha20_xor(
+            base + keyOff,
+            base + nonceOff,
+            ctr,
+            base + inOff,
+            ib.length,
+            base + outOff
+          );
+          return new Uint8Array(rec.exports.memory.buffer, base + outOff, ib.length).slice();
+        }
+      }
+      const state = new Uint32Array(16);
+      state[0] = 0x61707865;
+      state[1] = 0x3320646e;
+      state[2] = 0x79622d32;
+      state[3] = 0x6b206574;
+      const kdv = new DataView(kb.buffer, kb.byteOffset, 32);
+      const ndv = new DataView(nb.buffer, nb.byteOffset, 12);
+      for (let i = 0; i < 8; i += 1) state[4 + i] = kdv.getUint32(i * 4, true);
+      state[12] = ctr;
+      for (let i = 0; i < 3; i += 1) state[13 + i] = ndv.getUint32(i * 4, true);
+      const out = new Uint8Array(ib.length);
+      for (let off = 0; off < ib.length; off += 64) {
+        const block = jsChaCha20Block(state);
+        state[12] = (state[12] + 1) >>> 0;
+        const n = Math.min(64, ib.length - off);
+        for (let j = 0; j < n; j += 1) out[off + j] = ib[off + j] ^ block[j];
+      }
+      return out;
+    }
+
+    function varintEncode(value) {
+      const v = BigInt.asUintN(64, typeof value === "bigint" ? value : BigInt(value || 0));
+      const rec = records.dm_varint_simd;
+      if (rec.loaded && typeof rec.exports.varint_encode === "function") {
+        const base = ensureArena(rec, 16);
+        if (base >= 0) {
+          const n = rec.exports.varint_encode(v, base, 16);
+          if (n > 0 && n <= 16) {
+            return new Uint8Array(rec.exports.memory.buffer, base, n).slice();
+          }
+        }
+      }
+      const out = [];
+      let cur = v;
+      while (cur >= 0x80n) {
+        out.push(Number((cur & 0x7fn) | 0x80n));
+        cur >>= 7n;
+      }
+      out.push(Number(cur));
+      return new Uint8Array(out);
+    }
+
+    function varintDecode(bytes) {
+      const buf = toBytes(bytes);
+      const rec = records.dm_varint_simd;
+      if (rec.loaded && typeof rec.exports.varint_decode === "function") {
+        const outOff = align16(buf.length);
+        const base = ensureArena(rec, outOff + 16);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(buf, base);
+          const consumed = rec.exports.varint_decode(base, buf.length, base + outOff);
+          if (consumed > 0) {
+            const dv = new DataView(rec.exports.memory.buffer);
+            return { value: dv.getBigUint64(base + outOff, true), bytesRead: consumed };
+          }
+          return null;
+        }
+      }
+      let result = 0n;
+      let shift = 0n;
+      for (let i = 0; i < buf.length && i < 10; i += 1) {
+        const b = buf[i];
+        result |= BigInt(b & 0x7f) << shift;
+        if ((b & 0x80) === 0) return { value: result, bytesRead: i + 1 };
+        shift += 7n;
+      }
+      return null;
+    }
+
+    function lz4Compress(input) {
+      const src = toBytes(input);
+      const maxDst = src.length + Math.floor(src.length / 255) + 16;
+      const rec = records.dm_lz4_simd;
+      if (rec.loaded && typeof rec.exports.lz4_compress_fast === "function") {
+        const dstOff = align16(src.length);
+        const base = ensureArena(rec, dstOff + maxDst);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          const n = rec.exports.lz4_compress_fast(base, src.length, base + dstOff, maxDst);
+          if (n >= 0 && n <= maxDst) {
+            return new Uint8Array(rec.exports.memory.buffer, base + dstOff, n).slice();
+          }
+        }
+      }
+      if (src.length === 0) return new Uint8Array(0);
+      const out = [];
+      let litLen = src.length;
+      if (litLen < 15) {
+        out.push(litLen << 4);
+      } else {
+        out.push(0xf0);
+        litLen -= 15;
+        while (litLen >= 255) {
+          out.push(255);
+          litLen -= 255;
+        }
+        out.push(litLen);
+      }
+      for (let i = 0; i < src.length; i += 1) out.push(src[i]);
+      return new Uint8Array(out);
+    }
+
+    function lz4Decompress(input, maxOut = 65536) {
+      const src = toBytes(input);
+      const cap = Math.max(0, Number(maxOut) || 0);
+      const rec = records.dm_lz4_simd;
+      if (rec.loaded && typeof rec.exports.lz4_decompress === "function") {
+        const dstOff = align16(src.length);
+        const base = ensureArena(rec, dstOff + cap);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          const n = rec.exports.lz4_decompress(base, src.length, base + dstOff, cap);
+          if (n >= 0 && n <= cap) {
+            return new Uint8Array(rec.exports.memory.buffer, base + dstOff, n).slice();
+          }
+          return null;
+        }
+      }
+      const dst = new Uint8Array(cap);
+      let sp = 0;
+      let dp = 0;
+      while (sp < src.length) {
+        const token = src[sp++];
+        let litLen = token >>> 4;
+        if (litLen === 15) {
+          let b = 255;
+          while (b === 255 && sp < src.length) {
+            b = src[sp++];
+            litLen += b;
+          }
+        }
+        if (sp + litLen > src.length || dp + litLen > cap) return null;
+        dst.set(src.subarray(sp, sp + litLen), dp);
+        sp += litLen;
+        dp += litLen;
+        if (sp >= src.length) break;
+        if (sp + 2 > src.length) return null;
+        const offset = src[sp] | (src[sp + 1] << 8);
+        sp += 2;
+        if (offset === 0 || offset > dp) return null;
+        let matchLen = (token & 0x0f) + 4;
+        if ((token & 0x0f) === 15) {
+          let b = 255;
+          while (b === 255 && sp < src.length) {
+            b = src[sp++];
+            matchLen += b;
+          }
+        }
+        if (dp + matchLen > cap) return null;
+        for (let i = 0; i < matchLen; i += 1) {
+          dst[dp] = dst[dp - offset];
+          dp += 1;
+        }
+      }
+      return dst.slice(0, dp);
+    }
+
     const api = {
       ready,
       status: getStatus,
@@ -514,6 +807,14 @@
       ansiStrip,
       utf8Valid,
       mdFindFence,
+      urlFindQuery,
+      pathIsSafe,
+      commonPrefix,
+      chacha20Xor,
+      varintEncode,
+      varintDecode,
+      lz4Compress,
+      lz4Decompress,
     };
     window.__dmSimd = api;
     return api;
@@ -6391,11 +6692,12 @@
       if (acct && Array.isArray(acct.groups) && acct.groups.length > 0) {
         const parts = [];
         for (const g of acct.groups) {
-          const shortName = (g.displayName || "").toLowerCase().includes("gemini")
-            ? "Gemini"
-            : (g.displayName || "").toLowerCase().includes("claude")
-              ? "Claude"
-              : (g.displayName || "").split(/\s+/)[0] || "Quota";
+        const dn = g.displayName || "";
+        const shortName = (dmSimd ? dmSimd.ciIndexOf(dn, "gemini") >= 0 : dn.toLowerCase().includes("gemini"))
+          ? "Gemini"
+          : (dmSimd ? dmSimd.ciIndexOf(dn, "claude") >= 0 : dn.toLowerCase().includes("claude"))
+            ? "Claude"
+            : dn.split(/\s+/)[0] || "Quota";
           const buckets = Array.isArray(g.buckets) ? g.buckets : [];
           const weekly = buckets.find((b) => b.window === "weekly") || buckets[0];
           if (!weekly) continue;
@@ -6484,7 +6786,8 @@
   function findRingBucket(acct, col) {
     const groups = Array.isArray(acct?.groups) ? acct.groups : [];
     const group = groups.find((g) => {
-      const isGemini = String(g?.displayName || "").toLowerCase().includes("gemini");
+      const dn = String(g?.displayName || "");
+      const isGemini = dmSimd ? dmSimd.ciIndexOf(dn, "gemini") >= 0 : dn.toLowerCase().includes("gemini");
       return col.family === "gemini" ? isGemini : !isGemini;
     });
     const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
@@ -21776,9 +22079,13 @@ const OPENCODE_LOGO_SVG =
       for (const item of rowLookup.values()) {
         const matched =
           !q ||
-          item.builtin.toLowerCase().includes(q) ||
-          item.effective.toLowerCase().includes(q) ||
-          item.currentText.toLowerCase().includes(q);
+          (dmSimd
+            ? dmSimd.ciIndexOf(item.builtin, q) >= 0 ||
+              dmSimd.ciIndexOf(item.effective, q) >= 0 ||
+              dmSimd.ciIndexOf(item.currentText, q) >= 0
+            : item.builtin.toLowerCase().includes(q) ||
+              item.effective.toLowerCase().includes(q) ||
+              item.currentText.toLowerCase().includes(q));
         item.rowEl.hidden = !matched;
         if (matched) visibleCount += 1;
       }
@@ -25347,7 +25654,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       const q = String(query || "").trim().toLowerCase();
       const curCfg = engine.getConfig();
       for (const opt of engine.OPTIONS) {
-        if (q && !opt.title.toLowerCase().includes(q) && !opt.id.includes(q)) continue;
+        if (
+          q &&
+          !(dmSimd ? dmSimd.ciIndexOf(opt.title, q) >= 0 : opt.title.toLowerCase().includes(q)) &&
+          !opt.id.includes(q)
+        ) continue;
         const card = document.createElement("button");
         card.type = "button";
         card.className = `agy-bg-card${curCfg.id === opt.id ? " is-selected" : ""}`;
@@ -28061,7 +28372,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-conflict="1"]')) {
       if (!(hiddenEl instanceof HTMLElement)) continue;
       const rawText = (hiddenEl.textContent || "").trim();
-      if (hiddenEl.querySelector?.(CONFLICT_COMPOSER_SEL) || !rawText.toLowerCase().includes(CONFLICT_PHRASE)) {
+      if (
+        hiddenEl.querySelector?.(CONFLICT_COMPOSER_SEL) ||
+        !(dmSimd ? dmSimd.ciIndexOf(rawText, CONFLICT_PHRASE) >= 0 : rawText.toLowerCase().includes(CONFLICT_PHRASE))
+      ) {
         hiddenEl.style.removeProperty("display");
         hiddenEl.removeAttribute("data-agy-hidden-conflict");
         continue;
@@ -28082,11 +28396,12 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (el.querySelector?.(CONFLICT_COMPOSER_SEL)) continue;
       const raw = (el.textContent || "").trim();
       if (raw.length < 40 || raw.length > 220) continue;
-      if (!raw.toLowerCase().includes(CONFLICT_PHRASE)) continue;
+      if (!(dmSimd ? dmSimd.ciIndexOf(raw, CONFLICT_PHRASE) >= 0 : raw.toLowerCase().includes(CONFLICT_PHRASE))) continue;
       // Only match the innermost element containing the phrase so ancestors wrapping the composer stay visible.
       let childHasPhrase = false;
       for (const ch of el.children) {
-        if ((ch.textContent || "").toLowerCase().includes(CONFLICT_PHRASE)) {
+        const chText = ch.textContent || "";
+        if (dmSimd ? dmSimd.ciIndexOf(chText, CONFLICT_PHRASE) >= 0 : chText.toLowerCase().includes(CONFLICT_PHRASE)) {
           childHasPhrase = true;
           break;
         }
