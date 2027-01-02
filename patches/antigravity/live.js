@@ -4932,8 +4932,111 @@
   const JAIL_POPOVER_ID = "agy-jail-picker-popover";
   const JAIL_SHIELD_SVG =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.75L13 3.75V7.75C13 10.95 10.85 13.45 8 14.25C5.15 13.45 3 10.95 3 7.75V3.75L8 1.75Z"/></svg>';
+  const COMPOSER_POPOVER_TRIGGER_SELECTOR = [
+    '[data-testid="location-selector-trigger"]',
+    '[data-testid="project-selector-trigger"]',
+    '[data-testid="branch-pill-trigger"]',
+    '[data-testid="model-selector-trigger"]',
+    '[data-testid="permissions-selector-trigger"]',
+    '[data-testid="add-context-button"]',
+  ].join(", ");
   let jailPopoverCloseTimer = null;
   let jailPopoverGlobalListenersBound = false;
+  let jailPopoverOpenSeq = 0;
+  let suppressingJailOutsideClose = false;
+
+  function dispatchEscapeKey(target) {
+    if (!target || typeof target.dispatchEvent !== "function" || typeof KeyboardEvent !== "function") {
+      return;
+    }
+    try {
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    } catch {}
+  }
+
+  function isTriggerExpanded(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    return (
+      el.getAttribute("aria-expanded") === "true" ||
+      el.hasAttribute("data-popup-open") ||
+      el.getAttribute("data-state") === "open"
+    );
+  }
+
+  function getOpenCompetingMenus() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const el of document.querySelectorAll('[role="menu"], [role="listbox"]')) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.id === JAIL_POPOVER_ID || el.id === MENU_ID || el.id === ENV_SCOPE_MENU_ID) continue;
+      if (el.hidden || el.hasAttribute("hidden")) continue;
+      if (el.getAttribute("aria-hidden") === "true") continue;
+      if (el.style?.display === "none") continue;
+      if (el.hasAttribute("data-ending-style") || el.hasAttribute("data-closed") || el.getAttribute("data-state") === "closed") {
+        continue;
+      }
+      out.push(el);
+    }
+    return out;
+  }
+
+  function getExpandedComposerTriggers() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return [];
+    const seen = new Set();
+    const out = [];
+    const sel = `${COMPOSER_POPOVER_TRIGGER_SELECTOR}, .surface-composer-card [aria-expanded="true"], [data-agy-role="composer"] [aria-expanded="true"]`;
+    for (const el of document.querySelectorAll(sel)) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (!isTriggerExpanded(el)) continue;
+      if (el.getAttribute("data-testid") === "agy-jail-picker-trigger") continue;
+      if (seen.has(el)) continue;
+      seen.add(el);
+      out.push(el);
+    }
+    return out;
+  }
+
+  function dismissCompetingPopoversForJail(openSeq) {
+    if (typeof closeMenu === "function" && menuOpen) closeMenu();
+    if (typeof closeComposerEnvScopeMenu === "function") closeComposerEnvScopeMenu();
+    if (typeof closeAllModelFlyouts === "function") closeAllModelFlyouts();
+    if (typeof clearModelPickerTimers === "function") clearModelPickerTimers();
+
+    const openMenus = getOpenCompetingMenus();
+    const expandedTriggers = getExpandedComposerTriggers();
+    if (openMenus.length > 0 || expandedTriggers.length > 0) {
+      for (const m of openMenus) {
+        if (m.isConnected) dispatchEscapeKey(m);
+      }
+      dispatchEscapeKey(document);
+      if (typeof window !== "undefined") dispatchEscapeKey(window);
+    }
+
+    if (expandedTriggers.length === 0) return;
+    // Wait one macrotask so React/Base UI commits pointerdown/Escape closes before clicking any lingering trigger.
+    setTimeout(() => {
+      if (openSeq !== jailPopoverOpenSeq || !getFirejailUiState().popoverOpen) return;
+      if (getOpenCompetingMenus().length === 0) return;
+      for (const trig of expandedTriggers) {
+        if (!trig.isConnected || !isTriggerExpanded(trig)) continue;
+        suppressingJailOutsideClose = true;
+        try {
+          trig.click();
+        } catch {} finally {
+          suppressingJailOutsideClose = false;
+        }
+      }
+    }, 0);
+  }
 
   function closeJailPopover(immediate = false) {
     const fjState = getFirejailUiState();
@@ -5220,7 +5323,7 @@
       btn.className =
         "agy-button agy-button-custom inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary py-1 text-base rounded-full gap-1 pl-2 pr-1.5 w-fit min-w-0";
       btn.style.height = "28px";
-      btn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      // Let pointerdown propagate so Base UI outside-pointerdown dismisses open composer menus.
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -5228,9 +5331,8 @@
         if (st.popoverOpen) {
           closeJailPopover();
         } else {
-          try {
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          } catch {}
+          const openSeq = ++jailPopoverOpenSeq;
+          dismissCompetingPopoversForJail(openSeq);
           st.popoverOpen = true;
           btn.setAttribute("aria-expanded", "true");
           void fetchFirejailUiState(true);
@@ -5240,15 +5342,25 @@
       locBtn.parentElement.insertBefore(btn, locBtn.nextSibling);
       if (!jailPopoverGlobalListenersBound) {
         jailPopoverGlobalListenersBound = true;
-        document.addEventListener("click", (ev) => {
+        const closeJailOnOutsideInteraction = (ev) => {
+          if (suppressingJailOutsideClose) return;
           const st = getFirejailUiState();
           if (!st.popoverOpen) return;
+          const target = ev?.target;
           const pop = document.getElementById(JAIL_POPOVER_ID);
-          if (pop && pop.contains(ev.target)) return;
+          if (pop && target && pop.contains(target)) return;
           const curTrig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
-          if (curTrig && curTrig.contains(ev.target)) return;
-          closeJailPopover();
-        });
+          if (curTrig && target && curTrig.contains(target)) return;
+          const isTrigger = Boolean(
+            target instanceof Element &&
+              target.closest(
+                `${COMPOSER_POPOVER_TRIGGER_SELECTOR}, #sidebar-account-footer-button, .agy-tabstrip-profile, #${SIDEBAR_PROFILE_BAR_ID}, [aria-haspopup]`
+              )
+          );
+          closeJailPopover(isTrigger);
+        };
+        document.addEventListener("pointerdown", closeJailOnOutsideInteraction, true);
+        document.addEventListener("click", closeJailOnOutsideInteraction, true);
         document.addEventListener("keydown", (ev) => {
           if (ev.key !== "Escape") return;
           const st = getFirejailUiState();
