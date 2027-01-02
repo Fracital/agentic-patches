@@ -11667,6 +11667,22 @@ html.light #agy-jail-picker-popover select {
   border-color: rgba(232, 72, 152, 0.65) !important;
 }
 
+#agy-jail-picker-popover .agy-jail-cwd-hint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: rgba(244, 240, 248, 0.62);
+  padding: 0 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-cwd-hint,
+html.light #agy-jail-picker-popover .agy-jail-cwd-hint {
+  color: rgba(24, 24, 27, 0.62);
+}
+
 #agy-jail-picker-popover .agy-jail-quick-chips {
   display: flex;
   flex-wrap: wrap;
@@ -12315,6 +12331,12 @@ html.light #agy-jail-picker-popover .agy-jail-error {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.agy-bridge-btn[hidden],
+.agy-bridge-revoke-all-btn[hidden],
+.agy-bridge-error[hidden] {
+  display: none !important;
 }
 
 .agy-bridge-revoke-all-btn {

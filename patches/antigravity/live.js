@@ -4789,7 +4789,7 @@
     }
   }
 
-  const JAIL_QUICK_COMMANDS = ["pwd", "ls -la", "git status"];
+  const JAIL_QUICK_COMMANDS = ["pwd", "ls -la", "git status", "git diff --stat"];
   const JAIL_HISTORY_LIMIT = 20;
   let jailCopyTimer = null;
 
@@ -5296,6 +5296,19 @@
       execWrap.appendChild(execRow);
 
       const hasLinkedProj = Boolean(activeJailObj && activeJailObj.projectPath);
+      const jailDefaultDir = String(activeJailObj?.privateDir || `~/jails/${activeJail}`);
+      const cwdHint = document.createElement("div");
+      cwdHint.className = "agy-jail-cwd-hint";
+      cwdHint.setAttribute("data-testid", "jail-exec-cwd");
+      const updateCwdHint = () => {
+        const useProj = hasLinkedProj && Boolean(fjState.inProjectExec);
+        const targetDir = useProj ? String(activeJailObj.projectPath) : jailDefaultDir;
+        cwdHint.textContent = `in ${targetDir}`;
+        cwdHint.title = targetDir;
+      };
+      updateCwdHint();
+      execWrap.appendChild(cwdHint);
+
       const chipsRow = document.createElement("div");
       chipsRow.className = "agy-jail-quick-chips";
       chipsRow.setAttribute("role", "group");
@@ -5330,6 +5343,7 @@
         projChk.checked = Boolean(fjState.inProjectExec);
         projChk.addEventListener("change", () => {
           fjState.inProjectExec = projChk.checked;
+          updateCwdHint();
         });
         projToggle.appendChild(projChk);
         projToggle.appendChild(document.createTextNode("Run in linked project dir"));
@@ -11324,11 +11338,29 @@
       countPill.textContent = `${n} device${n === 1 ? "" : "s"}`;
     }
 
-    const revokeAllBtn = modal.querySelector('[data-testid="agy-bridge-revoke-all-btn"]');
-    if (revokeAllBtn instanceof HTMLButtonElement) {
-      revokeAllBtn.hidden = bridgeDeviceState.devices.length < 2;
-      revokeAllBtn.disabled = Boolean(bridgeDeviceState.revokingId || bridgeDeviceState.revokingAll);
-      revokeAllBtn.textContent = bridgeDeviceState.revokingAll ? "Revoking..." : "Revoke All";
+    const devHeaderActions = modal.querySelector(".agy-bridge-devices-header-actions");
+    let revokeAllBtn = modal.querySelector('[data-testid="agy-bridge-revoke-all-btn"]');
+    if (bridgeDeviceState.devices.length < 2) {
+      if (revokeAllBtn) {
+        revokeAllBtn.remove();
+      }
+    } else {
+      if (!(revokeAllBtn instanceof HTMLButtonElement) && devHeaderActions) {
+        revokeAllBtn = document.createElement("button");
+        revokeAllBtn.type = "button";
+        revokeAllBtn.className = "agy-bridge-btn agy-bridge-btn--danger agy-bridge-revoke-all-btn";
+        revokeAllBtn.setAttribute("data-testid", "agy-bridge-revoke-all-btn");
+        revokeAllBtn.addEventListener("click", () => {
+          void revokeAllBridgeDevices();
+        });
+        devHeaderActions.appendChild(revokeAllBtn);
+      }
+      if (revokeAllBtn instanceof HTMLButtonElement) {
+        revokeAllBtn.hidden = false;
+        revokeAllBtn.style.display = "";
+        revokeAllBtn.disabled = Boolean(bridgeDeviceState.revokingId || bridgeDeviceState.revokingAll);
+        revokeAllBtn.textContent = bridgeDeviceState.revokingAll ? "Revoking..." : "Revoke All";
+      }
     }
 
     const listEl = modal.querySelector('[data-testid="agy-bridge-devices-list"]');
@@ -11522,7 +11554,14 @@
         bridgeDeviceState.error = formatBridgeHttpError(res, data, "Could not revoke all devices");
         return;
       }
-      await fetchBridgeDevices(runSeq);
+      if (Array.isArray(data.devices)) {
+        bridgeDeviceState.devices = data.devices;
+        if ("current_device_id" in data) {
+          bridgeDeviceState.currentDeviceId = data.current_device_id ? String(data.current_device_id) : "";
+        }
+      } else {
+        await fetchBridgeDevices(runSeq);
+      }
     } catch {
       if (runSeq !== bridgeDeviceState.seq) return;
       bridgeDeviceState.error = "Unable to reach the pairing daemon to revoke devices.";
@@ -11671,17 +11710,7 @@
     const countPill = document.createElement("span");
     countPill.className = "agy-bridge-count-pill";
     countPill.textContent = "0 devices";
-    const revokeAllBtn = document.createElement("button");
-    revokeAllBtn.type = "button";
-    revokeAllBtn.className = "agy-bridge-btn agy-bridge-btn--danger agy-bridge-revoke-all-btn";
-    revokeAllBtn.setAttribute("data-testid", "agy-bridge-revoke-all-btn");
-    revokeAllBtn.textContent = "Revoke All";
-    revokeAllBtn.hidden = true;
-    revokeAllBtn.addEventListener("click", () => {
-      void revokeAllBridgeDevices();
-    });
     devHeaderActions.appendChild(countPill);
-    devHeaderActions.appendChild(revokeAllBtn);
     devHeader.appendChild(devTitle);
     devHeader.appendChild(devHeaderActions);
     const devList = document.createElement("div");
