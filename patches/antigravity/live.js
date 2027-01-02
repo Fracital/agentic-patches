@@ -4907,6 +4907,7 @@
   const JAIL_SHIELD_SVG =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.75L13 3.75V7.75C13 10.95 10.85 13.45 8 14.25C5.15 13.45 3 10.95 3 7.75V3.75L8 1.75Z"/></svg>';
   let jailPopoverCloseTimer = null;
+  let jailPopoverGlobalListenersBound = false;
 
   function closeJailPopover(immediate = false) {
     const fjState = getFirejailUiState();
@@ -5071,9 +5072,9 @@
       });
       pop.appendChild(execWrap);
       if (fjState.lastExecOutput || fjState.lastExecCode !== null) {
+        const isErr = fjState.lastExecCode !== null && fjState.lastExecCode !== 0;
         const outPre = document.createElement("pre");
-        outPre.className = "mx-1.5 mt-1 px-2 py-1 rounded-md text-xs bg-secondary text-foreground overflow-x-auto";
-        outPre.style.cssText = "max-height:80px;overflow-y:auto;margin:4px 6px 2px;white-space:pre-wrap;font-size:11px;";
+        outPre.className = "agy-jail-exec-output" + (isErr ? " is-error" : "");
         outPre.textContent = `[exit ${fjState.lastExecCode ?? 0}] ${fjState.lastExecOutput || "(no output)"}`;
         pop.appendChild(outPre);
       }
@@ -5168,7 +5169,8 @@
 
     if (fjState.lastError) {
       const errEl = document.createElement("div");
-      errEl.className = "px-2 py-1 text-xs text-destructive";
+      errEl.className = "agy-jail-error";
+      errEl.setAttribute("role", "alert");
       errEl.textContent = fjState.lastError;
       pop.appendChild(errEl);
     }
@@ -5210,20 +5212,31 @@
         }
       });
       locBtn.parentElement.insertBefore(btn, locBtn.nextSibling);
-      document.addEventListener("click", (ev) => {
-        const st = getFirejailUiState();
-        if (!st.popoverOpen) return;
-        const pop = document.getElementById(JAIL_POPOVER_ID);
-        if (pop && pop.contains(ev.target)) return;
-        if (btn.contains(ev.target)) return;
-        closeJailPopover();
-      });
-      document.addEventListener("keydown", (ev) => {
-        if (ev.key !== "Escape") return;
-        const st = getFirejailUiState();
-        if (!st.popoverOpen) return;
-        closeJailPopover();
-      });
+      if (!jailPopoverGlobalListenersBound) {
+        jailPopoverGlobalListenersBound = true;
+        document.addEventListener("click", (ev) => {
+          const st = getFirejailUiState();
+          if (!st.popoverOpen) return;
+          const pop = document.getElementById(JAIL_POPOVER_ID);
+          if (pop && pop.contains(ev.target)) return;
+          const curTrig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
+          if (curTrig && curTrig.contains(ev.target)) return;
+          closeJailPopover();
+        });
+        document.addEventListener("keydown", (ev) => {
+          if (ev.key !== "Escape") return;
+          const st = getFirejailUiState();
+          if (!st.popoverOpen) return;
+          ev.stopPropagation();
+          const pop = document.getElementById(JAIL_POPOVER_ID);
+          const restoreFocus = Boolean(pop && document.activeElement && pop.contains(document.activeElement));
+          closeJailPopover();
+          if (restoreFocus) {
+            const curTrig = document.querySelector('[data-testid="agy-jail-picker-trigger"]');
+            if (curTrig instanceof HTMLElement) curTrig.focus();
+          }
+        });
+      }
     } else if (btn.parentElement !== locBtn.parentElement) {
       locBtn.parentElement.insertBefore(btn, locBtn.nextSibling);
     }
@@ -17757,6 +17770,7 @@ const OPENCODE_LOGO_SVG =
     }
     const modal = document.getElementById(SIDEBAR_USAGE_MODAL_ID);
     if (modal && modal.classList) {
+      bd.classList?.add("is-closing");
       modal.classList.add("is-closing");
       sidebarUsageModalCloseTimer = setTimeout(() => {
         sidebarUsageModalCloseTimer = null;

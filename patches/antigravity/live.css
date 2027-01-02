@@ -2847,6 +2847,9 @@ html.agy-bg-active.agy-bg-glass [role="alertdialog"]:not([data-agy-hidden-auth-o
 [data-testid="modal-backdrop"]:not([data-agy-hidden-auth-backdrop="1"]),
 .settings-modal-backdrop:not([data-agy-hidden-auth-backdrop="1"]) {
   background-color: rgba(0, 0, 0, 0.62) !important;
+  -webkit-backdrop-filter: blur(6px) saturate(1.12);
+  backdrop-filter: blur(6px) saturate(1.12);
+  animation: agy-fade-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 [role="dialog"].settings-modal-container {
@@ -3556,11 +3559,11 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
 @keyframes agy-dialog-in {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(4px);
+    transform: translateY(6px) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -11553,6 +11556,21 @@ html.light svg.home-greeting-mark {
   }
 }
 
+/* Lexical mounts empty typeahead listbox portals directly under body at y=innerHeight;
+   suppress their border/box so they never add +2px vertical scroll overflow. */
+[role="listbox"]:empty,
+[aria-label="Typeahead menu"][role="listbox"]:empty {
+  display: none !important;
+  border: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* Smooth spring open/close transitions and mobile width clamping for Jail picker popover. */
 @keyframes agy-jail-popover-in {
   from {
@@ -11569,13 +11587,15 @@ html.light svg.home-greeting-mark {
   width: min(320px, calc(100vw - 16px)) !important;
   max-width: min(360px, calc(100vw - 16px)) !important;
   box-sizing: border-box !important;
-  background-color: rgba(18, 12, 22, 0.82) !important;
+  background-color: rgba(18, 12, 22, 0.84) !important;
   -webkit-backdrop-filter: blur(16px) saturate(1.35) !important;
   backdrop-filter: blur(16px) saturate(1.35) !important;
-  border: 1px solid rgba(232, 72, 152, 0.2) !important;
+  border: 1px solid rgba(232, 72, 152, 0.22) !important;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
   transform-origin: bottom left;
-  animation: agy-jail-popover-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.4, 0, 1, 1);
+  animation: agy-jail-popover-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1), transform 150ms cubic-bezier(0.4, 0, 1, 1);
+  will-change: opacity, transform;
 }
 
 #agy-jail-picker-popover.is-closing {
@@ -11586,25 +11606,195 @@ html.light svg.home-greeting-mark {
 
 html.agy-theme-light #agy-jail-picker-popover,
 html.light #agy-jail-picker-popover {
-  background-color: rgba(255, 255, 255, 0.88) !important;
+  background-color: rgba(255, 255, 255, 0.9) !important;
   border-color: rgba(0, 0, 0, 0.12) !important;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.7) !important;
+}
+
+#agy-jail-picker-popover [role="menuitem"],
+#agy-jail-picker-popover button,
+#agy-jail-picker-popover input,
+#agy-jail-picker-popover select {
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#agy-jail-picker-popover [role="menuitem"]:active,
+#agy-jail-picker-popover button:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+#agy-jail-picker-popover input[type="text"],
+#agy-jail-picker-popover select {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+html.agy-theme-light #agy-jail-picker-popover input[type="text"],
+html.light #agy-jail-picker-popover input[type="text"],
+html.agy-theme-light #agy-jail-picker-popover select,
+html.light #agy-jail-picker-popover select {
+  border-color: rgba(0, 0, 0, 0.12);
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+#agy-jail-picker-popover input[type="text"]:hover,
+#agy-jail-picker-popover select:hover {
+  border-color: rgba(232, 72, 152, 0.36);
+}
+
+#agy-jail-picker-popover [role="menuitem"]:focus-visible,
+#agy-jail-picker-popover button:focus-visible,
+#agy-jail-picker-popover input:focus-visible,
+#agy-jail-picker-popover select:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(232, 72, 152, 0.58) !important;
+  border-color: rgba(232, 72, 152, 0.65) !important;
+}
+
+#agy-jail-picker-popover .agy-jail-exec-output {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
+  font-size: 11px !important;
+  line-height: 1.45 !important;
+  max-height: 92px;
+  overflow-y: auto;
+  overflow-x: auto;
+  margin: 4px 6px 2px;
+  padding: 6px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 6, 12, 0.64);
+  color: rgba(244, 240, 248, 0.94);
+}
+
+#agy-jail-picker-popover .agy-jail-exec-output.is-error {
+  border-color: rgba(244, 114, 182, 0.42);
+  background: rgba(120, 20, 56, 0.28);
+  color: #fbcfe8;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-output,
+html.light #agy-jail-picker-popover .agy-jail-exec-output {
+  border-color: rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.045);
+  color: rgba(24, 24, 27, 0.92);
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-exec-output.is-error,
+html.light #agy-jail-picker-popover .agy-jail-exec-output.is-error {
+  border-color: rgba(220, 38, 38, 0.34);
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+}
+
+#agy-jail-picker-popover .agy-jail-error {
+  margin: 2px 6px 2px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(244, 114, 182, 0.38);
+  background: rgba(120, 20, 56, 0.24);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fbcfe8;
+  word-break: break-word;
+}
+
+html.agy-theme-light #agy-jail-picker-popover .agy-jail-error,
+html.light #agy-jail-picker-popover .agy-jail-error {
+  border-color: rgba(220, 38, 38, 0.32);
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+}
+
+/* Crisp 140ms hover/active/focus-visible states for composer pills, sidebar rows, and header buttons. */
+[data-testid="location-selector-trigger"],
+[data-testid="agy-jail-picker-trigger"],
+[data-testid="project-selector-trigger"],
+[data-testid="branch-pill-trigger"],
+[data-testid="model-selector-trigger"],
+[data-testid="permissions-selector-trigger"],
+[data-testid="add-context-button"],
+[data-testid="conversation-row-sidebar"],
+[data-testid="conversation-archive-button"],
+[data-testid="conversation-kebab"],
+[data-main-content-header] [data-testid="pane-titlebar-toolbar"] button,
+[data-testid="titlebar-more-actions"],
+[data-testid="titlebar-extension-shortcut"],
+[data-agy-usage-cluster="1"] > button,
+#agy-sidebar-usage-toggle-btn {
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-testid="location-selector-trigger"]:active:not(:disabled),
+[data-testid="agy-jail-picker-trigger"]:active:not(:disabled),
+[data-testid="project-selector-trigger"]:active:not(:disabled),
+[data-testid="branch-pill-trigger"]:active:not(:disabled),
+[data-testid="model-selector-trigger"]:active:not(:disabled),
+[data-testid="permissions-selector-trigger"]:active:not(:disabled),
+[data-testid="add-context-button"]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+[data-testid="conversation-archive-button"]:active:not(:disabled),
+[data-testid="conversation-kebab"]:active:not(:disabled),
+[data-main-content-header] [data-testid="pane-titlebar-toolbar"] button:active:not(:disabled),
+[data-testid="titlebar-more-actions"]:active:not(:disabled),
+[data-testid="titlebar-extension-shortcut"]:active:not(:disabled),
+[data-agy-usage-cluster="1"] > button:active:not(:disabled),
+#agy-sidebar-usage-toggle-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+[data-testid="location-selector-trigger"]:focus-visible,
+[data-testid="agy-jail-picker-trigger"]:focus-visible,
+[data-testid="project-selector-trigger"]:focus-visible,
+[data-testid="branch-pill-trigger"]:focus-visible,
+[data-testid="model-selector-trigger"]:focus-visible,
+[data-testid="permissions-selector-trigger"]:focus-visible,
+[data-testid="add-context-button"]:focus-visible,
+[data-testid="conversation-archive-button"]:focus-visible,
+[data-testid="conversation-kebab"]:focus-visible,
+[data-main-content-header] [data-testid="pane-titlebar-toolbar"] button:focus-visible,
+[data-testid="titlebar-more-actions"]:focus-visible,
+[data-testid="titlebar-extension-shortcut"]:focus-visible,
+[data-agy-usage-cluster="1"] > button:focus-visible,
+#agy-sidebar-usage-toggle-btn:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(232, 72, 152, 0.55) !important;
+}
+
+[data-testid="conversation-row-sidebar"]:focus-visible {
+  outline: none !important;
+  box-shadow: inset 0 0 0 1.5px rgba(232, 72, 152, 0.55) !important;
 }
 
 /* Subtle exit/enter transition support for Darkmatter menus and modals. */
-@keyframes agy-dialog-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
 .settings-modal-container,
 [role="dialog"].agy-overlay {
-  animation: agy-dialog-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: agy-dialog-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#agy-sidebar-usage-backdrop {
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+#agy-sidebar-usage-backdrop.is-closing {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 #agy-account-menu.is-closing,
@@ -11613,7 +11803,7 @@ html.light #agy-jail-picker-popover {
   opacity: 0 !important;
   transform: translateY(6px) scale(0.98) !important;
   pointer-events: none !important;
-  transition: opacity 150ms ease, transform 150ms cubic-bezier(0.4, 0, 1, 1) !important;
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1), transform 150ms cubic-bezier(0.4, 0, 1, 1) !important;
 }
 
 .agy-menu-signout-btn {
@@ -11627,6 +11817,28 @@ html.light #agy-jail-picker-popover {
 
 @media (prefers-reduced-motion: reduce) {
   #agy-jail-picker-popover,
+  #agy-jail-picker-popover [role="menuitem"],
+  #agy-jail-picker-popover button,
+  #agy-jail-picker-popover input,
+  #agy-jail-picker-popover select,
+  [data-testid="modal-backdrop"]:not([data-agy-hidden-auth-backdrop="1"]),
+  .settings-modal-backdrop:not([data-agy-hidden-auth-backdrop="1"]),
+  [data-testid="location-selector-trigger"],
+  [data-testid="agy-jail-picker-trigger"],
+  [data-testid="project-selector-trigger"],
+  [data-testid="branch-pill-trigger"],
+  [data-testid="model-selector-trigger"],
+  [data-testid="permissions-selector-trigger"],
+  [data-testid="add-context-button"],
+  [data-testid="conversation-row-sidebar"],
+  [data-testid="conversation-archive-button"],
+  [data-testid="conversation-kebab"],
+  [data-main-content-header] [data-testid="pane-titlebar-toolbar"] button,
+  [data-testid="titlebar-more-actions"],
+  [data-testid="titlebar-extension-shortcut"],
+  [data-agy-usage-cluster="1"] > button,
+  #agy-sidebar-usage-toggle-btn,
+  #agy-sidebar-usage-backdrop,
   .settings-modal-container,
   [role="dialog"].agy-overlay {
     animation: none !important;
@@ -11634,10 +11846,30 @@ html.light #agy-jail-picker-popover {
   }
 
   #agy-jail-picker-popover.is-closing,
+  #agy-sidebar-usage-backdrop.is-closing,
   #agy-account-menu.is-closing,
   #agy-sidebar-usage-modal.is-closing,
   [role="dialog"].is-closing {
     transition: none !important;
+  }
+
+  [data-testid="location-selector-trigger"]:active:not(:disabled),
+  [data-testid="agy-jail-picker-trigger"]:active:not(:disabled),
+  [data-testid="project-selector-trigger"]:active:not(:disabled),
+  [data-testid="branch-pill-trigger"]:active:not(:disabled),
+  [data-testid="model-selector-trigger"]:active:not(:disabled),
+  [data-testid="permissions-selector-trigger"]:active:not(:disabled),
+  [data-testid="add-context-button"]:active:not(:disabled),
+  [data-testid="conversation-archive-button"]:active:not(:disabled),
+  [data-testid="conversation-kebab"]:active:not(:disabled),
+  [data-main-content-header] [data-testid="pane-titlebar-toolbar"] button:active:not(:disabled),
+  [data-testid="titlebar-more-actions"]:active:not(:disabled),
+  [data-testid="titlebar-extension-shortcut"]:active:not(:disabled),
+  [data-agy-usage-cluster="1"] > button:active:not(:disabled),
+  #agy-sidebar-usage-toggle-btn:active:not(:disabled),
+  #agy-jail-picker-popover [role="menuitem"]:active,
+  #agy-jail-picker-popover button:active:not(:disabled) {
+    transform: none !important;
   }
 }
 
