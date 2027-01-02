@@ -110,6 +110,429 @@
     window.__agyHotReloadCss = applyLiveCssInPlace;
   }
 
+  let dmSimdWarmTimer = null;
+  let dmSimdWarmIdleId = null;
+
+  function installDmSimdBridge() {
+    if (typeof window === "undefined") return null;
+    if (window.__dmSimd && typeof window.__dmSimd.ciIndexOf === "function") {
+      return window.__dmSimd;
+    }
+
+    const MODULE_NAMES = [
+      "dm_fuzzy_simd",
+      "dm_sse_simd",
+      "dm_ws_simd",
+      "dm_sha256_simd",
+      "dm_b64_simd",
+      "dm_ansi_simd",
+      "dm_md_simd",
+    ];
+    const WASM_BASE = "/wasm/";
+    const PAGE_SIZE = 65536;
+    const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+    const textDecoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
+    const fatalUtf8Decoder =
+      typeof TextDecoder === "function"
+        ? (() => {
+            try {
+              return new TextDecoder("utf-8", { fatal: true });
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+
+    const records = Object.create(null);
+    for (const name of MODULE_NAMES) {
+      records[name] = {
+        name,
+        loaded: false,
+        error: null,
+        promise: null,
+        exports: null,
+        arenaBase: 0,
+        arenaCap: 0,
+      };
+    }
+
+    function normalizeName(name) {
+      if (typeof name !== "string") return "";
+      const trimmed = name.trim().replace(/^\/wasm\//, "").replace(/\.wasm$/i, "");
+      return Object.prototype.hasOwnProperty.call(records, trimmed) ? trimmed : "";
+    }
+
+    function align16(n) {
+      return (n + 15) & ~15;
+    }
+
+    function ensureArena(rec, neededBytes) {
+      const mem = rec && rec.exports ? rec.exports.memory : null;
+      if (!mem || !mem.buffer) return -1;
+      const required = Math.max(16, align16(neededBytes));
+      try {
+        if (rec.arenaBase === 0) {
+          const start = align16(mem.buffer.byteLength);
+          const pages = Math.max(1, Math.ceil(required / PAGE_SIZE));
+          mem.grow(pages);
+          rec.arenaBase = start;
+          rec.arenaCap = mem.buffer.byteLength - start;
+        } else if (required > rec.arenaCap) {
+          const extra = required - rec.arenaCap;
+          const pages = Math.ceil(extra / PAGE_SIZE);
+          mem.grow(pages);
+          rec.arenaCap = mem.buffer.byteLength - rec.arenaBase;
+        }
+        return rec.arenaBase;
+      } catch {
+        return -1;
+      }
+    }
+
+    function encodeUtf8(str) {
+      const s = String(str == null ? "" : str);
+      if (textEncoder) return textEncoder.encode(s);
+      const out = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i += 1) {
+        out[i] = s.charCodeAt(i) & 0x7f;
+      }
+      return out;
+    }
+
+    function decodeUtf8(bytes) {
+      if (textDecoder) return textDecoder.decode(bytes);
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        s += String.fromCharCode(bytes[i]);
+      }
+      return s;
+    }
+
+    function loadOne(rawName) {
+      const name = normalizeName(rawName);
+      if (!name) return Promise.resolve(false);
+      const rec = records[name];
+      if (rec.loaded) return Promise.resolve(true);
+      if (rec.promise) return rec.promise;
+      if (typeof WebAssembly !== "object" || typeof fetch !== "function") {
+        rec.error = "webassembly_or_fetch_unavailable";
+        return Promise.resolve(false);
+      }
+
+      const url = WASM_BASE + name + ".wasm";
+      rec.promise = (async () => {
+        try {
+          const resp = await fetch(url, { credentials: "same-origin" });
+          if (!resp || !resp.ok) {
+            throw new Error("http_" + (resp ? resp.status : "error"));
+          }
+          let result = null;
+          if (typeof WebAssembly.instantiateStreaming === "function") {
+            try {
+              result = await WebAssembly.instantiateStreaming(resp.clone(), {});
+            } catch {
+              const buf = await resp.arrayBuffer();
+              result = await WebAssembly.instantiate(buf, {});
+            }
+          } else {
+            const buf = await resp.arrayBuffer();
+            result = await WebAssembly.instantiate(buf, {});
+          }
+          const inst = result && result.instance ? result.instance : result;
+          if (!inst || !inst.exports) {
+            throw new Error("missing_exports");
+          }
+          rec.exports = inst.exports;
+          rec.loaded = true;
+          rec.error = null;
+          return true;
+        } catch (err) {
+          rec.loaded = false;
+          rec.error = err && err.message ? String(err.message) : String(err);
+          rec.promise = null;
+          return false;
+        }
+      })();
+      return rec.promise;
+    }
+
+    function getStatus() {
+      const out = Object.create(null);
+      for (const name of MODULE_NAMES) {
+        const rec = records[name];
+        out[name] = { loaded: rec.loaded, error: rec.error };
+      }
+      return out;
+    }
+
+    async function ready(name) {
+      if (typeof name === "string" && name.trim().length > 0) {
+        return loadOne(name);
+      }
+      await Promise.all(MODULE_NAMES.map((m) => loadOne(m)));
+      return getStatus();
+    }
+
+    function jsFuzzyScore(hay, needle) {
+      const h = String(hay == null ? "" : hay).toLowerCase();
+      const n = String(needle == null ? "" : needle).toLowerCase();
+      if (!n.length) return 0;
+      let hi = 0;
+      let score = 0;
+      let consecutive = 0;
+      for (let ni = 0; ni < n.length; ni += 1) {
+        const ch = n.charCodeAt(ni);
+        let found = -1;
+        while (hi < h.length) {
+          if (h.charCodeAt(hi) === ch) {
+            found = hi;
+            hi += 1;
+            break;
+          }
+          hi += 1;
+        }
+        if (found < 0) return -1;
+        if (found > 0 && (h.charCodeAt(found - 1) === 32 || h.charCodeAt(found - 1) === 45 || h.charCodeAt(found - 1) === 95)) {
+          score += 5;
+        }
+        consecutive = ni > 0 && found === hi - 1 ? consecutive + 1 : 1;
+        score += 1 + consecutive;
+      }
+      return score;
+    }
+
+    function ciIndexOf(hay, needle) {
+      const hStr = String(hay == null ? "" : hay);
+      const nStr = String(needle == null ? "" : needle);
+      if (!nStr.length) return 0;
+      const rec = records.dm_fuzzy_simd;
+      if (rec.loaded && typeof rec.exports.ci_index_of === "function") {
+        const hb = encodeUtf8(hStr);
+        const nb = encodeUtf8(nStr);
+        const nOff = align16(hb.length);
+        const base = ensureArena(rec, nOff + nb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(hb, base);
+          view.set(nb, base + nOff);
+          return rec.exports.ci_index_of(base, hb.length, base + nOff, nb.length);
+        }
+      }
+      return hStr.toLowerCase().indexOf(nStr.toLowerCase());
+    }
+
+    function fuzzyScore(hay, needle) {
+      const hStr = String(hay == null ? "" : hay);
+      const nStr = String(needle == null ? "" : needle);
+      if (!nStr.length) return 0;
+      const rec = records.dm_fuzzy_simd;
+      if (rec.loaded && typeof rec.exports.fuzzy_score === "function") {
+        const hb = encodeUtf8(hStr);
+        const nb = encodeUtf8(nStr);
+        const nOff = align16(hb.length);
+        const base = ensureArena(rec, nOff + nb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(hb, base);
+          view.set(nb, base + nOff);
+          return rec.exports.fuzzy_score(base, hb.length, base + nOff, nb.length);
+        }
+      }
+      return jsFuzzyScore(hStr, nStr);
+    }
+
+    function escapeJsonStr(str) {
+      const s = String(str == null ? "" : str);
+      const rec = records.dm_sse_simd;
+      if (rec.loaded && typeof rec.exports.escape_json_str === "function") {
+        const sb = encodeUtf8(s);
+        const dstOff = align16(sb.length);
+        const dstCap = Math.max(64, sb.length * 6 + 16);
+        const base = ensureArena(rec, dstOff + dstCap);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          const written = rec.exports.escape_json_str(base, sb.length, base + dstOff, dstCap);
+          if (written >= 0 && written <= dstCap) {
+            return decodeUtf8(new Uint8Array(rec.exports.memory.buffer, base + dstOff, written));
+          }
+        }
+      }
+      return JSON.stringify(s).slice(1, -1);
+    }
+
+    function sha256Hex(str) {
+      const s = String(str == null ? "" : str);
+      const rec = records.dm_sha256_simd;
+      if (
+        rec.loaded &&
+        typeof rec.exports.sha256 === "function" &&
+        typeof rec.exports.hex_encode === "function"
+      ) {
+        const sb = encodeUtf8(s);
+        const digestOff = align16(sb.length);
+        const hexOff = digestOff + 32;
+        const base = ensureArena(rec, hexOff + 64);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          rec.exports.sha256(base, sb.length, base + digestOff);
+          rec.exports.hex_encode(base + digestOff, 32, base + hexOff);
+          return decodeUtf8(new Uint8Array(rec.exports.memory.buffer, base + hexOff, 64));
+        }
+      }
+      return null;
+    }
+
+    function b64Encode(str, urlSafe = false) {
+      const s = String(str == null ? "" : str);
+      const sb = encodeUtf8(s);
+      const rec = records.dm_b64_simd;
+      if (rec.loaded && typeof rec.exports.b64_encode === "function") {
+        const dstOff = align16(sb.length);
+        const dstCap = Math.ceil(sb.length / 3) * 4 + 4;
+        const base = ensureArena(rec, dstOff + dstCap);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          const written = rec.exports.b64_encode(base, sb.length, base + dstOff, urlSafe ? 1 : 0);
+          if (written >= 0 && written <= dstCap) {
+            return decodeUtf8(new Uint8Array(rec.exports.memory.buffer, base + dstOff, written));
+          }
+        }
+      }
+      if (typeof btoa === "function") {
+        let bin = "";
+        for (let i = 0; i < sb.length; i += 1) {
+          bin += String.fromCharCode(sb[i]);
+        }
+        let b64 = btoa(bin);
+        if (urlSafe) {
+          b64 = b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        }
+        return b64;
+      }
+      return "";
+    }
+
+    function ansiStrip(str) {
+      const s = String(str == null ? "" : str);
+      const rec = records.dm_ansi_simd;
+      if (rec.loaded && typeof rec.exports.ansi_strip === "function") {
+        const sb = encodeUtf8(s);
+        const dstOff = align16(sb.length);
+        const base = ensureArena(rec, dstOff + sb.length + 16);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          const written = rec.exports.ansi_strip(base, sb.length, base + dstOff);
+          if (written >= 0 && written <= sb.length) {
+            return decodeUtf8(new Uint8Array(rec.exports.memory.buffer, base + dstOff, written));
+          }
+        }
+      }
+      return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    }
+
+    function utf8Valid(bytes) {
+      let buf = null;
+      if (bytes instanceof Uint8Array) {
+        buf = bytes;
+      } else if (bytes instanceof ArrayBuffer) {
+        buf = new Uint8Array(bytes);
+      } else if (ArrayBuffer.isView(bytes)) {
+        buf = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      } else if (bytes && typeof bytes.length === "number" && typeof bytes !== "string") {
+        buf = Uint8Array.from(bytes);
+      } else {
+        buf = encodeUtf8(bytes);
+      }
+      const rec = records.dm_ansi_simd;
+      if (rec.loaded && typeof rec.exports.utf8_valid === "function") {
+        const base = ensureArena(rec, buf.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(buf, base);
+          return rec.exports.utf8_valid(base, buf.length) !== 0;
+        }
+      }
+      if (fatalUtf8Decoder) {
+        try {
+          fatalUtf8Decoder.decode(buf);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function mdFindFence(str, start = 0) {
+      const s = String(str == null ? "" : str);
+      const from = Math.max(0, Number(start) || 0);
+      const rec = records.dm_md_simd;
+      if (rec.loaded && typeof rec.exports.md_find_fence === "function") {
+        const sb = encodeUtf8(s);
+        const startByte = Math.min(sb.length, from);
+        const base = ensureArena(rec, sb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(sb, base);
+          return rec.exports.md_find_fence(base, sb.length, startByte);
+        }
+      }
+      let pos = from;
+      while (pos < s.length) {
+        const lineEnd = s.indexOf("\n", pos);
+        const end = lineEnd < 0 ? s.length : lineEnd;
+        let i = pos;
+        let spaces = 0;
+        while (i < end && s.charCodeAt(i) === 32 && spaces < 4) {
+          i += 1;
+          spaces += 1;
+        }
+        if (spaces < 4 && i + 2 < end) {
+          const ch = s.charCodeAt(i);
+          if ((ch === 96 || ch === 126) && s.charCodeAt(i + 1) === ch && s.charCodeAt(i + 2) === ch) {
+            return pos;
+          }
+        }
+        if (lineEnd < 0) break;
+        pos = lineEnd + 1;
+      }
+      return -1;
+    }
+
+    const api = {
+      ready,
+      status: getStatus,
+      ciIndexOf,
+      fuzzyScore,
+      escapeJsonStr,
+      sha256Hex,
+      b64Encode,
+      ansiStrip,
+      utf8Valid,
+      mdFindFence,
+    };
+    window.__dmSimd = api;
+    return api;
+  }
+
+  const dmSimd = installDmSimdBridge();
+  if (dmSimd && typeof window !== "undefined") {
+    const warmFuzzy = () => {
+      dmSimdWarmTimer = null;
+      dmSimdWarmIdleId = null;
+      void dmSimd.ready("dm_fuzzy_simd");
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      dmSimdWarmIdleId = window.requestIdleCallback(warmFuzzy, { timeout: 2000 });
+    } else {
+      dmSimdWarmTimer = window.setTimeout(warmFuzzy, 1200);
+    }
+  }
+
   function ensureAgyDomBus() {
     if (window.__agyDomBus && typeof window.__agyDomBus.subscribeChildList === "function") {
       return window.__agyDomBus;
@@ -25776,8 +26199,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     for (const tabId of [SETTINGS_TAB_ID, SETTINGS_MODS_TAB_ID, SETTINGS_MM_TAB_ID, SETTINGS_COS_TAB_ID, SETTINGS_JAILS_TAB_ID]) {
       const btn = document.getElementById(tabId);
       if (!(btn instanceof HTMLElement)) continue;
-      const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "").toLowerCase();
-      const matched = !q || keywords.includes(q);
+      const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "");
+      const matched = !q || (window.__dmSimd ? window.__dmSimd.ciIndexOf(keywords, q) >= 0 : keywords.toLowerCase().includes(q));
       const wrap = btn.closest("[data-agy-tab-wrapper='1']") || btn;
       if (wrap instanceof HTMLElement) {
         wrap.style.display = matched ? "" : "none";
@@ -25787,8 +26210,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (group instanceof HTMLElement) {
       let anyMatch = false;
       for (const btn of group.querySelectorAll('button[data-agy-injected-tab="1"]')) {
-        const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "").toLowerCase();
-        const matched = !q || keywords.includes(q);
+        const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "");
+        const matched = !q || (window.__dmSimd ? window.__dmSimd.ciIndexOf(keywords, q) >= 0 : keywords.toLowerCase().includes(q));
         btn.style.display = matched ? "" : "none";
         if (matched) anyMatch = true;
       }
@@ -25888,7 +26311,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       },
     ];
 
-    const matching = specs.filter((s) => s.enabled() && s.keywords.includes(q));
+    const matching = specs.filter(
+      (s) =>
+        s.enabled() &&
+        (window.__dmSimd ? window.__dmSimd.ciIndexOf(s.keywords, q) >= 0 : s.keywords.includes(q))
+    );
     let group = sbScroll.querySelector('[data-agy-injected-group="1"]');
     if (matching.length === 0) {
       if (group) group.remove();
@@ -32698,6 +33125,18 @@ html.agy-custom-theme-active .agy-btn-primary {
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);
     document.removeEventListener("keydown", onGlobalKeyDown, true);
     document.removeEventListener("focusin", onComposerInteract, true);
+    if (dmSimdWarmIdleId !== null && typeof window.cancelIdleCallback === "function") {
+      try {
+        window.cancelIdleCallback(dmSimdWarmIdleId);
+      } catch {}
+      dmSimdWarmIdleId = null;
+    }
+    if (dmSimdWarmTimer !== null) {
+      try {
+        window.clearTimeout(dmSimdWarmTimer);
+      } catch {}
+      dmSimdWarmTimer = null;
+    }
     if (unsubscribeBridge) {
       try {
         unsubscribeBridge();
