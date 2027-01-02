@@ -4789,7 +4789,6 @@
     }
   }
 
-  const JAIL_QUICK_COMMANDS = ["pwd", "ls -la", "git status", "git diff --stat"];
   const JAIL_HISTORY_LIMIT = 20;
   let jailCopyTimer = null;
 
@@ -5190,30 +5189,12 @@
     pop.style.left = `${Math.max(8, Math.min(window.innerWidth - popW - 8, r.left))}px`;
     pop.style.bottom = `${Math.max(8, window.innerHeight - popTop)}px`;
     pop.style.top = "auto";
-    const prevActive = typeof document !== "undefined" ? document.activeElement : null;
-    const prevCmdInput = pop.querySelector('[data-testid="jail-exec-input"]');
-    const prevTestId = prevActive && typeof prevActive.getAttribute === "function" ? prevActive.getAttribute("data-testid") : "";
-    const shouldRefocusCmd = Boolean(
-      prevCmdInput && (prevActive === prevCmdInput || prevTestId === "jail-exec-clear-btn")
-    );
-    const hadChipFocus = Boolean(
-      prevActive && pop.contains(prevActive) && prevActive.closest && prevActive.closest(".agy-jail-quick-chips")
-    );
-    const prevSelStart =
-      prevActive === prevCmdInput && typeof prevCmdInput.selectionStart === "number" ? prevCmdInput.selectionStart : null;
-    const prevSelEnd =
-      prevActive === prevCmdInput && typeof prevCmdInput.selectionEnd === "number" ? prevCmdInput.selectionEnd : null;
     pop.textContent = "";
 
     const activeJail = String(fjState.activeJail || "");
-    const activeJailObj = activeJail ? fjState.jails.find((j) => String(j?.name || "") === activeJail) : null;
-    const sshState = typeof getSshUiState === "function" ? getSshUiState() : null;
-    const sshHostLabel = String(sshState?.currentHost || fjState.activeRemoteHost || "");
     const header = document.createElement("div");
     header.className = "px-2 py-1 text-xs font-medium text-muted-foreground flex items-center justify-between gap-2";
-    header.textContent = sshHostLabel
-      ? `Jails (${fjState.jailsRoot || "~/jails"}) | SSH: ${sshHostLabel}`
-      : `Jails (${fjState.jailsRoot || "~/jails"})`;
+    header.textContent = "Jails";
     pop.appendChild(header);
 
     pop.appendChild(
@@ -5271,207 +5252,6 @@
         list.appendChild(rowWrap);
       }
       pop.appendChild(list);
-    }
-
-    if (activeJail) {
-      const execWrap = document.createElement("div");
-      execWrap.className = "flex flex-col gap-1 px-1.5 pt-1";
-      const execRow = document.createElement("form");
-      execRow.className = "flex items-center gap-1";
-      const cmdInput = document.createElement("input");
-      cmdInput.type = "text";
-      cmdInput.setAttribute("data-testid", "jail-exec-input");
-      cmdInput.setAttribute("aria-label", `Command to run in ${activeJail}`);
-      cmdInput.placeholder = `Run in ${activeJail} (e.g. pwd)`;
-      cmdInput.value = String(fjState.execDraft || "");
-      cmdInput.className = "flex-1 min-w-0 px-2 py-1 rounded-md text-xs bg-secondary text-foreground outline-none";
-      const runBtn = document.createElement("button");
-      runBtn.type = "submit";
-      runBtn.setAttribute("data-testid", "jail-exec-run-btn");
-      runBtn.className = "px-2 py-1 rounded-md text-xs font-medium bg-secondary text-foreground hover:opacity-90 cursor-pointer shrink-0 disabled:opacity-50";
-      runBtn.disabled = Boolean(fjState.execInFlight);
-      runBtn.textContent = fjState.execInFlight ? "Running..." : "Run";
-      execRow.appendChild(cmdInput);
-      execRow.appendChild(runBtn);
-      execWrap.appendChild(execRow);
-
-      const hasLinkedProj = Boolean(activeJailObj && activeJailObj.projectPath);
-      const jailDefaultDir = String(activeJailObj?.privateDir || `~/jails/${activeJail}`);
-      const cwdHint = document.createElement("div");
-      cwdHint.className = "agy-jail-cwd-hint";
-      cwdHint.setAttribute("data-testid", "jail-exec-cwd");
-      const updateCwdHint = () => {
-        const useProj = hasLinkedProj && Boolean(fjState.inProjectExec);
-        const targetDir = useProj ? String(activeJailObj.projectPath) : jailDefaultDir;
-        cwdHint.textContent = `in ${targetDir}`;
-        cwdHint.title = targetDir;
-      };
-      updateCwdHint();
-      execWrap.appendChild(cwdHint);
-
-      const chipsRow = document.createElement("div");
-      chipsRow.className = "agy-jail-quick-chips";
-      chipsRow.setAttribute("role", "group");
-      chipsRow.setAttribute("aria-label", "Quick commands");
-      for (const chipCmd of JAIL_QUICK_COMMANDS) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "agy-jail-chip";
-        const slug = chipCmd.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        chip.setAttribute("data-testid", `jail-chip-${slug}`);
-        chip.disabled = Boolean(fjState.execInFlight);
-        chip.textContent = chipCmd;
-        chip.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-        chip.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (fjState.execInFlight) return;
-          cmdInput.value = chipCmd;
-          fjState.execDraft = chipCmd;
-          fjState.historyIndex = -1;
-          void execInJailUi(chipCmd, hasLinkedProj && fjState.inProjectExec);
-        });
-        chipsRow.appendChild(chip);
-      }
-      execWrap.appendChild(chipsRow);
-
-      if (hasLinkedProj) {
-        const projToggle = document.createElement("label");
-        projToggle.className = "flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none";
-        const projChk = document.createElement("input");
-        projChk.type = "checkbox";
-        projChk.checked = Boolean(fjState.inProjectExec);
-        projChk.addEventListener("change", () => {
-          fjState.inProjectExec = projChk.checked;
-          updateCwdHint();
-        });
-        projToggle.appendChild(projChk);
-        projToggle.appendChild(document.createTextNode("Run in linked project dir"));
-        execWrap.appendChild(projToggle);
-      }
-
-      cmdInput.addEventListener("input", () => {
-        fjState.historyIndex = -1;
-        fjState.execDraft = cmdInput.value;
-      });
-      cmdInput.addEventListener("keydown", (ev) => {
-        if (ev.key === "ArrowUp") {
-          const hist = Array.isArray(fjState.cmdHistory) ? fjState.cmdHistory : [];
-          if (hist.length === 0) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          const curIdx = typeof fjState.historyIndex === "number" ? fjState.historyIndex : -1;
-          if (curIdx === -1) {
-            fjState.execDraft = cmdInput.value;
-            fjState.historyIndex = hist.length - 1;
-          } else if (curIdx > 0) {
-            fjState.historyIndex = curIdx - 1;
-          }
-          cmdInput.value = hist[fjState.historyIndex] || "";
-          try {
-            cmdInput.setSelectionRange(cmdInput.value.length, cmdInput.value.length);
-          } catch {}
-          return;
-        }
-        if (ev.key === "ArrowDown") {
-          const hist = Array.isArray(fjState.cmdHistory) ? fjState.cmdHistory : [];
-          const curIdx = typeof fjState.historyIndex === "number" ? fjState.historyIndex : -1;
-          if (curIdx === -1) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (curIdx < hist.length - 1) {
-            fjState.historyIndex = curIdx + 1;
-            cmdInput.value = hist[fjState.historyIndex] || "";
-          } else {
-            fjState.historyIndex = -1;
-            cmdInput.value = String(fjState.execDraft || "");
-          }
-          try {
-            cmdInput.setSelectionRange(cmdInput.value.length, cmdInput.value.length);
-          } catch {}
-          return;
-        }
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (fjState.execInFlight) return;
-          void execInJailUi(cmdInput.value, hasLinkedProj && fjState.inProjectExec);
-        }
-      });
-      execRow.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (fjState.execInFlight) return;
-        void execInJailUi(cmdInput.value, hasLinkedProj && fjState.inProjectExec);
-      });
-      pop.appendChild(execWrap);
-      if ((shouldRefocusCmd || hadChipFocus) && typeof cmdInput.focus === "function") {
-        cmdInput.focus();
-        if (prevSelStart !== null && prevSelEnd !== null && typeof cmdInput.setSelectionRange === "function") {
-          try {
-            const len = cmdInput.value.length;
-            cmdInput.setSelectionRange(Math.min(prevSelStart, len), Math.min(prevSelEnd, len));
-          } catch {}
-        }
-      }
-      if (fjState.lastExecOutput || fjState.lastExecCode !== null) {
-        const exitCode = fjState.lastExecCode ?? 0;
-        const isErr = fjState.lastExecCode !== null && fjState.lastExecCode !== 0;
-        const resultBox = document.createElement("div");
-        resultBox.className = "agy-jail-exec-result" + (isErr ? " is-error" : "");
-        resultBox.setAttribute("data-testid", "jail-exec-result");
-
-        const resultHeader = document.createElement("div");
-        resultHeader.className = "agy-jail-exec-header";
-        const exitBadge = document.createElement("span");
-        exitBadge.className = "agy-jail-exit-badge " + (isErr ? "is-error" : "is-ok");
-        exitBadge.setAttribute("data-testid", "jail-exec-exit-badge");
-        exitBadge.textContent = `exit ${exitCode}`;
-
-        const actions = document.createElement("div");
-        actions.className = "agy-jail-exec-actions";
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "agy-jail-exec-action-btn";
-        copyBtn.setAttribute("data-testid", "jail-exec-copy-btn");
-        copyBtn.textContent = "Copy";
-        copyBtn.disabled = !fjState.lastExecOutput;
-        copyBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-        copyBtn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          void copyJailExecOutput(fjState.lastExecOutput, copyBtn);
-        });
-        const clearBtn = document.createElement("button");
-        clearBtn.type = "button";
-        clearBtn.className = "agy-jail-exec-action-btn";
-        clearBtn.setAttribute("data-testid", "jail-exec-clear-btn");
-        clearBtn.textContent = "Clear";
-        clearBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-        clearBtn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (jailCopyTimer) {
-            clearTimeout(jailCopyTimer);
-            jailCopyTimer = null;
-          }
-          fjState.lastExecOutput = "";
-          fjState.lastExecCode = null;
-          fjState.lastError = "";
-          renderJailPopover();
-        });
-        actions.appendChild(copyBtn);
-        actions.appendChild(clearBtn);
-        resultHeader.appendChild(exitBadge);
-        resultHeader.appendChild(actions);
-
-        const outPre = document.createElement("pre");
-        outPre.className = "agy-jail-exec-output" + (isErr ? " is-error" : "");
-        outPre.textContent = fjState.lastExecOutput || "(no output)";
-        resultBox.appendChild(resultHeader);
-        resultBox.appendChild(outPre);
-        pop.appendChild(resultBox);
-      }
     }
 
     if (fjState.creating) {
