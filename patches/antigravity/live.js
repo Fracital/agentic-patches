@@ -115,7 +115,7 @@
       return window.__agyDomBus;
     }
     const IGNORE_SELECTOR =
-      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-bridge-device-modal, #agy-bridge-device-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
+      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-settings-jails-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-bridge-device-modal, #agy-bridge-device-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
     const ROUTE_CHANGE_EVENT = "agy:route-change";
     const FRAME_BUDGET_MS = 12;
     const queue = [];
@@ -358,6 +358,8 @@
   const MM_VIEW_ID = "agy-settings-multimonitor-view";
   const SETTINGS_COS_TAB_ID = "agy-settings-cos-tab";
   const COS_VIEW_ID = "agy-settings-cos-view";
+  const SETTINGS_JAILS_TAB_ID = "agy-settings-tab-jails";
+  const JAILS_VIEW_ID = "agy-settings-jails-view";
   const DEFAULT_MODS = {
     accountSwitcher: true,
     neonModelLock: true,
@@ -2114,6 +2116,7 @@
         id === MODS_VIEW_ID ||
         id === MM_VIEW_ID ||
         id === COS_VIEW_ID ||
+        id === JAILS_VIEW_ID ||
         id === APPEARANCE_PANEL_ID ||
       id === MODELS_PERSONA_PANEL_ID ||
         id === SETUP_BACKDROP_ID ||
@@ -2990,7 +2993,7 @@
               btn.getAttribute?.("data-agy-injected-tab") === "1" ||
               Boolean(
                 btn.closest?.(
-                  `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}`
+                  `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, #${SETTINGS_JAILS_TAB_ID}`
                 )
               );
             if (isExcludedSettingsBtn) continue;
@@ -3095,7 +3098,7 @@
 
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
   function getSidebarSettingsExcludeSelector() {
-    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${BRIDGE_DEVICE_MODAL_BACKDROP_ID}, #${BRIDGE_DEVICE_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${CONFIRM_MODAL_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${BRIDGE_DEVICE_MODAL_BACKDROP_ID}, #${BRIDGE_DEVICE_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${JAILS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${CONFIRM_MODAL_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
   }
   const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
 
@@ -4701,6 +4704,12 @@
         try {
           if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
           if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+          if (typeof renderJailsSettingsViewContent === "function" && jailsTabActive) {
+            const jv = document.getElementById(JAILS_VIEW_ID);
+            if (!jv || !jv.contains(document.activeElement)) {
+              renderJailsSettingsViewContent();
+            }
+          }
         } catch {}
         if (queued && !runError) {
           return fetchFirejailUiState(true);
@@ -4727,19 +4736,22 @@
       try {
         if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
         if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+        if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
       } catch {}
     } catch (err) {
       fjState.lastError = err?.message || "Failed to select jail";
       if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
     }
   }
 
-  async function createJailInRootUi(name, projectPath, netNone) {
+  async function createJailInRootUi(name, projectPath, netNone, privateTmp = true) {
     const fjState = getFirejailUiState();
     const cleanName = String(name || "").trim();
     if (!cleanName) {
       fjState.lastError = "Jail name required";
       if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
       return false;
     }
     try {
@@ -4750,7 +4762,7 @@
           name: cleanName,
           projectPath: String(projectPath || "").trim(),
           netNone: Boolean(netNone),
-          privateTmp: true,
+          privateTmp: privateTmp !== false,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -4759,33 +4771,97 @@
       fjState.lastError = "";
       await selectFirejailUi("firejail-host", cleanName);
       await fetchFirejailUiState(true);
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
       return true;
     } catch (err) {
       fjState.lastError = err?.message || "Failed to create jail";
       if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
       return false;
+    }
+  }
+
+  async function saveJailSettingsUi(name, opts = {}) {
+    const fjState = getFirejailUiState();
+    const cleanName = String(name || "").trim();
+    if (!cleanName) return false;
+    jailsSavingName = cleanName;
+    if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
+    try {
+      const res = await fetch("/api/firejail/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          projectPath: String(opts.projectPath || "").trim(),
+          netNone: Boolean(opts.netNone),
+          privateTmp: opts.privateTmp !== false,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      fjState.lastError = "";
+      jailsSavedName = cleanName;
+      if (jailsSavedTimer) {
+        clearTimeout(jailsSavedTimer);
+        jailsSavedTimer = null;
+      }
+      jailsSavedTimer = setTimeout(() => {
+        jailsSavedTimer = null;
+        if (jailsSavedName === cleanName) {
+          jailsSavedName = "";
+          if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") {
+            const jv = document.getElementById(JAILS_VIEW_ID);
+            if (!jv || !jv.contains(document.activeElement)) {
+              renderJailsSettingsViewContent();
+            }
+          }
+        }
+      }, 2400);
+      await fetchFirejailUiState(true);
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
+      return true;
+    } catch (err) {
+      fjState.lastError = err?.message || "Failed to save jail";
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
+      return false;
+    } finally {
+      if (jailsSavingName === cleanName) jailsSavingName = "";
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
     }
   }
 
   async function deleteJailUi(name) {
     const fjState = getFirejailUiState();
+    const cleanName = String(name || "").trim();
+    if (!cleanName) return false;
+    jailsDeletingName = cleanName;
+    if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
     try {
-      const res = await fetch("/api/firejail/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, removeDir: true }),
+      const res = await fetch(`/api/firejail/jails/${encodeURIComponent(cleanName)}`, {
+        method: "DELETE",
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      if (fjState.activeJail === name) {
+      if (fjState.activeJail === cleanName) {
         fjState.activeJail = "";
         fjState.activeMode = "host";
       }
+      if (jailsConfirmDelete === cleanName) jailsConfirmDelete = "";
+      if (jailsFocusedName === cleanName) jailsFocusedName = "";
+      if (jailsSavedName === cleanName) jailsSavedName = "";
       fjState.lastError = "";
       await fetchFirejailUiState(true);
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
+      return true;
     } catch (err) {
       fjState.lastError = err?.message || "Failed to delete jail";
       if (fjState.popoverOpen && typeof renderJailPopover === "function") renderJailPopover();
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
+      return false;
+    } finally {
+      if (jailsDeletingName === cleanName) jailsDeletingName = "";
+      if (jailsTabActive && typeof renderJailsSettingsViewContent === "function") renderJailsSettingsViewContent();
     }
   }
 
@@ -4905,7 +4981,7 @@
       const chk = document.createElement("span");
       chk.setAttribute("aria-hidden", "true");
       chk.className = "ml-auto flex shrink-0 items-center justify-center";
-      chk.style.cssText = "width:14px;height:14px;";
+      chk.style.cssText = "width:16px;height:16px;";
       chk.innerHTML = CHECK_ICON_SVG;
       row.appendChild(chk);
     } else if (opts.chevron) {
@@ -5019,6 +5095,10 @@
   const JAIL_POPOVER_ID = "agy-jail-picker-popover";
   const JAIL_SHIELD_SVG =
     '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.75L13 3.75V7.75C13 10.95 10.85 13.45 8 14.25C5.15 13.45 3 10.95 3 7.75V3.75L8 1.75Z"/></svg>';
+  const NATIVE_GEAR_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const NATIVE_TRASH_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>';
   const COMPOSER_POPOVER_TRIGGER_SELECTOR = [
     '[data-testid="location-selector-trigger"]',
     '[data-testid="project-selector-trigger"]',
@@ -5221,7 +5301,7 @@
         const isCur = activeJail === name;
         const sub = j?.projectPath ? String(j.projectPath) : String(j?.privateDir || `~/jails/${name}`);
         const rowWrap = document.createElement("div");
-        rowWrap.className = "flex items-center gap-0.5";
+        rowWrap.className = "agy-jail-row flex items-center gap-0.5";
         const row = makeNativeLocationRow({
           testId: `jail-option-${name}`,
           iconSvg: JAIL_SHIELD_SVG,
@@ -5236,19 +5316,22 @@
         });
         row.style.flex = "1";
         rowWrap.appendChild(row);
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.title = `Delete jail ${name}`;
-        delBtn.setAttribute("aria-label", `Delete jail ${name}`);
-        delBtn.className = "agy-button shrink-0 w-6 h-6 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer";
-        delBtn.textContent = "x";
-        delBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-        delBtn.addEventListener("click", (ev) => {
+        const gearBtn = document.createElement("button");
+        gearBtn.type = "button";
+        gearBtn.title = `Jail settings for ${name}`;
+        gearBtn.setAttribute("aria-label", `Jail settings for ${name}`);
+        gearBtn.setAttribute("data-testid", `jail-settings-${name}`);
+        gearBtn.className =
+          "agy-button agy-jail-row-gear shrink-0 w-6 h-6 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer";
+        gearBtn.innerHTML = NATIVE_GEAR_SVG;
+        gearBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        gearBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          void deleteJailUi(name);
+          closeJailPopover(true);
+          openJailsSettingsFromUi(name);
         });
-        rowWrap.appendChild(delBtn);
+        rowWrap.appendChild(gearBtn);
         list.appendChild(rowWrap);
       }
       pop.appendChild(list);
@@ -11956,6 +12039,7 @@
     "models & usage",
     "models and usage",
     "environment",
+    "jails",
     "browser",
     "agents",
     "agent",
@@ -12124,6 +12208,7 @@
         btn.id === SETTINGS_MODS_TAB_ID ||
         btn.id === SETTINGS_MM_TAB_ID ||
         btn.id === SETTINGS_COS_TAB_ID ||
+        btn.id === SETTINGS_JAILS_TAB_ID ||
         btn.dataset?.agyDecoupledCornerAccount === "1" ||
         btn.getAttribute?.("data-agy-injected-tab") === "1" ||
         btn.querySelector?.(".agy-darcy-inline-avatar") ||
@@ -12212,7 +12297,8 @@
             sibling === sidebarCol ||
             sibling.id === ACCOUNTS_VIEW_ID ||
             sibling.id === MODS_VIEW_ID ||
-            sibling.id === MM_VIEW_ID
+            sibling.id === MM_VIEW_ID ||
+            sibling.id === JAILS_VIEW_ID
           ) {
             continue;
           }
@@ -12254,8 +12340,9 @@
             el.id === SETTINGS_TAB_ID ||
             el.id === SETTINGS_MODS_TAB_ID ||
             el.id === SETTINGS_MM_TAB_ID ||
+            el.id === SETTINGS_JAILS_TAB_ID ||
             el.closest?.(
-              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, [data-agy-role="settings-search"]`
+              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, #${SETTINGS_JAILS_TAB_ID}, [data-agy-role="settings-search"]`
             )
           ) {
             continue;
@@ -12317,7 +12404,8 @@
       Boolean(
         document.getElementById(SETTINGS_TAB_ID) ||
           document.getElementById(SETTINGS_MODS_TAB_ID) ||
-          document.getElementById(SETTINGS_MM_TAB_ID)
+          document.getElementById(SETTINGS_MM_TAB_ID) ||
+          document.getElementById(SETTINGS_JAILS_TAB_ID)
       );
     if (allowFullDocScan || hasSettingsHint) {
       return scanSettingsNavInRoots([document]);
@@ -14874,7 +14962,7 @@ const OPENCODE_LOGO_SVG =
   }
 
   const CHECK_ICON_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><path d="M20 6 9 17l-5-5"/></svg>';
 
   const RIGHT_CHEVRON_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="14" height="14" fill="currentColor" aria-hidden="true" class="shrink-0 opacity-50"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg>';
@@ -22097,6 +22185,15 @@ const OPENCODE_LOGO_SVG =
   let modsTabActive = false;
   let mmTabActive = false;
   let cosTabActive = false;
+  let jailsTabActive = false;
+  let jailsFocusedName = "";
+  let jailsFocusTimer = null;
+  let jailsConfirmDelete = "";
+  let jailsSavedName = "";
+  let jailsSavedTimer = null;
+  let jailsSavingName = "";
+  let jailsDeletingName = "";
+  let jailsCreateOpen = false;
   function renderModsViewContent() {
     const view = document.getElementById(MODS_VIEW_ID);
     if (!view) return;
@@ -22161,8 +22258,415 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
+  function renderJailsSettingsViewContent() {
+    const view = document.getElementById(JAILS_VIEW_ID);
+    if (!view) return;
+    const fjState = getFirejailUiState();
+    view.innerHTML = "";
+
+    const container = document.createElement("div");
+    container.className = "agy-jails-container";
+
+    const header = document.createElement("div");
+    header.className = "agy-jails-header";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "agy-jails-title-wrap";
+    const titleEl = document.createElement("div");
+    titleEl.className = "agy-section-title";
+    titleEl.textContent = "Jails";
+    const subEl = document.createElement("div");
+    subEl.className = "agy-jails-subtitle";
+    subEl.textContent = `Manage isolated sandboxes in ${fjState.jailsRoot || "~/jails"} independently of SSH.`;
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(subEl);
+    header.appendChild(titleWrap);
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "agy-jails-header-actions";
+    const newBtn = document.createElement("button");
+    newBtn.type = "button";
+    newBtn.className = "agy-jails-btn is-primary";
+    newBtn.setAttribute("data-testid", "settings-jails-new-btn");
+    newBtn.textContent = jailsCreateOpen ? "Close Form" : "New Jail";
+    newBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      jailsCreateOpen = !jailsCreateOpen;
+      renderJailsSettingsViewContent();
+    });
+    headerActions.appendChild(newBtn);
+    header.appendChild(headerActions);
+    container.appendChild(header);
+
+    if (fjState.lastError) {
+      const errBar = document.createElement("div");
+      errBar.className = "agy-jails-error";
+      errBar.setAttribute("role", "alert");
+      errBar.textContent = fjState.lastError;
+      container.appendChild(errBar);
+    }
+
+    if (jailsCreateOpen) {
+      const createCard = document.createElement("form");
+      createCard.className = "agy-jails-card agy-jails-create-card";
+      createCard.setAttribute("data-testid", "settings-jails-create-form");
+
+      const createTitle = document.createElement("div");
+      createTitle.className = "agy-jails-card-title";
+      createTitle.textContent = "Create New Jail";
+      createCard.appendChild(createTitle);
+
+      const nameField = document.createElement("label");
+      nameField.className = "agy-jails-field";
+      const nameLbl = document.createElement("span");
+      nameLbl.className = "agy-jails-field-label";
+      nameLbl.textContent = "Jail name";
+      const nameIn = document.createElement("input");
+      nameIn.type = "text";
+      nameIn.className = "agy-jails-input";
+      nameIn.placeholder = "e.g. myproj";
+      nameIn.setAttribute("data-testid", "settings-jail-create-name");
+      nameField.appendChild(nameLbl);
+      nameField.appendChild(nameIn);
+      createCard.appendChild(nameField);
+
+      const projField = document.createElement("label");
+      projField.className = "agy-jails-field";
+      const projLbl = document.createElement("span");
+      projLbl.className = "agy-jails-field-label";
+      projLbl.textContent = "Linked project path (optional)";
+      const projIn = document.createElement("input");
+      projIn.type = "text";
+      projIn.className = "agy-jails-input";
+      projIn.placeholder = "e.g. /home/dev/src/infra";
+      projIn.setAttribute("data-testid", "settings-jail-create-project");
+      if (Array.isArray(fjState.workspaceProjects) && fjState.workspaceProjects.length > 0) {
+        const projSel = document.createElement("select");
+        projSel.className = "agy-jails-input";
+        const blankOpt = document.createElement("option");
+        blankOpt.value = "";
+        blankOpt.textContent = "Pick a project from ~/src/...";
+        projSel.appendChild(blankOpt);
+        for (const p of fjState.workspaceProjects) {
+          if (!p?.name || !p?.path) continue;
+          const opt = document.createElement("option");
+          opt.value = String(p.path);
+          opt.textContent = String(p.name);
+          projSel.appendChild(opt);
+        }
+        projSel.addEventListener("change", () => {
+          if (!projSel.value) return;
+          projIn.value = projSel.value;
+          if (!nameIn.value.trim()) {
+            const base = projSel.value.split("/").filter(Boolean).pop() || "";
+            if (base) nameIn.value = base.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+          }
+        });
+        projField.appendChild(projLbl);
+        projField.appendChild(projSel);
+        projField.appendChild(projIn);
+      } else {
+        projField.appendChild(projLbl);
+        projField.appendChild(projIn);
+      }
+      createCard.appendChild(projField);
+
+      const togglesRow = document.createElement("div");
+      togglesRow.className = "agy-jails-toggles";
+      const netLbl = document.createElement("label");
+      netLbl.className = "agy-jails-check";
+      const netChk = document.createElement("input");
+      netChk.type = "checkbox";
+      netLbl.appendChild(netChk);
+      netLbl.appendChild(document.createTextNode("Block network (net=none)"));
+      const tmpLbl = document.createElement("label");
+      tmpLbl.className = "agy-jails-check";
+      const tmpChk = document.createElement("input");
+      tmpChk.type = "checkbox";
+      tmpChk.checked = true;
+      tmpLbl.appendChild(tmpChk);
+      tmpLbl.appendChild(document.createTextNode("Private /tmp"));
+      togglesRow.appendChild(netLbl);
+      togglesRow.appendChild(tmpLbl);
+      createCard.appendChild(togglesRow);
+
+      const formFoot = document.createElement("div");
+      formFoot.className = "agy-jails-card-footer";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "agy-jails-btn";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        jailsCreateOpen = false;
+        renderJailsSettingsViewContent();
+      });
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.className = "agy-jails-btn is-primary";
+      submitBtn.setAttribute("data-testid", "settings-jail-create-submit");
+      submitBtn.textContent = "Create Jail";
+      formFoot.appendChild(cancelBtn);
+      formFoot.appendChild(submitBtn);
+      createCard.appendChild(formFoot);
+
+      createCard.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void createJailInRootUi(nameIn.value, projIn.value, netChk.checked, tmpChk.checked).then((ok) => {
+          if (ok) {
+            jailsCreateOpen = false;
+            jailsFocusedName = String(nameIn.value || "").trim();
+            renderJailsSettingsViewContent();
+          }
+        });
+      });
+
+      container.appendChild(createCard);
+    }
+
+    const jails = Array.isArray(fjState.jails) ? fjState.jails : [];
+    const activeJail = String(fjState.activeJail || "");
+
+    if (jails.length === 0) {
+      const emptyCard = document.createElement("div");
+      emptyCard.className = "agy-jails-empty";
+      const emptyTitle = document.createElement("div");
+      emptyTitle.className = "agy-jails-empty-title";
+      emptyTitle.textContent = "No jails yet";
+      const emptySub = document.createElement("div");
+      emptySub.className = "agy-jails-subtitle";
+      emptySub.textContent = "Create a jail to run projects inside an isolated sandbox directory.";
+      emptyCard.appendChild(emptyTitle);
+      emptyCard.appendChild(emptySub);
+      container.appendChild(emptyCard);
+    } else {
+      const list = document.createElement("div");
+      list.className = "agy-jails-list";
+      let focusedCardEl = null;
+
+      for (const j of jails) {
+        const name = String(j?.name || "").trim();
+        if (!name) continue;
+        const isActive = activeJail === name;
+        const isFocused = jailsFocusedName === name;
+        const isConfirmingDel = jailsConfirmDelete === name;
+        const isSaving = jailsSavingName === name;
+        const isDeleting = jailsDeletingName === name;
+        const isSaved = jailsSavedName === name;
+
+        const card = document.createElement("div");
+        card.className = "agy-jails-card";
+        card.setAttribute("data-testid", `settings-jail-card-${name}`);
+        if (isActive) card.setAttribute("data-jail-active", "1");
+        if (isFocused) {
+          card.setAttribute("data-jail-focused", "1");
+          focusedCardEl = card;
+        }
+
+        const cardHead = document.createElement("div");
+        cardHead.className = "agy-jails-card-head";
+        const headLeft = document.createElement("div");
+        headLeft.className = "agy-jails-card-head-left";
+        const iconEl = document.createElement("span");
+        iconEl.className = "agy-jails-card-icon";
+        iconEl.setAttribute("aria-hidden", "true");
+        iconEl.innerHTML = JAIL_SHIELD_SVG;
+        const meta = document.createElement("div");
+        meta.className = "agy-jails-card-meta";
+        const nameRow = document.createElement("div");
+        nameRow.className = "agy-jails-card-name-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "agy-jails-card-title";
+        nameEl.textContent = name;
+        nameRow.appendChild(nameEl);
+        if (isActive) {
+          const activeBadge = document.createElement("span");
+          activeBadge.className = "agy-jails-badge is-active";
+          activeBadge.textContent = "Active";
+          nameRow.appendChild(activeBadge);
+        }
+        if (isSaved) {
+          const savedBadge = document.createElement("span");
+          savedBadge.className = "agy-jails-badge is-saved";
+          savedBadge.textContent = "Saved";
+          nameRow.appendChild(savedBadge);
+        }
+        const pathEl = document.createElement("div");
+        pathEl.className = "agy-jails-card-path";
+        pathEl.textContent = String(j?.privateDir || `${fjState.jailsRoot || "~/jails"}/${name}`);
+        meta.appendChild(nameRow);
+        meta.appendChild(pathEl);
+        headLeft.appendChild(iconEl);
+        headLeft.appendChild(meta);
+        cardHead.appendChild(headLeft);
+
+        const selBtn = document.createElement("button");
+        selBtn.type = "button";
+        selBtn.className = "agy-jails-btn";
+        selBtn.setAttribute("data-testid", `jail-select-${name}`);
+        selBtn.textContent = isActive ? "Deactivate" : "Select";
+        selBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          if (isActive) {
+            void selectFirejailUi("host", "");
+          } else {
+            void selectFirejailUi("firejail-host", name);
+          }
+        });
+        cardHead.appendChild(selBtn);
+        card.appendChild(cardHead);
+
+        const body = document.createElement("div");
+        body.className = "agy-jails-card-body";
+
+        const projField = document.createElement("div");
+        projField.className = "agy-jails-field";
+        const projLbl = document.createElement("span");
+        projLbl.className = "agy-jails-field-label";
+        projLbl.textContent = "Linked project";
+        projField.appendChild(projLbl);
+        const curProj = String(j?.projectPath || "");
+        const projInput = document.createElement("input");
+        projInput.type = "text";
+        projInput.className = "agy-jails-input";
+        projInput.placeholder = "Custom path (e.g. /home/dev/src/infra)";
+        projInput.value = curProj;
+        projInput.setAttribute("data-testid", `jail-project-input-${name}`);
+        if (Array.isArray(fjState.workspaceProjects) && fjState.workspaceProjects.length > 0) {
+          const projSel = document.createElement("select");
+          projSel.className = "agy-jails-input";
+          projSel.setAttribute("data-testid", `jail-project-select-${name}`);
+          const blankOpt = document.createElement("option");
+          blankOpt.value = "";
+          blankOpt.textContent = "Custom / none";
+          projSel.appendChild(blankOpt);
+          let matched = false;
+          for (const p of fjState.workspaceProjects) {
+            if (!p?.name || !p?.path) continue;
+            const opt = document.createElement("option");
+            opt.value = String(p.path);
+            opt.textContent = String(p.name);
+            if (opt.value === curProj) {
+              opt.selected = true;
+              matched = true;
+            }
+            projSel.appendChild(opt);
+          }
+          if (!matched) blankOpt.selected = true;
+          projSel.addEventListener("change", () => {
+            if (projSel.value) projInput.value = projSel.value;
+          });
+          projField.appendChild(projSel);
+        }
+        projField.appendChild(projInput);
+        body.appendChild(projField);
+
+        const togglesRow = document.createElement("div");
+        togglesRow.className = "agy-jails-toggles";
+        const netLbl = document.createElement("label");
+        netLbl.className = "agy-jails-check";
+        const netChk = document.createElement("input");
+        netChk.type = "checkbox";
+        netChk.checked = Boolean(j?.netNone);
+        netChk.setAttribute("data-testid", `jail-netnone-${name}`);
+        netLbl.appendChild(netChk);
+        netLbl.appendChild(document.createTextNode("Block network (net=none)"));
+        const tmpLbl = document.createElement("label");
+        tmpLbl.className = "agy-jails-check";
+        const tmpChk = document.createElement("input");
+        tmpChk.type = "checkbox";
+        tmpChk.checked = j?.privateTmp !== false;
+        tmpChk.setAttribute("data-testid", `jail-privatetmp-${name}`);
+        tmpLbl.appendChild(tmpChk);
+        tmpLbl.appendChild(document.createTextNode("Private /tmp"));
+        togglesRow.appendChild(netLbl);
+        togglesRow.appendChild(tmpLbl);
+        body.appendChild(togglesRow);
+        card.appendChild(body);
+
+        const foot = document.createElement("div");
+        foot.className = "agy-jails-card-footer";
+        const delZone = document.createElement("div");
+        delZone.className = "agy-jails-delete-zone";
+        if (isConfirmingDel) {
+          const cancelDelBtn = document.createElement("button");
+          cancelDelBtn.type = "button";
+          cancelDelBtn.className = "agy-jails-btn";
+          cancelDelBtn.textContent = "Cancel";
+          cancelDelBtn.disabled = isDeleting;
+          cancelDelBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            jailsConfirmDelete = "";
+            renderJailsSettingsViewContent();
+          });
+          const confirmDelBtn = document.createElement("button");
+          confirmDelBtn.type = "button";
+          confirmDelBtn.className = "agy-jails-btn is-danger is-confirming";
+          confirmDelBtn.setAttribute("data-testid", `jail-confirm-delete-${name}`);
+          confirmDelBtn.disabled = isDeleting;
+          confirmDelBtn.innerHTML = NATIVE_TRASH_SVG;
+          const confirmTxt = document.createElement("span");
+          confirmTxt.textContent = isDeleting ? "Deleting..." : "Confirm Delete";
+          confirmDelBtn.appendChild(confirmTxt);
+          confirmDelBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            void deleteJailUi(name);
+          });
+          delZone.appendChild(cancelDelBtn);
+          delZone.appendChild(confirmDelBtn);
+        } else {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "agy-jails-btn is-danger";
+          delBtn.setAttribute("data-testid", `jail-delete-${name}`);
+          delBtn.innerHTML = NATIVE_TRASH_SVG;
+          const delTxt = document.createElement("span");
+          delTxt.textContent = "Delete Jail";
+          delBtn.appendChild(delTxt);
+          delBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            jailsConfirmDelete = name;
+            renderJailsSettingsViewContent();
+          });
+          delZone.appendChild(delBtn);
+        }
+        foot.appendChild(delZone);
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "agy-jails-btn is-primary";
+        saveBtn.setAttribute("data-testid", `jail-save-${name}`);
+        saveBtn.disabled = isSaving || isDeleting;
+        saveBtn.textContent = isSaving ? "Saving..." : "Save Changes";
+        saveBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          void saveJailSettingsUi(name, {
+            projectPath: projInput.value,
+            netNone: netChk.checked,
+            privateTmp: tmpChk.checked,
+          });
+        });
+        foot.appendChild(saveBtn);
+        card.appendChild(foot);
+
+        list.appendChild(card);
+      }
+
+      container.appendChild(list);
+
+      if (focusedCardEl && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          try {
+            focusedCardEl.scrollIntoView({ block: "center", behavior: "smooth" });
+          } catch {}
+        });
+      }
+    }
+
+    view.appendChild(container);
+  }
+
   function clearSettingsViewHost() {
-    if (accountsTabActive || modsTabActive || mmTabActive || cosTabActive) return;
+    if (accountsTabActive || modsTabActive || mmTabActive || cosTabActive || jailsTabActive) return;
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
     for (const host of document.querySelectorAll('[data-agy-settings-host="view"]')) {
       host.removeAttribute?.("data-agy-settings-host");
@@ -22172,10 +22676,66 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
+  function showJailsView(navInfo, focusJailName = "") {
+    hideAccountsView();
+    hideModsView();
+    hideMultiMonitorView();
+    hideCosView();
+    removeModelsPersonaPanel();
+    jailsTabActive = true;
+    const targetName = String(focusJailName || "").trim();
+    if (targetName) {
+      jailsFocusedName = targetName;
+      jailsConfirmDelete = "";
+      if (jailsFocusTimer) {
+        clearTimeout(jailsFocusTimer);
+        jailsFocusTimer = null;
+      }
+      jailsFocusTimer = setTimeout(() => {
+        jailsFocusTimer = null;
+        if (jailsFocusedName === targetName) {
+          jailsFocusedName = "";
+          const curCard = document.querySelector(`[data-testid="settings-jail-card-${CSS.escape(targetName)}"]`);
+          if (curCard) curCard.removeAttribute("data-jail-focused");
+        }
+      }, 4500);
+    }
+    const tabBtn = document.getElementById(SETTINGS_JAILS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
+    if (!navInfo?.modalRow || !navInfo?.contentPane) return;
+    let view = document.getElementById(JAILS_VIEW_ID);
+    if (!view) {
+      view = document.createElement("div");
+      view.id = JAILS_VIEW_ID;
+    }
+    navInfo.contentPane.style.display = "none";
+    navInfo.contentPane.dataset.agyHiddenByJails = "1";
+    navInfo.contentPane.after(view);
+    stampSettingsHost(view, "view");
+    view.hidden = false;
+    renderJailsSettingsViewContent();
+    const fjState = getFirejailUiState();
+    if (!fjState.loaded && !fjState.loading) {
+      void fetchFirejailUiState(true);
+    }
+  }
+
+  function hideJailsView() {
+    jailsTabActive = false;
+    jailsConfirmDelete = "";
+    const tabBtn = document.getElementById(SETTINGS_JAILS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
+    const view = document.getElementById(JAILS_VIEW_ID);
+    if (view) view.hidden = true;
+    restoreHiddenSettingsContentPane("data-agy-hidden-by-jails");
+    clearSettingsViewHost();
+  }
+
   function showCosView(navInfo) {
     hideAccountsView();
     hideModsView();
     hideMultiMonitorView();
+    hideJailsView();
     removeModelsPersonaPanel();
     cosTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_COS_TAB_ID);
@@ -22208,6 +22768,7 @@ const OPENCODE_LOGO_SVG =
     hideAccountsView();
     hideModsView();
     hideCosView();
+    hideJailsView();
     removeModelsPersonaPanel();
     mmTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MM_TAB_ID);
@@ -22236,6 +22797,7 @@ const OPENCODE_LOGO_SVG =
       !modsTabActive &&
       !mmTabActive &&
       !cosTabActive &&
+      !jailsTabActive &&
       cachedSettingsNavInfo?.contentPane &&
       cachedSettingsNavInfo.contentPane.style?.display === "none"
     ) {
@@ -22257,6 +22819,7 @@ const OPENCODE_LOGO_SVG =
     hideAccountsView();
     hideMultiMonitorView();
     hideCosView();
+    hideJailsView();
     removeModelsPersonaPanel();
     modsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
@@ -22289,6 +22852,7 @@ const OPENCODE_LOGO_SVG =
     hideModsView();
     hideMultiMonitorView();
     hideCosView();
+    hideJailsView();
     removeModelsPersonaPanel();
     accountsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_TAB_ID);
@@ -24942,11 +25506,12 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function isModelsPaneActive(info) {
-    if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive || cosTabActive) return false;
+    if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive || cosTabActive || jailsTabActive) return false;
     if (
       lastClickedSettingsTab === "mods" ||
       lastClickedSettingsTab === "accounts" ||
-      lastClickedSettingsTab === "multi-monitor"
+      lastClickedSettingsTab === "multi-monitor" ||
+      lastClickedSettingsTab === "jails"
     ) {
       return false;
     }
@@ -25151,7 +25716,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       rawQ = inp && "value" in inp ? String(inp.value || "") : "";
     }
     const q = rawQ.trim().toLowerCase();
-    for (const tabId of [SETTINGS_TAB_ID, SETTINGS_MODS_TAB_ID, SETTINGS_MM_TAB_ID, SETTINGS_COS_TAB_ID]) {
+    for (const tabId of [SETTINGS_TAB_ID, SETTINGS_MODS_TAB_ID, SETTINGS_MM_TAB_ID, SETTINGS_COS_TAB_ID, SETTINGS_JAILS_TAB_ID]) {
       const btn = document.getElementById(tabId);
       if (!(btn instanceof HTMLElement)) continue;
       const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "").toLowerCase();
@@ -25193,6 +25758,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (modsTabActive) hideModsView();
       if (mmTabActive) hideMultiMonitorView();
       if (cosTabActive) hideCosView();
+      if (jailsTabActive) hideJailsView();
       return;
     }
 
@@ -25376,6 +25942,59 @@ html.agy-custom-theme-active .agy-btn-primary {
         info.listContainer.appendChild(cosItemNode);
       }
     }
+    // Also inject the Jails tab right after COS (or Multi-Monitor / Mods).
+    const existingJailsTab = document.getElementById(SETTINGS_JAILS_TAB_ID);
+    if (!existingJailsTab || !info.listContainer?.contains(existingJailsTab)) {
+      if (existingJailsTab) existingJailsTab.remove();
+      const jailsItemNode = info.sampleItemNode.cloneNode(true);
+      const jailsBtn =
+        jailsItemNode.matches("button, [role='tab'], a, [role='button']")
+          ? jailsItemNode
+          : jailsItemNode.querySelector("button, [role='tab'], a, [role='button']") || jailsItemNode;
+      jailsBtn.id = SETTINGS_JAILS_TAB_ID;
+      jailsBtn.setAttribute("data-agy-tab-active", jailsTabActive ? "true" : "false");
+      jailsBtn.setAttribute("data-agy-injected-tab", "1");
+      jailsBtn.setAttribute("data-agy-tab-keywords", "jails firejail landlock sandbox");
+      jailsBtn.removeAttribute("aria-current");
+      jailsBtn.setAttribute("aria-selected", "false");
+      jailsBtn.classList.remove("is-active");
+      applyClonedNavLabelAndIcon(
+        jailsBtn,
+        "Jails",
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+      );
+      jailsBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastClickedSettingsTab = "jails";
+        for (const sib of info.siblingBtns) {
+          if (sib === jailsBtn) continue;
+          sib.setAttribute("aria-selected", "false");
+          sib.removeAttribute("aria-current");
+          sib.classList.remove("is-active");
+        }
+        const latest = findSettingsNavInfo() || info;
+        showJailsView(latest);
+        syncAppearancePanel(latest);
+        syncModelsPersonaPanel(latest);
+      });
+      const anchorEl =
+        document.getElementById(SETTINGS_COS_TAB_ID) ||
+        document.getElementById(SETTINGS_MM_TAB_ID) ||
+        document.getElementById(SETTINGS_MODS_TAB_ID);
+      const anchorItem = anchorEl?.closest("li, div") && anchorEl.parentElement === info.listContainer ? anchorEl : anchorEl?.parentElement;
+      if (anchorItem && anchorItem.parentElement === info.listContainer) {
+        anchorItem.insertAdjacentElement("afterend", jailsItemNode);
+      } else if (info.insertAfterBtn && info.insertAfterBtn.parentElement === info.listContainer) {
+        info.insertAfterBtn.insertAdjacentElement("afterend", jailsItemNode);
+      } else if (info.listContainer) {
+        info.listContainer.appendChild(jailsItemNode);
+      }
+    }
+    const mountedJailsTab = document.getElementById(SETTINGS_JAILS_TAB_ID);
+    if (mountedJailsTab) {
+      mountedJailsTab.setAttribute("data-agy-tab-active", jailsTabActive ? "true" : "false");
+    }
     const mountedCosTab = document.getElementById(SETTINGS_COS_TAB_ID);
     if (mountedCosTab) {
       mountedCosTab.setAttribute("data-agy-tab-active", cosTabActive ? "true" : "false");
@@ -25400,6 +26019,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       hideModsView();
       hideMultiMonitorView();
       hideCosView();
+      hideJailsView();
       requestAnimationFrame(() => {
         const latest = findSettingsNavInfo() || info;
         syncAppearancePanel(latest);
@@ -25417,7 +26037,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (!target) return;
           if (
             target.closest(
-              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, [data-agy-role="settings-search"]`
+              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, #${SETTINGS_COS_TAB_ID}, #${SETTINGS_JAILS_TAB_ID}, [data-agy-role="settings-search"]`
             )
           ) {
             return;
@@ -25454,7 +26074,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     }
 
-    if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive && info.contentPane) {
+    if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive && !jailsTabActive && info.contentPane) {
       stampSettingsHost(info.contentPane, "panel");
     }
     syncAppearancePanel(info);
@@ -28444,6 +29064,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       modsTabActive ||
       mmTabActive ||
       cosTabActive ||
+      jailsTabActive ||
       Boolean(document.getElementById(SETTINGS_TAB_ID)?.isConnected);
     if (!forceFullWalk && settingsTabOpen) {
       if (isAccountsScrolling()) return;
@@ -28539,7 +29160,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (typeof ensureJailPickerTrigger === "function") ensureJailPickerTrigger();
     ensureRightSidebarUsageUi(shouldWalk);
     enhanceOpenUsagePopup();
-    if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive) {
+    if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive && !jailsTabActive) {
       const nowMs = Date.now();
       if (nowMs - lastAutoRecoverScanAt >= 5000) {
         lastAutoRecoverScanAt = nowMs;
@@ -30289,6 +30910,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       hideModsView();
       hideMultiMonitorView();
       hideCosView();
+      hideJailsView();
       const appBtn = nav.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "appearance");
       lastClickedSettingsTab = "appearance";
       if (appBtn) {
@@ -30300,6 +30922,44 @@ html.agy-custom-theme-active .agy-btn-primary {
       return Boolean(appBtn);
     };
     const tryActivate = () => activateAppearanceTab(findSettingsNavInfo());
+    if (tryActivate()) return;
+    clickNativeSettingsButton();
+    queueMicrotask(() => {
+      if (tryActivate()) return;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (tryActivate()) return;
+          setTimeout(() => {
+            if (tryActivate()) return;
+            setTimeout(() => { tryActivate(); }, 240);
+          }, 180);
+        });
+      } else {
+        setTimeout(() => {
+          if (tryActivate()) return;
+          setTimeout(() => { tryActivate(); }, 240);
+        }, 180);
+      }
+    });
+  }
+
+  function openJailsSettingsFromUi(focusJailName = "") {
+    const activateJails = (nav) => {
+      if (!nav) return false;
+      ensureSettingsAccountsTab(true);
+      const latest = findSettingsNavInfo() || nav;
+      lastClickedSettingsTab = "jails";
+      for (const sib of latest.siblingBtns || []) {
+        sib.setAttribute("aria-selected", "false");
+        sib.removeAttribute("aria-current");
+        sib.classList.remove("is-active");
+      }
+      showJailsView(latest, focusJailName);
+      syncAppearancePanel(latest);
+      syncModelsPersonaPanel(latest);
+      return true;
+    };
+    const tryActivate = () => activateJails(findSettingsNavInfo(true));
     if (tryActivate()) return;
     clickNativeSettingsButton();
     queueMicrotask(() => {
@@ -31384,6 +32044,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     hideModsView();
     hideMultiMonitorView();
     hideCosView();
+    hideJailsView();
     window.__agyTabStrip?.destroy?.({ preserveLayout: true });
     window.__agyMultiMonitorUi?.destroy?.();
     tabAutocompleteHandle?.destroy?.();
@@ -31409,10 +32070,12 @@ html.agy-custom-theme-active .agy-btn-primary {
       SETTINGS_MODS_TAB_ID,
       SETTINGS_MM_TAB_ID,
       SETTINGS_COS_TAB_ID,
+      SETTINGS_JAILS_TAB_ID,
       ACCOUNTS_VIEW_ID,
       MODS_VIEW_ID,
       MM_VIEW_ID,
       COS_VIEW_ID,
+      JAILS_VIEW_ID,
       APPEARANCE_PANEL_ID,
       MODELS_PERSONA_PANEL_ID,
       SNOW_MOD_STYLE_ID,

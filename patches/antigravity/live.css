@@ -924,6 +924,7 @@ html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > [role=
 
 #agy-settings-accounts-view,
 #agy-settings-mods-view,
+#agy-settings-jails-view,
 #agy-setup-modal {
   font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--agy-m3-text);
@@ -933,7 +934,8 @@ html.agy-custom-theme-active [role="dialog"] [data-slot="toggle-group"] > [role=
 
 #agy-settings-accounts-view,
 #agy-settings-mods-view,
-#agy-settings-multimonitor-view {
+#agy-settings-multimonitor-view,
+#agy-settings-jails-view {
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2885,7 +2887,8 @@ html.agy-bg-active.agy-bg-glass.light [role="dialog"].settings-modal-container {
 
 html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-accounts-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-mods-view:not([hidden])),
-html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-multimonitor-view:not([hidden])) {
+html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-multimonitor-view:not([hidden])),
+html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-jails-view:not([hidden])) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 96%, transparent) !important;
@@ -2894,9 +2897,11 @@ html.agy-bg-active.agy-bg-glass [role="dialog"]:has(#agy-settings-multimonitor-v
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"]:has(#agy-settings-accounts-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"]:has(#agy-settings-mods-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"]:has(#agy-settings-multimonitor-view:not([hidden])),
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"]:has(#agy-settings-jails-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass.light [role="dialog"]:has(#agy-settings-accounts-view:not([hidden])),
 html.agy-bg-active.agy-bg-glass.light [role="dialog"]:has(#agy-settings-mods-view:not([hidden])),
-html.agy-bg-active.agy-bg-glass.light [role="dialog"]:has(#agy-settings-multimonitor-view:not([hidden])) {
+html.agy-bg-active.agy-bg-glass.light [role="dialog"]:has(#agy-settings-multimonitor-view:not([hidden])),
+html.agy-bg-active.agy-bg-glass.light [role="dialog"]:has(#agy-settings-jails-view:not([hidden])) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background-color: color-mix(in srgb, var(--agy-theme-bg, #ffffff) 94%, transparent) !important;
@@ -12505,6 +12510,10 @@ html:is(.agy-theme-light, .light) .agy-bridge-error {
   #agy-jail-picker-popover button,
   #agy-jail-picker-popover input,
   #agy-jail-picker-popover select,
+  #agy-jail-picker-popover .agy-jail-row-gear,
+  .agy-jails-card,
+  .agy-jails-btn,
+  .agy-jails-input,
   [data-testid="modal-backdrop"]:not([data-agy-hidden-auth-backdrop="1"]),
   .settings-modal-backdrop:not([data-agy-hidden-auth-backdrop="1"]),
   [data-testid="location-selector-trigger"],
@@ -12599,4 +12608,409 @@ html.light [role="listbox"] hr {
 .agy-tabstrip--top .agy-tabstrip-tabs,
 .agy-tabstrip--bottom .agy-tabstrip-tabs {
   padding-right: 12px;
+}
+
+/* Wave 71: hover-revealed jail settings gear in popover and native Settings > Jails view. */
+#agy-jail-picker-popover .agy-jail-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+}
+
+#agy-jail-picker-popover .agy-jail-row-gear {
+  opacity: 0;
+  pointer-events: none;
+  flex-shrink: 0;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#agy-jail-picker-popover .agy-jail-row:hover .agy-jail-row-gear,
+#agy-jail-picker-popover .agy-jail-row:focus-within .agy-jail-row-gear,
+#agy-jail-picker-popover .agy-jail-row-gear:focus-visible {
+  opacity: 0.85;
+  pointer-events: auto;
+}
+
+#agy-jail-picker-popover .agy-jail-row-gear:hover,
+#agy-jail-picker-popover .agy-jail-row-gear:focus-visible {
+  opacity: 1;
+}
+
+#agy-settings-jails-view {
+  padding: 18px 22px 28px;
+}
+
+.agy-jails-container {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agy-jails-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agy-jails-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.agy-jails-header .agy-section-title {
+  font-size: var(--text-lg, 16px);
+  font-weight: 600;
+  color: var(--foreground, #ececef);
+}
+
+.agy-jails-subtitle {
+  font-size: 12.5px;
+  color: var(--muted-foreground, rgba(236, 236, 239, 0.62));
+}
+
+.agy-jails-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.agy-jails-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agy-jails-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.agy-jails-card[data-jail-active="1"] {
+  border-color: rgba(232, 72, 152, 0.34);
+}
+
+.agy-jails-card[data-jail-focused="1"] {
+  border-color: rgba(232, 72, 152, 0.78);
+  box-shadow: 0 0 0 2px rgba(232, 72, 152, 0.28), 0 10px 28px rgba(0, 0, 0, 0.32);
+  background: rgba(232, 72, 152, 0.06);
+}
+
+.agy-jails-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agy-jails-card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agy-jails-card-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(232, 72, 152, 0.14);
+  color: #f472b6;
+}
+
+.agy-jails-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agy-jails-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-jails-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground, #ececef);
+}
+
+.agy-jails-card-path {
+  font-size: 11.5px;
+  color: var(--muted-foreground, rgba(236, 236, 239, 0.56));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agy-jails-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.agy-jails-badge.is-active {
+  background: rgba(232, 72, 152, 0.2);
+  color: #f9a8d4;
+  border: 1px solid rgba(232, 72, 152, 0.4);
+}
+
+.agy-jails-badge.is-saved {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.agy-jails-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agy-jails-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-jails-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground, rgba(236, 236, 239, 0.72));
+}
+
+.agy-jails-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--foreground, #ececef);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.agy-jails-input:focus-visible {
+  border-color: rgba(232, 72, 152, 0.65);
+  box-shadow: 0 0 0 2px rgba(232, 72, 152, 0.2);
+}
+
+.agy-jails-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 2px;
+}
+
+.agy-jails-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--foreground, #ececef);
+  cursor: pointer;
+  user-select: none;
+}
+
+.agy-jails-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.agy-jails-delete-zone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agy-jails-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--foreground, #ececef);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.agy-jails-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.agy-jails-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agy-jails-btn.is-primary {
+  background: #d6006c;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.agy-jails-btn.is-primary:hover:not(:disabled) {
+  background: #e3197f;
+}
+
+.agy-jails-btn.is-danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.36);
+  color: #fca5a5;
+}
+
+.agy-jails-btn.is-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.56);
+  color: #fecaca;
+}
+
+.agy-jails-btn.is-danger.is-confirming {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.agy-jails-btn.is-danger.is-confirming:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.agy-jails-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+
+.agy-jails-empty {
+  padding: 28px 18px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.02);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+
+.agy-jails-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground, #ececef);
+}
+
+html.agy-theme-light .agy-jails-card,
+html.light .agy-jails-card {
+  border-color: rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.02);
+}
+
+html.agy-theme-light .agy-jails-card[data-jail-focused="1"],
+html.light .agy-jails-card[data-jail-focused="1"] {
+  border-color: rgba(214, 0, 108, 0.72);
+  box-shadow: 0 0 0 2px rgba(214, 0, 108, 0.22);
+  background: rgba(214, 0, 108, 0.04);
+}
+
+html.agy-theme-light .agy-jails-input,
+html.light .agy-jails-input {
+  border-color: rgba(0, 0, 0, 0.14);
+  background: rgba(0, 0, 0, 0.03);
+  color: #111827;
+}
+
+html.agy-theme-light .agy-jails-card-footer,
+html.light .agy-jails-card-footer {
+  border-top-color: rgba(0, 0, 0, 0.08);
+}
+
+html.agy-theme-light .agy-jails-btn,
+html.light .agy-jails-btn {
+  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.04);
+  color: #111827;
+}
+
+html.agy-theme-light .agy-jails-btn.is-primary,
+html.light .agy-jails-btn.is-primary {
+  background: #d6006c;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+html.agy-theme-light .agy-jails-btn.is-danger,
+html.light .agy-jails-btn.is-danger {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.3);
+  color: #b91c1c;
+}
+
+html.agy-theme-light .agy-jails-btn.is-danger.is-confirming,
+html.light .agy-jails-btn.is-danger.is-confirming {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+html.agy-theme-light .agy-jails-badge.is-active,
+html.light .agy-jails-badge.is-active {
+  color: #9d174d;
+}
+
+html.agy-theme-light .agy-jails-badge.is-saved,
+html.light .agy-jails-badge.is-saved {
+  color: #166534;
+}
+
+html.agy-theme-light .agy-jails-error,
+html.light .agy-jails-error {
+  color: #991b1b;
+}
+
+html.agy-theme-light .agy-jails-empty,
+html.light .agy-jails-empty {
+  border-color: rgba(0, 0, 0, 0.14);
 }
