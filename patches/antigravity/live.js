@@ -25738,12 +25738,38 @@ html.agy-custom-theme-active .agy-btn-primary {
     return { itemNode: clonedItem, tabBtn };
   }
 
+  function getActiveSettingsSearchInput() {
+    if (typeof document === "undefined" || !document.querySelectorAll) return null;
+    const inputs = document.querySelectorAll(
+      "input[data-settings-search='true'], input[data-testid='settings-search-input'], [data-agy-role='settings-search'] > input, [role='dialog'] input[placeholder*='Search' i], [role='dialog'] input[type='search']"
+    );
+    for (const inp of inputs) {
+      if (!(inp instanceof HTMLElement) || !("value" in inp)) continue;
+      if (
+        inp.closest?.(
+          `#${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MODELS_PERSONA_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MM_VIEW_ID}, #${COS_VIEW_ID}, #${JAILS_VIEW_ID}, .agy-card, [data-agy-opencode-free-card="1"], [data-agy-sysprompt-card="1"]`
+        )
+      ) {
+        continue;
+      }
+      return inp;
+    }
+    return null;
+  }
+
+  function hasActiveSettingsSearchFilter() {
+    const inp = getActiveSettingsSearchInput();
+    if (!inp) return false;
+    return (
+      Boolean(inp.closest?.("[role='dialog'], [role='alertdialog'], [data-testid='settings-sidebar']")) &&
+      String(inp.value || "").trim().length > 0
+    );
+  }
+
   function syncInjectedSettingsTabsSearchFilter(explicitQuery) {
     let rawQ = typeof explicitQuery === "string" ? explicitQuery : "";
     if (typeof explicitQuery !== "string") {
-      const inp = document.querySelector?.(
-        "input[data-settings-search='true'], input[data-testid='settings-search-input'], [data-agy-role='settings-search'] > input"
-      );
+      const inp = getActiveSettingsSearchInput();
       rawQ = inp && "value" in inp ? String(inp.value || "") : "";
     }
     const q = rawQ.trim().toLowerCase();
@@ -25755,6 +25781,167 @@ html.agy-custom-theme-active .agy-btn-primary {
       const wrap = btn.closest("[data-agy-tab-wrapper='1']") || btn;
       if (wrap instanceof HTMLElement) {
         wrap.style.display = matched ? "" : "none";
+      }
+    }
+    const group = document.querySelector('[data-agy-injected-group="1"]');
+    if (group instanceof HTMLElement) {
+      let anyMatch = false;
+      for (const btn of group.querySelectorAll('button[data-agy-injected-tab="1"]')) {
+        const keywords = String(btn.getAttribute("data-agy-tab-keywords") || btn.textContent || "").toLowerCase();
+        const matched = !q || keywords.includes(q);
+        btn.style.display = matched ? "" : "none";
+        if (matched) anyMatch = true;
+      }
+      group.style.display = anyMatch ? "flex" : "none";
+      const sbScroll = group.parentElement;
+      if (sbScroll) {
+        for (const el of sbScroll.querySelectorAll("div, p, span")) {
+          if (group.contains(el) || el.querySelector?.("input")) continue;
+          const txt = String(el.textContent || "").trim();
+          if (el.children.length === 0 && /^No settings match/i.test(txt)) {
+            el.style.display = anyMatch ? "none" : "";
+          }
+        }
+      }
+    }
+  }
+
+  function ensureSettingsSearchFallbackGroup() {
+    const sb = document.querySelector('[data-testid="settings-sidebar"]');
+    if (!sb) return;
+    const sbScroll = sb.querySelector(".overflow-y-auto") || sb.firstElementChild;
+    if (!sbScroll) return;
+    const inp = getActiveSettingsSearchInput();
+    const q = inp && "value" in inp ? String(inp.value || "").trim().toLowerCase() : "";
+    if (!q) return;
+
+    const resolveFallbackNavInfo = () => {
+      if (cachedSettingsNavInfo?.modalRow?.isConnected && cachedSettingsNavInfo?.contentPane?.isConnected) {
+        return cachedSettingsNavInfo;
+      }
+      const dlg = sb.closest('[role="dialog"], [role="alertdialog"]') || document.body;
+      let col = sb;
+      for (let depth = 0; depth < 8 && col && col.parentElement && col !== dlg; depth += 1) {
+        const parentEl = col.parentElement;
+        const sideRect = col.getBoundingClientRect();
+        for (const sib of parentEl.children) {
+          if (
+            sib === col ||
+            sib.id === ACCOUNTS_VIEW_ID ||
+            sib.id === MODS_VIEW_ID ||
+            sib.id === MM_VIEW_ID ||
+            sib.id === COS_VIEW_ID ||
+            sib.id === JAILS_VIEW_ID
+          ) {
+            continue;
+          }
+          const r = sib.getBoundingClientRect();
+          if (r.width > 280 && r.left >= sideRect.right - 24) {
+            return { modalRow: parentEl, contentPane: sib, siblingBtns: [] };
+          }
+        }
+        col = parentEl;
+      }
+      return cachedSettingsNavInfo;
+    };
+
+    const specs = [
+      {
+        id: SETTINGS_TAB_ID,
+        label: "Accounts",
+        keywords: "accounts profiles login auth quota sync",
+        active: () => accountsTabActive,
+        enabled: () => isModEnabled("accountSwitcher"),
+        open: () => showAccountsView(resolveFallbackNavInfo()),
+      },
+      {
+        id: SETTINGS_MODS_TAB_ID,
+        label: "Mods",
+        keywords: "mods patches themes",
+        active: () => modsTabActive,
+        enabled: () => true,
+        open: () => showModsView(resolveFallbackNavInfo()),
+      },
+      {
+        id: SETTINGS_MM_TAB_ID,
+        label: "Multi-Monitor",
+        keywords: "multi-monitor monitors display",
+        active: () => mmTabActive,
+        enabled: () => isModEnabled("multiMonitor"),
+        open: () => showMultiMonitorView(resolveFallbackNavInfo()),
+      },
+      {
+        id: SETTINGS_COS_TAB_ID,
+        label: "COS",
+        keywords: "cos chatgpt",
+        active: () => cosTabActive,
+        enabled: () => true,
+        open: () => showCosView(resolveFallbackNavInfo()),
+      },
+      {
+        id: SETTINGS_JAILS_TAB_ID,
+        label: "Jails",
+        keywords: "jails firejail landlock sandbox",
+        active: () => jailsTabActive,
+        enabled: () => true,
+        open: () => showJailsView(resolveFallbackNavInfo()),
+      },
+    ];
+
+    const matching = specs.filter((s) => s.enabled() && s.keywords.includes(q));
+    let group = sbScroll.querySelector('[data-agy-injected-group="1"]');
+    if (matching.length === 0) {
+      if (group) group.remove();
+      for (const el of sbScroll.querySelectorAll("div, p, span")) {
+        if (el.querySelector?.("input")) continue;
+        const txt = String(el.textContent || "").trim();
+        if (el.children.length === 0 && /^No settings match/i.test(txt)) el.style.display = "";
+      }
+      return;
+    }
+
+    if (!group) {
+      group = document.createElement("div");
+      group.setAttribute("data-agy-injected-group", "1");
+      group.setAttribute("data-agy-own", "1");
+      group.className = "flex flex-col gap-0.5 px-2 pt-1";
+      const searchAnchor = inp.closest('[data-agy-role="settings-search"]') || inp.parentElement;
+      let topSearchChild = searchAnchor;
+      while (topSearchChild && topSearchChild.parentElement && topSearchChild.parentElement !== sbScroll) {
+        topSearchChild = topSearchChild.parentElement;
+      }
+      if (topSearchChild && topSearchChild.parentElement === sbScroll) {
+        topSearchChild.insertAdjacentElement("afterend", group);
+      } else {
+        sbScroll.appendChild(group);
+      }
+    }
+    group.textContent = "";
+    for (const s of matching) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = s.id;
+      btn.setAttribute("data-agy-injected-tab", "1");
+      btn.setAttribute("data-agy-tab-keywords", s.keywords);
+      btn.setAttribute("data-agy-tab-active", s.active() ? "true" : "false");
+      btn.className = "flex items-center gap-1.5 w-full px-2 py-1 rounded-lg cursor-pointer text-left text-sm";
+      btn.textContent = s.label;
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastClickedSettingsTab = s.label.toLowerCase();
+        s.open();
+        for (const other of group.querySelectorAll("button")) {
+          other.setAttribute("data-agy-tab-active", other === btn ? "true" : "false");
+        }
+      });
+      group.appendChild(btn);
+    }
+    for (const el of sbScroll.querySelectorAll("div, p, span")) {
+      if (group.contains(el) || el.querySelector?.("input")) continue;
+      const txt = String(el.textContent || "").trim();
+      if (el.children.length === 0 && /^No settings match/i.test(txt)) {
+        el.style.display = "none";
       }
     }
   }
@@ -25769,6 +25956,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
     const info = findSettingsNavInfo(allowFullDocScan);
+    if (info) {
+      const staleGroup = document.querySelector('[data-agy-injected-group="1"]');
+      if (staleGroup) staleGroup.remove();
+    }
     const existingTab = document.getElementById(SETTINGS_TAB_ID);
     const legacyBgTab = document.getElementById("agy-settings-backgrounds-tab");
     if (legacyBgTab) legacyBgTab.remove();
@@ -25778,6 +25969,13 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     if (!info) {
       if (!allowFullDocScan && document.getElementById(SETTINGS_MODS_TAB_ID)?.isConnected) {
+        return;
+      }
+      // Keep injected tabs and active custom views mounted while a Settings search
+      // query filters native nav items out; tear down only once the dialog closes.
+      if (hasActiveSettingsSearchFilter()) {
+        ensureSettingsSearchFallbackGroup();
+        syncInjectedSettingsTabsSearchFilter();
         return;
       }
       lastClickedSettingsTab = "";
@@ -29060,6 +29258,406 @@ html.agy-custom-theme-active .agy-btn-primary {
   const DOM_SCAN_THROTTLE_MS = 350;
   const FULL_WALK_INTERVAL_MS = 10000;
   let pendingStickerScan = true;
+  const NOTIF_PROMPT_DISMISSED_KEY = "agy.notifPromptDismissed.v1";
+  const NOTIF_PROMPT_SELECTOR =
+    '[role="alert"], [role="status"], [role="dialog"], [data-sonner-toast], [data-toast], .toast, .notification, [class*="toast"], [class*="banner"]';
+
+  function isNotifPromptDismissed() {
+    try {
+      return Boolean(window.localStorage?.getItem(NOTIF_PROMPT_DISMISSED_KEY));
+    } catch {
+      return false;
+    }
+  }
+
+  function setNotifPromptDismissed() {
+    try {
+      window.localStorage?.setItem(NOTIF_PROMPT_DISMISSED_KEY, String(Date.now()));
+    } catch {}
+  }
+
+  function isEnableNotificationsCard(el) {
+    if (!el || typeof el.textContent !== "string") return false;
+    if (
+      el.closest?.(
+        ".agy-settings-modal, .agy-settings-shell, [data-message-author-role], .prose, .markdown-body, pre, code"
+      )
+    ) {
+      return false;
+    }
+    const txt = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!txt || txt.length > 320 || !txt.includes("enable notifications")) return false;
+    const buttons = el.querySelectorAll?.("button, [role='button']");
+    if (!buttons || buttons.length === 0) return false;
+    for (let i = 0; i < buttons.length; i += 1) {
+      const label = String(buttons[i].textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (label === "block") return true;
+    }
+    return false;
+  }
+
+  function hideNotifPromptCard(el) {
+    if (!el || el.dataset?.agyNotifPromptDismissed === "1") return;
+    if (el.dataset) el.dataset.agyNotifPromptDismissed = "1";
+    el.style?.setProperty?.("display", "none", "important");
+  }
+
+  function syncNotifPromptSnooze() {
+    if (!isNotifPromptDismissed()) return;
+    if (typeof document === "undefined" || !document.querySelectorAll) return;
+    const candidates = document.querySelectorAll(NOTIF_PROMPT_SELECTOR);
+    for (let i = 0; i < candidates.length; i += 1) {
+      const el = candidates[i];
+      if (isEnableNotificationsCard(el)) {
+        hideNotifPromptCard(el);
+      }
+    }
+  }
+
+  function onNotifPromptClick(ev) {
+    const target = ev?.target;
+    if (!target || typeof target.closest !== "function") return;
+    const btn = target.closest("button, [role='button']");
+    if (!btn) return;
+    const card = btn.closest(NOTIF_PROMPT_SELECTOR);
+    if (!card || !isEnableNotificationsCard(card)) return;
+    const label = String(btn.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const aria = String(btn.getAttribute?.("aria-label") || "").trim().toLowerCase();
+    const isDismissAction =
+      label === "block" ||
+      label === "dismiss" ||
+      label === "close" ||
+      label === "not now" ||
+      label === "later" ||
+      label === "x" ||
+      aria.includes("close") ||
+      aria.includes("dismiss");
+    if (!isDismissAction) return;
+    setNotifPromptDismissed();
+    hideNotifPromptCard(card);
+  }
+
+  const COMPOSER_CLEARANCE_VAR = "--agy-composer-clearance";
+  const COMPOSER_CLEARANCE_SELECTOR =
+    '[data-testid="agent-input-box"], #antigravity\\.agentSidePanelInputBox, [data-testid="bottom-sticky-shelves"]';
+  const COMPOSER_CLEARANCE_MIN_PX = 96;
+  const COMPOSER_CLEARANCE_MAX_PX = 360;
+  const COMPOSER_CLEARANCE_FALLBACK_PX = 108;
+
+  function initComposerClearanceObserver() {
+    let observedEl = null;
+    let observer = null;
+    let lastValue = "";
+
+    function applyClearance(px) {
+      const raw = Number.isFinite(px) && px > 0 ? Math.ceil(px) : COMPOSER_CLEARANCE_FALLBACK_PX;
+      const clamped = Math.min(COMPOSER_CLEARANCE_MAX_PX, Math.max(COMPOSER_CLEARANCE_MIN_PX, raw));
+      const nextVal = `${clamped}px`;
+      if (nextVal !== lastValue) {
+        lastValue = nextVal;
+        document.documentElement?.style?.setProperty?.(COMPOSER_CLEARANCE_VAR, nextVal);
+      }
+    }
+
+    function measure(el) {
+      if (el && el.isConnected && typeof el.getBoundingClientRect === "function") {
+        const rect = el.getBoundingClientRect();
+        const vh = typeof window !== "undefined" ? window.innerHeight || 0 : 0;
+        if (vh > 0 && rect.height > 0 && rect.top > 0 && rect.top < vh) {
+          applyClearance(vh - rect.top + 12);
+          return;
+        }
+        if (Number.isFinite(rect.height) && rect.height > 0) {
+          applyClearance(rect.height + 16);
+          return;
+        }
+      }
+      applyClearance(COMPOSER_CLEARANCE_FALLBACK_PX);
+    }
+
+    function sync() {
+      if (typeof document === "undefined" || !document.querySelector) return;
+      const el = document.querySelector(COMPOSER_CLEARANCE_SELECTOR);
+      if (el === observedEl) {
+        if (!el) applyClearance(COMPOSER_CLEARANCE_FALLBACK_PX);
+        return;
+      }
+      if (observedEl && observer) {
+        try {
+          observer.unobserve(observedEl);
+        } catch {}
+      }
+      observedEl = el || null;
+      if (observedEl) {
+        if (!observer && typeof ResizeObserver === "function") {
+          observer = new ResizeObserver((entries) => {
+            const entry = entries && entries[0];
+            const h =
+              entry?.borderBoxSize?.[0]?.blockSize ??
+              entry?.contentRect?.height ??
+              observedEl?.getBoundingClientRect?.().height;
+            if (Number.isFinite(h) && h > 0) {
+              applyClearance(h + 16);
+            } else {
+              applyClearance(COMPOSER_CLEARANCE_FALLBACK_PX);
+            }
+          });
+        }
+        try {
+          observer?.observe(observedEl);
+        } catch {}
+        measure(observedEl);
+      } else {
+        applyClearance(COMPOSER_CLEARANCE_FALLBACK_PX);
+      }
+    }
+
+    sync();
+
+    return {
+      sync,
+      cleanup() {
+        if (observer) {
+          try {
+            observer.disconnect();
+          } catch {}
+          observer = null;
+        }
+        observedEl = null;
+      },
+    };
+  }
+
+  const RELOAD_BEACON_ID = "agy-reload-beacon";
+  const RELOAD_DRAFT_KEY = "agy.reloadDraft.v1";
+  const RELOAD_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+  const RELOAD_DRAFT_TTL_MS = 5 * 60 * 1000;
+  const RELOAD_COMPOSER_SELECTOR =
+    "textarea, [contenteditable='true'][role='textbox'], .ProseMirror, [data-lexical-editor='true']";
+
+  function initAtomicReloadBeacon() {
+    let lastCheckAt = 0;
+    let checking = false;
+    let dismissedRev = "";
+    let restoreTimer = null;
+    let restoreAttempts = 0;
+
+    function findActiveComposerEl() {
+      if (typeof document === "undefined" || !document.querySelectorAll) return null;
+      const nodes = document.querySelectorAll(RELOAD_COMPOSER_SELECTOR);
+      const exclude =
+        "[role='dialog'], .agy-settings-modal, .agy-settings-shell, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-settings-cos-view, #agy-settings-jails-view, [data-agy-own='1']";
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.matches?.(RELOAD_COMPOSER_SELECTOR) && !active.closest?.(exclude)) {
+        return active;
+      }
+      let fallback = null;
+      for (let i = 0; i < nodes.length; i += 1) {
+        const el = nodes[i];
+        if (!(el instanceof HTMLElement) || el.closest?.(exclude)) continue;
+        fallback = el;
+      }
+      return fallback;
+    }
+
+    function readComposerText(el) {
+      if (!el) return "";
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        return String(el.value || "");
+      }
+      return String(el.innerText || el.textContent || "");
+    }
+
+    function writeComposerText(el, text) {
+      if (!el || !text) return false;
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement?.prototype : window.HTMLInputElement?.prototype;
+        const setter = proto && Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (typeof setter === "function") {
+          setter.call(el, text);
+        } else {
+          el.value = text;
+        }
+        try {
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        } catch {}
+        return true;
+      }
+      try {
+        el.focus?.();
+        const inserted = typeof document.execCommand === "function" && document.execCommand("insertText", false, text);
+        if (!inserted || !readComposerText(el).trim()) {
+          el.textContent = text;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function saveReloadDraft() {
+      try {
+        const text = readComposerText(findActiveComposerEl());
+        if (text.trim().length > 0) {
+          window.sessionStorage?.setItem(RELOAD_DRAFT_KEY, JSON.stringify({ text, savedAt: Date.now() }));
+        } else {
+          window.sessionStorage?.removeItem(RELOAD_DRAFT_KEY);
+        }
+      } catch {}
+    }
+
+    function tryRestoreReloadDraft() {
+      let raw = "";
+      try {
+        raw = String(window.sessionStorage?.getItem(RELOAD_DRAFT_KEY) || "");
+      } catch {
+        return true;
+      }
+      if (!raw) return true;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        try {
+          window.sessionStorage?.removeItem(RELOAD_DRAFT_KEY);
+        } catch {}
+        return true;
+      }
+      const text = typeof parsed?.text === "string" ? parsed.text : "";
+      const savedAt = Number(parsed?.savedAt || 0);
+      if (!text || !savedAt || Date.now() - savedAt > RELOAD_DRAFT_TTL_MS) {
+        try {
+          window.sessionStorage?.removeItem(RELOAD_DRAFT_KEY);
+        } catch {}
+        return true;
+      }
+      const composer = findActiveComposerEl();
+      if (!composer) return false;
+      if (readComposerText(composer).trim().length === 0) {
+        writeComposerText(composer, text);
+      }
+      try {
+        window.sessionStorage?.removeItem(RELOAD_DRAFT_KEY);
+      } catch {}
+      return true;
+    }
+
+    function scheduleRestoreDraft() {
+      if (tryRestoreReloadDraft()) return;
+      restoreAttempts += 1;
+      if (restoreAttempts > 20) return;
+      restoreTimer = setTimeout(() => {
+        restoreTimer = null;
+        scheduleRestoreDraft();
+      }, 300);
+    }
+
+    function removeBeacon() {
+      document.getElementById(RELOAD_BEACON_ID)?.remove?.();
+    }
+
+    function showBeacon(remoteRev) {
+      if (!remoteRev || dismissedRev === remoteRev) return;
+      const existing = document.getElementById(RELOAD_BEACON_ID);
+      if (existing && existing.getAttribute("data-agy-target-rev") === remoteRev) return;
+      if (existing) existing.remove();
+      const root = document.body || document.documentElement;
+      if (!root) return;
+
+      const pill = document.createElement("div");
+      pill.id = RELOAD_BEACON_ID;
+      pill.className = "agy-reload-beacon";
+      pill.setAttribute("data-agy-own", "1");
+      pill.setAttribute("data-agy-target-rev", remoteRev);
+      pill.setAttribute("role", "status");
+      pill.setAttribute("aria-live", "polite");
+
+      const label = document.createElement("span");
+      label.textContent = "Update ready";
+      pill.appendChild(label);
+
+      const reloadBtn = document.createElement("button");
+      reloadBtn.type = "button";
+      reloadBtn.textContent = "Reload";
+      reloadBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        saveReloadDraft();
+        try {
+          window.location.reload();
+        } catch {}
+      });
+      pill.appendChild(reloadBtn);
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "agy-reload-beacon-dismiss";
+      dismissBtn.setAttribute("data-action", "dismiss");
+      dismissBtn.setAttribute("aria-label", "Dismiss update notification");
+      dismissBtn.innerHTML =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+      dismissBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dismissedRev = remoteRev;
+        removeBeacon();
+      });
+      pill.appendChild(dismissBtn);
+
+      root.appendChild(pill);
+    }
+
+    async function checkRevOnFocus() {
+      const now = Date.now();
+      if (checking || now - lastCheckAt < RELOAD_CHECK_INTERVAL_MS) return;
+      const localRev = String(window.__APP_CONFIG__?.assetRev || "").trim();
+      if (!localRev || typeof fetch !== "function") return;
+      lastCheckAt = now;
+      checking = true;
+      try {
+        const res = await fetch("/ag-mods/rev", {
+          method: "GET",
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!res || !res.ok) return;
+        const ct = String(res.headers?.get?.("content-type") || "").toLowerCase();
+        const raw = String(await res.text()).trim();
+        if (!raw) return;
+        let remoteRev = raw;
+        if (ct.includes("application/json") || raw.startsWith("{")) {
+          const parsed = JSON.parse(raw);
+          remoteRev = String(parsed?.assetRev ?? parsed?.rev ?? "").trim();
+        }
+        if (remoteRev && remoteRev !== localRev) {
+          showBeacon(remoteRev);
+        }
+      } catch {
+      } finally {
+        checking = false;
+      }
+    }
+
+    window.addEventListener("focus", checkRevOnFocus);
+    scheduleRestoreDraft();
+
+    return {
+      cleanup() {
+        window.removeEventListener("focus", checkRevOnFocus);
+        if (restoreTimer) {
+          clearTimeout(restoreTimer);
+          restoreTimer = null;
+        }
+        removeBeacon();
+      },
+    };
+  }
+
+  let composerClearanceObserver = null;
+  let atomicReloadBeacon = null;
+
   function suppressProTierNotifications() {
     if (typeof document === "undefined" || !document.querySelectorAll) return;
     const candidates = document.querySelectorAll(
@@ -29130,6 +29728,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (shouldWalk && getActiveAccountPlanLabel() === "Ultra") {
       suppressProTierNotifications();
     }
+    syncNotifPromptSnooze();
+    composerClearanceObserver?.sync?.();
     if (forceFullWalk || pendingStickerScan) {
       pendingStickerScan = false;
       scanStickers();
@@ -32007,9 +32607,19 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
   }, 1000);
 
+  composerClearanceObserver = initComposerClearanceObserver();
+  atomicReloadBeacon = initAtomicReloadBeacon();
+  document.addEventListener("click", onNotifPromptClick, true);
+  syncNotifPromptSnooze();
+
   window.__agyPatchCleanup = () => {
     try { clearInterval(cooldownTickerId); } catch {}
     activeCooldownBadges.clear();
+    composerClearanceObserver?.cleanup?.();
+    composerClearanceObserver = null;
+    atomicReloadBeacon?.cleanup?.();
+    atomicReloadBeacon = null;
+    document.removeEventListener("click", onNotifPromptClick, true);
     if (popupInstantObserver) {
       try { popupInstantObserver.disconnect(); } catch {}
       popupInstantObserver = null;
@@ -32153,6 +32763,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       "agy-settings-backgrounds-tab",
       "agy-settings-backgrounds-view",
       "agy-tab-ghost-overlay",
+      RELOAD_BEACON_ID,
     ]) {
       const el = document.getElementById(id);
       if (el) el.remove();

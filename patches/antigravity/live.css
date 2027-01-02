@@ -13053,3 +13053,236 @@ html.light .agy-jails-empty {
     flex-wrap: wrap;
   }
 }
+
+/* Wave 73 Track C: Pure-CSS toast clearance above the sticky composer and tap-through. */
+#toast-viewport,
+.toast-viewport,
+[data-testid="toast-notification-stack"] {
+  bottom: calc(var(--agy-composer-clearance, 116px) + env(safe-area-inset-bottom, 0px)) !important;
+  pointer-events: none !important;
+  z-index: 2147482800 !important;
+}
+
+#toast-viewport > *,
+.toast-viewport > *,
+[data-testid="toast-notification-stack"] > *,
+[data-testid="toast-notification"] {
+  pointer-events: auto !important;
+}
+
+[data-testid="toast-notification"]:not(#toast-viewport [data-testid="toast-notification"]):not(
+    .toast-viewport [data-testid="toast-notification"]
+  ):not([data-testid="toast-notification-stack"] [data-testid="toast-notification"]) {
+  bottom: calc(var(--agy-composer-clearance, 116px) + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+@media (max-width: 560px) {
+  #toast-viewport,
+  .toast-viewport,
+  [data-testid="toast-notification-stack"],
+  [data-testid="toast-notification"]:not(#toast-viewport [data-testid="toast-notification"]):not(
+      .toast-viewport [data-testid="toast-notification"]
+    ):not([data-testid="toast-notification-stack"] [data-testid="toast-notification"]) {
+    right: 12px !important;
+    left: 12px !important;
+    max-width: none !important;
+    width: auto !important;
+    bottom: calc(var(--agy-composer-clearance, 116px) + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  [data-testid="toast-notification"] {
+    max-width: none !important;
+    width: auto !important;
+    box-sizing: border-box;
+  }
+}
+
+/* Wave 73 Track C: Atomic reload beacon pill matching Darkmatter aesthetic. */
+@keyframes agy-reload-beacon-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+#agy-reload-beacon,
+.agy-reload-beacon {
+  position: fixed;
+  top: calc(48px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147482850;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 8px 6px 12px;
+  border-radius: 999px;
+  background: rgba(18, 12, 22, 0.88);
+  border: 1px solid rgba(232, 72, 152, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: rgba(248, 240, 250, 0.94);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: auto;
+  animation: agy-reload-beacon-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#agy-reload-beacon button,
+.agy-reload-beacon button {
+  appearance: none;
+  border: 1px solid rgba(232, 72, 152, 0.4);
+  background: rgba(232, 72, 152, 0.18);
+  color: #f9a8d4;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+#agy-reload-beacon button:hover,
+.agy-reload-beacon button:hover {
+  background: rgba(232, 72, 152, 0.3);
+  border-color: rgba(232, 72, 152, 0.62);
+  color: #fdf2f8;
+}
+
+#agy-reload-beacon button:focus-visible,
+.agy-reload-beacon button:focus-visible {
+  outline: 2px solid rgba(232, 72, 152, 0.72);
+  outline-offset: 2px;
+}
+
+#agy-reload-beacon .agy-reload-beacon-dismiss,
+.agy-reload-beacon .agy-reload-beacon-dismiss,
+#agy-reload-beacon button[data-action="dismiss"],
+.agy-reload-beacon button[data-action="dismiss"],
+#agy-reload-beacon button[aria-label*="Dismiss" i],
+.agy-reload-beacon button[aria-label*="Dismiss" i],
+#agy-reload-beacon button[aria-label*="Close" i],
+.agy-reload-beacon button[aria-label*="Close" i] {
+  border-color: transparent;
+  background: transparent;
+  color: rgba(226, 214, 232, 0.68);
+  padding: 3px 6px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+#agy-reload-beacon .agy-reload-beacon-dismiss:hover,
+.agy-reload-beacon .agy-reload-beacon-dismiss:hover,
+#agy-reload-beacon button[data-action="dismiss"]:hover,
+.agy-reload-beacon button[data-action="dismiss"]:hover,
+#agy-reload-beacon button[aria-label*="Dismiss" i]:hover,
+.agy-reload-beacon button[aria-label*="Dismiss" i]:hover,
+#agy-reload-beacon button[aria-label*="Close" i]:hover,
+.agy-reload-beacon button[aria-label*="Close" i]:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
+  color: rgba(248, 240, 250, 0.94);
+}
+
+html.agy-theme-light #agy-reload-beacon,
+html.light #agy-reload-beacon,
+html.agy-theme-light .agy-reload-beacon,
+html.light .agy-reload-beacon {
+  background: rgba(255, 250, 253, 0.9);
+  border-color: rgba(214, 0, 108, 0.28);
+  box-shadow: 0 8px 24px rgba(18, 12, 22, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.65) inset;
+  color: #1f1624;
+}
+
+html.agy-theme-light #agy-reload-beacon button,
+html.light #agy-reload-beacon button,
+html.agy-theme-light .agy-reload-beacon button,
+html.light .agy-reload-beacon button {
+  background: rgba(214, 0, 108, 0.12);
+  border-color: rgba(214, 0, 108, 0.34);
+  color: #9d174d;
+}
+
+html.agy-theme-light #agy-reload-beacon button:hover,
+html.light #agy-reload-beacon button:hover,
+html.agy-theme-light .agy-reload-beacon button:hover,
+html.light .agy-reload-beacon button:hover {
+  background: rgba(214, 0, 108, 0.2);
+  border-color: rgba(214, 0, 108, 0.5);
+  color: #831843;
+}
+
+html.agy-theme-light #agy-reload-beacon .agy-reload-beacon-dismiss,
+html.light #agy-reload-beacon .agy-reload-beacon-dismiss,
+html.agy-theme-light .agy-reload-beacon .agy-reload-beacon-dismiss,
+html.light .agy-reload-beacon .agy-reload-beacon-dismiss,
+html.agy-theme-light #agy-reload-beacon button[data-action="dismiss"],
+html.light #agy-reload-beacon button[data-action="dismiss"],
+html.agy-theme-light .agy-reload-beacon button[data-action="dismiss"],
+html.light .agy-reload-beacon button[data-action="dismiss"],
+html.agy-theme-light #agy-reload-beacon button[aria-label*="Dismiss" i],
+html.light #agy-reload-beacon button[aria-label*="Dismiss" i],
+html.agy-theme-light .agy-reload-beacon button[aria-label*="Dismiss" i],
+html.light .agy-reload-beacon button[aria-label*="Dismiss" i],
+html.agy-theme-light #agy-reload-beacon button[aria-label*="Close" i],
+html.light #agy-reload-beacon button[aria-label*="Close" i],
+html.agy-theme-light .agy-reload-beacon button[aria-label*="Close" i],
+html.light .agy-reload-beacon button[aria-label*="Close" i] {
+  background: transparent;
+  border-color: transparent;
+  color: rgba(31, 22, 36, 0.58);
+}
+
+html.agy-theme-light #agy-reload-beacon .agy-reload-beacon-dismiss:hover,
+html.light #agy-reload-beacon .agy-reload-beacon-dismiss:hover,
+html.agy-theme-light .agy-reload-beacon .agy-reload-beacon-dismiss:hover,
+html.light .agy-reload-beacon .agy-reload-beacon-dismiss:hover,
+html.agy-theme-light #agy-reload-beacon button[data-action="dismiss"]:hover,
+html.light #agy-reload-beacon button[data-action="dismiss"]:hover,
+html.agy-theme-light .agy-reload-beacon button[data-action="dismiss"]:hover,
+html.light .agy-reload-beacon button[data-action="dismiss"]:hover,
+html.agy-theme-light #agy-reload-beacon button[aria-label*="Dismiss" i]:hover,
+html.light #agy-reload-beacon button[aria-label*="Dismiss" i]:hover,
+html.agy-theme-light .agy-reload-beacon button[aria-label*="Dismiss" i]:hover,
+html.light .agy-reload-beacon button[aria-label*="Dismiss" i]:hover,
+html.agy-theme-light #agy-reload-beacon button[aria-label*="Close" i]:hover,
+html.light #agy-reload-beacon button[aria-label*="Close" i]:hover,
+html.agy-theme-light .agy-reload-beacon button[aria-label*="Close" i]:hover,
+html.light .agy-reload-beacon button[aria-label*="Close" i]:hover {
+  background: rgba(31, 22, 36, 0.08);
+  border-color: transparent;
+  color: #1f1624;
+}
+
+@media (max-width: 560px) {
+  #agy-reload-beacon,
+  .agy-reload-beacon {
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    max-width: calc(100vw - 24px);
+    padding: 5px 7px 5px 10px;
+    gap: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #agy-reload-beacon,
+  .agy-reload-beacon {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  #agy-reload-beacon button,
+  .agy-reload-beacon button {
+    transition: none !important;
+  }
+}
