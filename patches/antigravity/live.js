@@ -138,6 +138,9 @@
       "dm_fnv_simd",
       "dm_line_simd",
       "dm_grep_simd",
+      "dm_hmac_simd",
+      "dm_xxh64_simd",
+      "dm_utf16_simd",
     ];
     const WASM_BASE = "/wasm/";
     const PAGE_SIZE = 65536;
@@ -1120,6 +1123,257 @@
       return count;
     }
 
+    const SHA256_K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    function jsSha256(bytes) {
+      const len = bytes.length;
+      const paddedLen = Math.ceil((len + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(bytes, 0);
+      buf[len] = 0x80;
+      const bitLenHi = Math.floor((len * 8) / 0x100000000);
+      const bitLenLo = (len * 8) >>> 0;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 8, bitLenHi, false);
+      dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+      let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+      let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+      const w = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+      for (let off = 0; off < paddedLen; off += 64) {
+        for (let i = 0; i < 16; i += 1) {
+          w[i] = dv.getUint32(off + i * 4, false);
+        }
+        for (let i = 16; i < 64; i += 1) {
+          const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+          const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+        for (let i = 0; i < 64; i += 1) {
+          const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+          const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0;
+          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+        h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+      }
+
+      const out = new Uint8Array(32);
+      const odv = new DataView(out.buffer);
+      odv.setUint32(0, h0, false); odv.setUint32(4, h1, false);
+      odv.setUint32(8, h2, false); odv.setUint32(12, h3, false);
+      odv.setUint32(16, h4, false); odv.setUint32(20, h5, false);
+      odv.setUint32(24, h6, false); odv.setUint32(28, h7, false);
+      return out;
+    }
+
+    function bytesToHex(bytes) {
+      const hex = "0123456789abcdef";
+      let out = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        const b = bytes[i];
+        out += hex[b >>> 4] + hex[b & 0x0f];
+      }
+      return out;
+    }
+
+    function hmacSha256Hex(keyInput, msgInput) {
+      const key = toBytes(keyInput);
+      const msg = toBytes(msgInput);
+      const rec = records.dm_hmac_simd;
+      if (rec.loaded && typeof rec.exports.hmac_sha256 === "function") {
+        const msgOff = align16(key.length);
+        const outOff = align16(msgOff + msg.length);
+        const base = ensureArena(rec, outOff + 32);
+        if (base >= 1024) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(key, base);
+          view.set(msg, base + msgOff);
+          const rc = rec.exports.hmac_sha256(
+            base, key.length, base + msgOff, msg.length, base + outOff
+          );
+          if (rc === 32) {
+            return bytesToHex(new Uint8Array(rec.exports.memory.buffer, base + outOff, 32));
+          }
+        }
+      }
+      const block = new Uint8Array(64);
+      if (key.length > 64) {
+        block.set(jsSha256(key), 0);
+      } else {
+        block.set(key, 0);
+      }
+      const inner = new Uint8Array(64 + msg.length);
+      const outer = new Uint8Array(64 + 32);
+      for (let i = 0; i < 64; i += 1) {
+        inner[i] = block[i] ^ 0x36;
+        outer[i] = block[i] ^ 0x5c;
+      }
+      inner.set(msg, 64);
+      outer.set(jsSha256(inner), 64);
+      return bytesToHex(jsSha256(outer));
+    }
+
+    function xxh64(input, seed) {
+      const bytes = toBytes(input);
+      const seedBig = seed === undefined ? 0n : BigInt.asUintN(64, BigInt(seed));
+      const rec = records.dm_xxh64_simd;
+      if (rec.loaded && typeof rec.exports.xxh64 === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return BigInt.asUintN(64, rec.exports.xxh64(BigInt.asIntN(64, seedBig), base, bytes.length));
+        }
+      }
+      const mask = 0xffffffffffffffffn;
+      const P1 = 0x9e3779b185ebca87n;
+      const P2 = 0xc2b2ae3d27d4eb4fn;
+      const P3 = 0x165667b19e3779f9n;
+      const P4 = 0x85ebca77c2b2ae63n;
+      const P5 = 0x27d4eb2f165667c5n;
+      const rotl = (x, r) => ((x << BigInt(r)) | (x >> BigInt(64 - r))) & mask;
+      const round = (acc, v) => (rotl((acc + v * P2) & mask, 31) * P1) & mask;
+      const mergeRound = (acc, v) => (((acc ^ round(0n, v)) * P1) + P4) & mask;
+      const readU64 = (off) => {
+        let v = 0n;
+        for (let i = 0; i < 8; i += 1) v |= BigInt(bytes[off + i]) << BigInt(i * 8);
+        return v;
+      };
+      const readU32 = (off) => (
+        BigInt(bytes[off]) |
+        (BigInt(bytes[off + 1]) << 8n) |
+        (BigInt(bytes[off + 2]) << 16n) |
+        (BigInt(bytes[off + 3]) << 24n)
+      );
+
+      let p = 0;
+      const len = bytes.length;
+      let h;
+      if (len >= 32) {
+        let v1 = (seedBig + P1 + P2) & mask;
+        let v2 = (seedBig + P2) & mask;
+        let v3 = seedBig;
+        let v4 = (seedBig - P1) & mask;
+        const limit = len - 32;
+        while (p <= limit) {
+          v1 = round(v1, readU64(p)); p += 8;
+          v2 = round(v2, readU64(p)); p += 8;
+          v3 = round(v3, readU64(p)); p += 8;
+          v4 = round(v4, readU64(p)); p += 8;
+        }
+        h = (rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18)) & mask;
+        h = mergeRound(h, v1);
+        h = mergeRound(h, v2);
+        h = mergeRound(h, v3);
+        h = mergeRound(h, v4);
+      } else {
+        h = (seedBig + P5) & mask;
+      }
+      h = (h + BigInt(len)) & mask;
+      while (p + 8 <= len) {
+        h = (rotl(h ^ round(0n, readU64(p)), 27) * P1 + P4) & mask;
+        p += 8;
+      }
+      while (p + 4 <= len) {
+        h = (rotl(h ^ ((readU32(p) * P1) & mask), 23) * P2 + P3) & mask;
+        p += 4;
+      }
+      while (p < len) {
+        h = (rotl(h ^ ((BigInt(bytes[p]) * P5) & mask), 11) * P1) & mask;
+        p += 1;
+      }
+      h ^= h >> 33n;
+      h = (h * P2) & mask;
+      h ^= h >> 29n;
+      h = (h * P3) & mask;
+      h ^= h >> 32n;
+      return h;
+    }
+
+    function utf8ToUtf16Len(input) {
+      const bytes = toBytes(input);
+      if (bytes.length === 0) return 0;
+      const rec = records.dm_utf16_simd;
+      if (rec.loaded && typeof rec.exports.utf8_to_utf16_len === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.utf8_to_utf16_len(base, bytes.length) | 0;
+        }
+      }
+      let i = 0;
+      let units = 0;
+      const len = bytes.length;
+      while (i < len) {
+        const b0 = bytes[i];
+        if (b0 < 0x80) {
+          units += 1;
+          i += 1;
+        } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+          if (i + 1 >= len || (bytes[i + 1] & 0xc0) !== 0x80) return -1;
+          units += 1;
+          i += 2;
+        } else if (b0 >= 0xe0 && b0 <= 0xef) {
+          if (i + 2 >= len) return -1;
+          const b1 = bytes[i + 1];
+          const b2 = bytes[i + 2];
+          if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return -1;
+          const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+          if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) return -1;
+          units += 1;
+          i += 3;
+        } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+          if (i + 3 >= len) return -1;
+          const b1 = bytes[i + 1];
+          const b2 = bytes[i + 2];
+          const b3 = bytes[i + 3];
+          if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return -1;
+          const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+          if (cp < 0x10000 || cp > 0x10ffff) return -1;
+          units += 2;
+          i += 4;
+        } else {
+          return -1;
+        }
+      }
+      return units;
+    }
+
+    function countCodepoints(input) {
+      const bytes = toBytes(input);
+      if (bytes.length === 0) return 0;
+      const rec = records.dm_utf16_simd;
+      if (rec.loaded && typeof rec.exports.count_codepoints === "function") {
+        const base = ensureArena(rec, bytes.length);
+        if (base >= 0) {
+          new Uint8Array(rec.exports.memory.buffer).set(bytes, base);
+          return rec.exports.count_codepoints(base, bytes.length) | 0;
+        }
+      }
+      let count = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        if ((bytes[i] & 0xc0) !== 0x80) count += 1;
+      }
+      return count;
+    }
+
     const api = {
       ready,
       status: getStatus,
@@ -1151,6 +1405,10 @@
       findNthLine,
       memmemExact,
       countMatches,
+      hmacSha256Hex,
+      xxh64,
+      utf8ToUtf16Len,
+      countCodepoints,
     };
     window.__dmSimd = api;
     return api;
