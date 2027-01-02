@@ -144,6 +144,9 @@
       "dm_poly1305_simd",
       "dm_token_simd",
       "dm_rle_simd",
+      "dm_adler32_simd",
+      "dm_siphash_simd",
+      "dm_binary_simd",
     ];
     const WASM_BASE = "/wasm/";
     const PAGE_SIZE = 65536;
@@ -1558,6 +1561,145 @@
       return new Uint8Array(out);
     }
 
+    function adler32(input, init = 1) {
+      const src = toBytes(input);
+      const initVal = (Number(init) >>> 0);
+      if (src.length === 0) return initVal;
+      const rec = records.dm_adler32_simd;
+      if (rec.loaded && typeof rec.exports.adler32 === "function") {
+        const base = ensureArena(rec, src.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          return rec.exports.adler32(initVal | 0, base, src.length) >>> 0;
+        }
+      }
+      let s1 = initVal & 0xffff;
+      let s2 = (initVal >>> 16) & 0xffff;
+      let i = 0;
+      while (i < src.length) {
+        const end = Math.min(src.length, i + 5552);
+        while (i < end) {
+          s1 += src[i++];
+          s2 += s1;
+        }
+        s1 %= 65521;
+        s2 %= 65521;
+      }
+      return ((s2 << 16) | s1) >>> 0;
+    }
+
+    function siphash24(key, msg) {
+      const kb = toBytes(key);
+      if (kb.length !== 16) {
+        throw new Error("siphash24 requires 16-byte key");
+      }
+      const mb = toBytes(msg);
+      const rec = records.dm_siphash_simd;
+      if (rec.loaded && typeof rec.exports.siphash24 === "function") {
+        const msgOff = align16(kb.length);
+        const base = ensureArena(rec, msgOff + mb.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(kb, base);
+          view.set(mb, base + msgOff);
+          return BigInt.asUintN(64, BigInt(rec.exports.siphash24(base, base + msgOff, mb.length)));
+        }
+      }
+      const MASK64 = 0xffffffffffffffffn;
+      const rotl = (v, n) => ((v << n) | (v >> (64n - n))) & MASK64;
+      const readU64LE = (buf, off) => {
+        let out = 0n;
+        for (let i = 0; i < 8; i += 1) {
+          out |= BigInt(buf[off + i]) << BigInt(i * 8);
+        }
+        return out;
+      };
+      const k0 = readU64LE(kb, 0);
+      const k1 = readU64LE(kb, 8);
+      let v0 = k0 ^ 0x736f6d6570736575n;
+      let v1 = k1 ^ 0x646f72616e646f6dn;
+      let v2 = k0 ^ 0x6c7967656e657261n;
+      let v3 = k1 ^ 0x7465646279746573n;
+      const sipround = () => {
+        v0 = (v0 + v1) & MASK64;
+        v1 = rotl(v1, 13n);
+        v1 ^= v0;
+        v0 = rotl(v0, 32n);
+        v2 = (v2 + v3) & MASK64;
+        v3 = rotl(v3, 16n);
+        v3 ^= v2;
+        v0 = (v0 + v3) & MASK64;
+        v3 = rotl(v3, 21n);
+        v3 ^= v0;
+        v2 = (v2 + v1) & MASK64;
+        v1 = rotl(v1, 17n);
+        v1 ^= v2;
+        v2 = rotl(v2, 32n);
+      };
+      const blocks = Math.floor(mb.length / 8);
+      for (let i = 0; i < blocks; i += 1) {
+        const m = readU64LE(mb, i * 8);
+        v3 ^= m;
+        sipround();
+        sipround();
+        v0 ^= m;
+      }
+      let b = (BigInt(mb.length) & 0xffn) << 56n;
+      const rem = mb.length & 7;
+      const tailOff = blocks * 8;
+      for (let i = 0; i < rem; i += 1) {
+        b |= BigInt(mb[tailOff + i]) << BigInt(i * 8);
+      }
+      v3 ^= b;
+      sipround();
+      sipround();
+      v0 ^= b;
+      v2 ^= 0xffn;
+      sipround();
+      sipround();
+      sipround();
+      sipround();
+      return (v0 ^ v1 ^ v2 ^ v3) & MASK64;
+    }
+
+    function isBinary(input) {
+      const src = toBytes(input);
+      if (src.length === 0) return false;
+      const rec = records.dm_binary_simd;
+      if (rec.loaded && typeof rec.exports.is_binary === "function") {
+        const base = ensureArena(rec, src.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          return rec.exports.is_binary(base, src.length) !== 0;
+        }
+      }
+      for (let i = 0; i < src.length; i += 1) {
+        if (src[i] === 0) return true;
+      }
+      return false;
+    }
+
+    function findLineEnd(input) {
+      const src = toBytes(input);
+      if (src.length === 0) return 0;
+      const rec = records.dm_binary_simd;
+      if (rec.loaded && typeof rec.exports.find_line_end === "function") {
+        const base = ensureArena(rec, src.length);
+        if (base >= 0) {
+          const view = new Uint8Array(rec.exports.memory.buffer);
+          view.set(src, base);
+          return rec.exports.find_line_end(base, src.length) | 0;
+        }
+      }
+      for (let i = 0; i < src.length; i += 1) {
+        const b = src[i];
+        if (b === 10 || b === 13) return i;
+      }
+      return src.length;
+    }
+
     const api = {
       ready,
       status: getStatus,
@@ -1598,6 +1740,10 @@
       findDelim4,
       rleEncode,
       rleDecode,
+      adler32,
+      siphash24,
+      isBinary,
+      findLineEnd,
     };
     window.__dmSimd = api;
     return api;
